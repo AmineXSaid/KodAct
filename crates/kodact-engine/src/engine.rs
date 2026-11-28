@@ -4917,7 +4917,15 @@ impl Engine {
     /// (`./cli_tool weights.json image.png`, a script naming its path)? An older one is a stale
     /// build: running it shows nothing about the change.
     fn is_check_run(&self, command: &str, configured: &[String], changed: &[std::path::PathBuf]) -> bool {
-        crate::verify::is_check(command, configured, changed) || self.runs_built(command, changed)
+        crate::verify::is_check(command, configured, changed) || self.runs_counted(command, changed)
+    }
+
+    /// Does `text` run what counts as a check where it stands, beyond what [`crate::verify::is_check`]
+    /// reads from the words: a program this turn compiled that is current ([`Self::runs_built`]),
+    /// or a script whose text names a changed file ([`crate::verify::runs_script_naming`])?
+    fn runs_counted(&self, text: &str, changed: &[std::path::PathBuf]) -> bool {
+        self.runs_built(text, changed)
+            || crate::verify::runs_script_naming(text, &self.shared.tool_ctx.project_dir, changed)
     }
 
     /// Does `text` (a command, or a part of one) run a program this turn compiled that is still
@@ -4930,7 +4938,7 @@ impl Engine {
     /// Does this check command hide the check's exit code ([`crate::verify::hides_result`]),
     /// a run of a program the turn built counting as a check where it stands in the command?
     fn hides_result(&self, command: &str, configured: &[String], changed: &[std::path::PathBuf]) -> bool {
-        crate::verify::hides_result_with(command, configured, changed, &|text: &str| self.runs_built(text, changed))
+        crate::verify::hides_result_with(command, configured, changed, &|text: &str| self.runs_counted(text, changed))
     }
 
     /// Where the turn's changes stand now (`None` when the verification loop is off): what the

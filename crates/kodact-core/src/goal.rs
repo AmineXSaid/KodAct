@@ -143,7 +143,9 @@ mod tests {
         let unchecked = Verified::Unchecked { files: vec!["a.py".into(), "b.py".into()], shell: false };
         assert_eq!(
             harness_note(Some(&unchecked), &[]),
-            "\n\nHARNESS: in the last turn these files changed and no check has run since: a.py, b.py."
+            "\n\nHARNESS: in the last turn these files changed and no check has run since: a.py, b.py. The tracker \
+             counts as a check a test or build command, a run of a changed file, of a program on one, or of a \
+             script whose text names one; another run may still be one, judge it from the transcript."
         );
         assert!(harness_note(Some(&Verified::Unchecked { files: vec![], shell: true }), &[]).contains("shell commands"));
         assert!(

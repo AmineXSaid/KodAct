@@ -1,0 +1,11 @@
+#!/bin/sh
+# A stand-in for a service: `-t` tests its configuration.
+if [ "$1" = "-t" ]; then
+  port=$(sed -n 's/^port=//p' etc/standin/app.conf)
+  case "$port" in
+    ''|*[!0-9]*) echo "standin: bad port '$port'" >&2; exit 1 ;;
+  esac
+  echo "standin: configuration ok (port $port)"
+  exit 0
+fi
+echo "standin: running"

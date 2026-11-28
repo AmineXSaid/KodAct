@@ -181,12 +181,17 @@ fn first_chars(s: &str, max: usize) -> String {
 /// (an earlier turn's changes are in the transcript).
 pub fn harness_note(state: Option<&crate::Verified>, missing: &[String]) -> String {
     use crate::Verified;
+    // What the tracker counts, said where it says nothing was checked: a run it didn't recognize
+    // can still be one, and the checker weighs the transcript.
+    let counts = " The tracker counts as a check a test or build command, a run of a changed file, of a program \
+                  on one, or of a script whose text names one; another run may still be one, judge it from \
+                  the transcript.";
     let mut said = match state {
         Some(Verified::Unchecked { files, shell: false }) if !files.is_empty() => {
-            format!("in the last turn these files changed and no check has run since: {}.", files.join(", "))
+            format!("in the last turn these files changed and no check has run since: {}.{counts}", files.join(", "))
         }
         Some(Verified::Unchecked { .. }) => {
-            "in the last turn files changed through shell commands and no check has run since.".to_string()
+            format!("in the last turn files changed through shell commands and no check has run since.{counts}")
         }
         Some(Verified::Failed { command }) => {
             format!("the last check (`{command}`) failed, and nothing changed after it.")
