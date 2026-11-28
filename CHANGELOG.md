@@ -2,6 +2,16 @@
 
 ## 0.1.0 (unreleased)
 
+### Diffs read like GitHub's split view
+- **Edits, approvals and `/diff` show old and new side by side.** From 96
+  columns an Edit, MultiEdit or Write result, its approval dialog and each
+  file in `/diff` show the old lines on the left and the new on the right,
+  with line numbers, `-`/`+`, two lines of context and `@@` headers. Rows get
+  a soft red or green tint, the words that changed a stronger one, and the
+  code its syntax colours. Narrower terminals get one column with both line
+  numbers; `s` in `/diff` swaps between the two. In 16 colours or with
+  `NO_COLOR` the glyphs, numbers and bold underlined words carry the change.
+
 ### A package installed with no version: the checks covered one version
 - **`nudges.unpinnedInstalls` (off until measured).** `pip install x` installs
   the latest release, and checks run afterwards show the code works with that

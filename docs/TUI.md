@@ -406,12 +406,20 @@ with `{"text", "cwd"}`:
   an MCP tool named `server.tool`. Their results (`app::result_lines`), under
   a `└`, red on error:
   - Read: `40 lines` or `40 of 120 lines`;
-  - Edit, MultiEdit, Write: `1 addition, 1 removal`, then the changed lines
-    with their numbers (at most 16 rows): from 140 columns side by side,
-    the old line on the left in red and the new one on the right in green;
-    narrower, one column, `-` red and `+` green. The diff is laid out each
-    time the transcript is (`app::lay_out`), so a resize redraws it; a new
-    file: `12 lines, a new file`;
+  - Edit, MultiEdit, Write: `1 addition, 1 removal`, then the changes as a
+    GitHub-style preview (`tui/diff.rs`, at most 16 changed rows, two
+    unchanged lines of context around them, `@@` hunk headers between
+    hunks): from 96 columns side by side, old on the left and new on the
+    right, each with its line number and `-`/`+`; narrower, one column with
+    both line numbers. Each side has a soft red or green row tint, a stronger
+    tint on the words that changed (bold and underlined when there is no
+    colour), and syntax colours by file language. Tints follow the colour
+    depth: full in truecolor, word tints only in 256 colours, none in 16
+    colours or with `NO_COLOR`, where the glyphs and numbers carry it. The
+    diff is laid out each time the transcript is (`app::lay_out`), so a
+    resize redraws it; a new file: `12 lines, a new file`. An Edit,
+    MultiEdit or Write approval dialog shows the same preview, with
+    `path +a -r ■■■▪▪` on top;
   - Bash: a command with a description reads as its purpose, then the
     command on its own line in the code colour (`✓ Run the cart tests` /
     `$ python3 -m pytest -q`); without one, `Ran <command>`. Then its last 3
@@ -658,8 +666,12 @@ height minus the status line, and long content scrolls inside it.
 The screens:
 - **`/diff`:** git's uncommitted changes (`git diff HEAD`), or outside git
   the files KodAct changed against how they were. First the files, each with
-  `+added -removed` (Enter jumps to its hunks), untracked files and the files
-  each prompt changed; then each file's hunks: additions green, deletions
+  `+added -removed` and a five-block diffstat `■■■▪▪` (Enter jumps to its
+  hunks), untracked files and the files each prompt changed; then each file
+  under a `── path ── +a -r` banner, its hunks in the same GitHub-style
+  preview as edits: side by side when the box is at least 86 columns inside,
+  otherwise one column; `s` swaps between the two and keeps the same file in
+  view. Under 60 columns the plain list shows: additions green, deletions
   red, hunk headers dim. Built from the same data as the text `/diff`.
 - **`/context`:** a 10×10 grid, each cell 1% of the window, coloured by the
   part that fills it (system prompt, built-in tools, MCP tools, skills,

@@ -124,6 +124,22 @@ pub const DANGER: Role = role(0xff7a45, 0xb23a16, Color::LightRed, Color::Red);
 pub const ADDED: Role = role(0x8ccb8a, 0x2f7a45, Color::LightGreen, Color::Green);
 /// A diff's removed line.
 pub const REMOVED: Role = role(0xff7a45, 0xb23a16, Color::LightRed, Color::Red);
+/// Subtle background tint behind a removed diff line (GitHub split/unified view).
+pub const DIFF_DEL_BG: Role = role(0x261215, 0xfdeceb, Color::Reset, Color::Reset);
+/// Subtle background tint behind an added diff line (GitHub split/unified view).
+pub const DIFF_ADD_BG: Role = role(0x112217, 0xeaf8ed, Color::Reset, Color::Reset);
+/// Gutter background tint behind line numbers and `-` on a removed diff line.
+pub const DIFF_DEL_GUTTER_BG: Role = role(0x33161b, 0xf9d8d6, Color::Reset, Color::Reset);
+/// Gutter background tint behind line numbers and `+` on an added diff line.
+pub const DIFF_ADD_GUTTER_BG: Role = role(0x162e20, 0xd4f1dc, Color::Reset, Color::Reset);
+/// Stronger inline highlight behind the exact deleted tokens on a modified line.
+pub const DIFF_DEL_WORD_BG: Role = role(0x5c1f24, 0xf9c8c5, Color::Reset, Color::Reset);
+/// Stronger inline highlight behind the exact inserted tokens on a modified line.
+pub const DIFF_ADD_WORD_BG: Role = role(0x1d4a2d, 0xbcecc8, Color::Reset, Color::Reset);
+/// Quiet filler surface on the empty opposite side of an unbalanced split diff block.
+pub const DIFF_EMPTY_BG: Role = role(0x161215, 0xf4f0ef, Color::Reset, Color::Reset);
+/// Subtle Prussian-slate / sky band behind `@@ ... @@` hunk headers.
+pub const DIFF_HUNK_BG: Role = role(0x16202e, 0xeaf1fc, Color::Reset, Color::Reset);
 /// The first companion, sea-glass (burgundy's complement): second-level headings,
 /// numbers in lists, table headers, the second bullet level.
 pub const TEAL: Role = role(0x6cc4b4, 0x0e6e62, Color::LightCyan, Color::Cyan);
@@ -287,6 +303,18 @@ mod tests {
         }
         // White on the filled brand (pills, buttons).
         assert!(contrast(0xffffff, BRAND_FILL.dark) >= 4.5 && contrast(0xffffff, BRAND_FILL.light) >= 4.5);
+        // Syntax and diff roles stay legible (>= 4.5:1) on GitHub diff row tints, and STRONG on word tints.
+        let del_bg = (DIFF_DEL_BG.dark, DIFF_DEL_BG.light);
+        let add_bg = (DIFF_ADD_BG.dark, DIFF_ADD_BG.light);
+        for r in [CODE_TEXT, CODE_KEYWORD, CODE_STRING, CODE_NUMBER, CODE_COMMENT, CODE_TYPE, REMOVED, ADDED, STRONG] {
+            check(r, del_bg);
+            check(r, add_bg);
+        }
+        check(STRONG, (DIFF_DEL_WORD_BG.dark, DIFF_DEL_WORD_BG.light));
+        check(STRONG, (DIFF_ADD_WORD_BG.dark, DIFF_ADD_WORD_BG.light));
+        check(CODE_TEXT, (DIFF_DEL_WORD_BG.dark, DIFF_DEL_WORD_BG.light));
+        check(CODE_TEXT, (DIFF_ADD_WORD_BG.dark, DIFF_ADD_WORD_BG.light));
+        check(INFO, (DIFF_HUNK_BG.dark, DIFF_HUNK_BG.light));
     }
 
     /// A colour's hue in degrees and its lightness (0-1).

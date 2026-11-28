@@ -2,29 +2,49 @@
 
 use ratatui::style::Style;
 use ratatui::text::{Line, Span};
-use serde_json::Value;
+use serde_json::{json, Value};
 
-use super::format::{DIFF_LINES, RESULT_INDENT};
+use super::palette::Depth;
 use super::text::Theme;
 
 pub(super) const DIFF_MARK: &str = "\u{e000}kodact-diff";
 /// The start of a placeholder line that stands for a completed reasoning block until laid out.
 pub const THOUGHT_MARK: &str = "\u{e000}kodact-thought";
-/// Width from which a diff is drawn side by side.
-pub const SPLIT_DIFF_COLS: u16 = 140;
 /// Maximum reading width for prose, prompts, and thoughts on wide terminals.
 pub const PROSE_MAX_COLS: u16 = 104;
 
-/// A line that stands for an edit's changes: the styles they are drawn in, and
-/// the hunks. [`lay_out`] turns it into rows at the width of the moment.
-pub(super) fn diff_placeholder(t: &Theme, hunks: &[Value]) -> Line<'static> {
-    Line::from(vec![
-        Span::styled(DIFF_MARK, t.removed()),
-        Span::styled("", t.added()),
-        Span::styled("", t.dim()),
-        Span::styled("", t.hairline()),
-        Span::raw(Value::Array(hunks.to_vec()).to_string()),
-    ])
+/// A line that stands for an edit's changes: the file (for its language), the theme and
+/// the hunks. [`wrap_lines`] turns it into rows at the width of the moment.
+pub(super) fn diff_placeholder(t: &Theme, path: &str, hunks: &[Value]) -> Line<'static> {
+    let depth = match t.depth {
+        Depth::True => "true",
+        Depth::Ansi256 => "256",
+        Depth::Ansi16 => "16",
+    };
+    let v = json!({"path": path, "color": t.color, "light": t.light, "depth": depth, "hunks": hunks});
+    Line::from(vec![Span::raw(DIFF_MARK), Span::raw(v.to_string())])
+}
+
+fn is_diff_placeholder(l: &Line<'_>) -> bool {
+    l.spans.len() == 2 && l.spans[0].content == DIFF_MARK
+}
+
+/// The rows a diff placeholder stands for, at `width`.
+fn diff_placeholder_rows(l: &Line<'_>, width: u16, verbose: bool) -> Vec<Line<'static>> {
+    let v: Value = serde_json::from_str(&l.spans[1].content).unwrap_or_default();
+    let depth = match v["depth"].as_str() {
+        Some("256") => Depth::Ansi256,
+        Some("16") => Depth::Ansi16,
+        _ => Depth::True,
+    };
+    let t = Theme {
+        color: v["color"].as_bool().unwrap_or(false),
+        light: v["light"].as_bool().unwrap_or(false),
+        accent: None,
+        depth,
+    };
+    let hunks = v["hunks"].as_array().cloned().unwrap_or_default();
+    super::diff::transcript_rows(v["path"].as_str().unwrap_or(""), &hunks, &t, width, verbose)
 }
 
 /// Expand collapsible placeholders (shell boxes, diffs, thoughts) with default collapsed view.
@@ -43,11 +63,7 @@ pub fn lay_out_mode(lines: Vec<Line<'static>>, width: u16, verbose: bool) -> Vec
             Some(_) if super::shellbox::is_placeholder(&l) => {
                 out.extend(super::shellbox::lay_out_mode(&l, width, verbose))
             }
-            Some(s) if s.content == DIFF_MARK && l.spans.len() == 5 => {
-                let styles = [l.spans[0].style, l.spans[1].style, l.spans[2].style, l.spans[3].style];
-                let hunks: Vec<Value> = serde_json::from_str(&l.spans[4].content).unwrap_or_default();
-                out.extend(diff_rows(&hunks, styles, width, verbose));
-            }
+            Some(_) if is_diff_placeholder(&l) => out.extend(diff_placeholder_rows(&l, width, verbose)),
             Some(s) if s.content == THOUGHT_MARK && l.spans.len() == 3 => {
                 let (subtle, italic) = (l.spans[0].style, l.spans[1].style);
                 let v: Value = serde_json::from_str(&l.spans[2].content).unwrap_or_default();
@@ -104,10 +120,8 @@ pub fn wrap_lines(lines: Vec<Line<'static>>, width: u16, verbose: bool) -> Vec<L
     for (idx, mut l) in lines.into_iter().enumerate() {
         if super::shellbox::is_placeholder(&l) {
             out.extend(super::text::wrap(super::shellbox::lay_out_mode(&l, full_w, verbose), full_w));
-        } else if l.spans.first().is_some_and(|s| s.content == DIFF_MARK) && l.spans.len() == 5 {
-            let styles = [l.spans[0].style, l.spans[1].style, l.spans[2].style, l.spans[3].style];
-            let hunks: Vec<Value> = serde_json::from_str(&l.spans[4].content).unwrap_or_default();
-            out.extend(super::text::wrap(diff_rows(&hunks, styles, full_w, verbose), full_w));
+        } else if is_diff_placeholder(&l) {
+            out.extend(super::text::wrap(diff_placeholder_rows(&l, full_w, verbose), full_w));
         } else if let Some(at) = l.spans.iter().position(|s| s.content == super::text::TABLE_MARK) {
             let lead = l.spans[..at].to_vec();
             out.extend(super::text::wrap(super::text::lay_out_table(lead, &l.spans[at..], full_w), full_w));
@@ -164,102 +178,6 @@ pub(super) fn thought_rows(
     ])];
     for para in body.lines().map(str::trim).filter(|l| !l.is_empty()) {
         out.push(Line::from(vec![Span::raw("  "), Span::styled(para.to_string(), italic)]));
-    }
-    out
-}
-
-/// One changed line of a diff: its number in the old or new file, and its text.
-struct Changed {
-    num: u64,
-    body: String,
-}
-
-/// An edit's changed lines, as rows: removed and added runs paired side by side when
-/// `width` allows, else one column with `-` and `+`. Capped at [`DIFF_LINES`] unless `verbose`.
-pub(super) fn diff_rows(
-    hunks: &[Value],
-    [removed, added, quiet, rule]: [Style; 4],
-    width: u16,
-    verbose: bool,
-) -> Vec<Line<'static>> {
-    // Runs of removals followed by additions, in order.
-    let mut runs: Vec<(Vec<Changed>, Vec<Changed>)> = vec![];
-    let mut cur: (Vec<Changed>, Vec<Changed>) = (vec![], vec![]);
-    for h in hunks {
-        let (mut old, mut new) = (h["oldStart"].as_u64().unwrap_or(1), h["newStart"].as_u64().unwrap_or(1));
-        for l in h["lines"].as_array().into_iter().flatten().filter_map(Value::as_str) {
-            let (sign, body) = l.split_at(l.chars().next().map(char::len_utf8).unwrap_or(0));
-            match sign {
-                "-" => {
-                    if !cur.1.is_empty() {
-                        runs.push(std::mem::take(&mut cur));
-                    }
-                    cur.0.push(Changed { num: old, body: body.to_string() });
-                    old += 1;
-                }
-                "+" => {
-                    cur.1.push(Changed { num: new, body: body.to_string() });
-                    new += 1;
-                }
-                _ => {
-                    if !cur.0.is_empty() || !cur.1.is_empty() {
-                        runs.push(std::mem::take(&mut cur));
-                    }
-                    old += 1;
-                    new += 1;
-                }
-            }
-        }
-        if !cur.0.is_empty() || !cur.1.is_empty() {
-            runs.push(std::mem::take(&mut cur));
-        }
-    }
-    let changed: usize = runs.iter().map(|(r, a)| r.len() + a.len()).sum();
-    let max_rows = if verbose { usize::MAX } else { DIFF_LINES };
-    let mut out = vec![];
-    let mut shown = 0;
-    if width >= SPLIT_DIFF_COLS {
-        // Side by side: the old line on the left, the new one on the right.
-        let half = (width as usize).saturating_sub(RESULT_INDENT.len() + 3) / 2;
-        let cell = |c: Option<&Changed>, st: Style| -> Span<'static> {
-            let text = match c {
-                Some(c) => format!("{:>4}  {}", c.num, c.body),
-                None => String::new(),
-            };
-            let text: String = text.chars().take(half).collect();
-            let pad = half.saturating_sub(super::text::width(&text));
-            Span::styled(format!("{text}{}", " ".repeat(pad)), st)
-        };
-        'runs: for (rem, add) in &runs {
-            for i in 0..rem.len().max(add.len()) {
-                if out.len() == max_rows {
-                    break 'runs;
-                }
-                shown += usize::from(rem.get(i).is_some()) + usize::from(add.get(i).is_some());
-                out.push(Line::from(vec![
-                    Span::raw(RESULT_INDENT),
-                    cell(rem.get(i), removed),
-                    Span::styled(" │ ", rule),
-                    cell(add.get(i), added),
-                ]));
-            }
-        }
-    } else {
-        'one: for (rem, add) in &runs {
-            for (sign, c, st) in rem.iter().map(|c| ("-", c, removed)).chain(add.iter().map(|c| ("+", c, added))) {
-                if out.len() == max_rows {
-                    break 'one;
-                }
-                shown += 1;
-                out.push(Line::from(vec![
-                    Span::raw(RESULT_INDENT),
-                    Span::styled(format!("{:>4} {sign} {}", c.num, c.body), st),
-                ]));
-            }
-        }
-    }
-    if changed > shown {
-        out.push(Line::from(Span::styled(format!("{RESULT_INDENT}… {} more changed lines", changed - shown), quiet)));
     }
     out
 }

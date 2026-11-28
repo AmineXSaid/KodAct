@@ -4,6 +4,7 @@ use ratatui::style::Style;
 use ratatui::text::{Line, Span};
 
 use super::app::App;
+use super::diff;
 use super::look::Look;
 use super::palette;
 use super::render::{fit, MENU_ROWS};
@@ -101,17 +102,27 @@ pub(super) fn viewer(app: &App, w: usize, room: usize) -> Vec<Line<'static>> {
     let page = room.saturating_sub(SCREEN_CHROME).max(1);
     app.viewer_page.set(page);
     let inner = w.saturating_sub(6).max(1);
+    app.viewer_inner_w.set(inner);
+    // A `/diff` screen draws as a code preview: side by side or unified, with file banners.
+    let diff_rows = diff::viewer_diff_rows(screen, &t, inner, app.diff_split);
+    let is_diff = diff_rows.is_some();
+    let rows: Vec<(Vec<Span<'static>>, Option<kodact_core::commands::screens::RowAction>)> = match diff_rows {
+        Some(d) => d.into_iter().map(|r| (r.spans, r.action)).collect(),
+        None => screen.rows.iter().map(|r| (screen_spans(app, &r.spans), r.action.clone())).collect(),
+    };
+    let n = rows.len();
+    let cursor = cursor.min(n.saturating_sub(1));
     // The highlighted row stays in view even if the terminal shrank.
     let top = top.min(cursor).max((cursor + 1).saturating_sub(page));
     // A screen with nothing to choose scrolls; it highlights no row.
-    let pick = screen.rows.iter().any(|r| r.action.is_some());
+    let pick = rows.iter().any(|r| r.1.is_some());
     let cursor = if pick { cursor } else { usize::MAX };
     let mut body = vec![];
-    for (i, row) in screen.rows.iter().enumerate().skip(top).take(page) {
+    for (i, (row_spans, _)) in rows.iter().enumerate().skip(top).take(page) {
         let mark = if i == cursor { "❯ " } else { "  " };
         let mut spans = vec![Span::styled(mark, t.accent())];
         let mut used = 0;
-        for sp in screen_spans(app, &row.spans) {
+        for sp in row_spans {
             let room = inner.saturating_sub(used);
             if room == 0 {
                 break;
@@ -124,16 +135,22 @@ pub(super) fn viewer(app: &App, w: usize, room: usize) -> Vec<Line<'static>> {
         }
         body.push(Line::from(spans));
     }
-    let n = screen.rows.len();
     let shown = if n > page { format!("{}-{} of {n} · ", top + 1, (top + page).min(n)) } else { String::new() };
-    let hint = match screen.rows.get(cursor).and_then(|r| r.action.as_ref()) {
+    let hint = match rows.get(cursor).and_then(|r| r.1.as_ref()) {
         Some(kodact_core::commands::screens::RowAction::Jump(_)) => "Enter open · ",
         Some(_) => "Enter choose · ",
         None => "",
     };
+    let toggle = if !is_diff {
+        ""
+    } else if app.diff_split {
+        "s unified · "
+    } else {
+        "s side by side · "
+    };
     body.push(Line::default());
     body.push(Line::from(Span::styled(
-        fit(&format!("{shown}↑↓ PgUp PgDn · {hint}Esc back"), w.saturating_sub(4)),
+        fit(&format!("{shown}↑↓ PgUp PgDn · {hint}{toggle}Esc back"), w.saturating_sub(4)),
         t.dim(),
     )));
     boxed(Line::from(Span::styled(fit(&screen.title, w.saturating_sub(4)), t.bold())), body, w, t.accent())
@@ -222,7 +239,23 @@ pub(super) fn dialog(app: &App, w: usize, room: usize) -> Vec<Line<'static>> {
             }
         })
         .collect();
-    let preview = rows;
+    let preview = match app.dialog_edit() {
+        // A proposed edit: GitHub's split view where the frame is wide enough, else unified.
+        Some((tool, input, shown, reason)) => {
+            let frame_inner = match app.look {
+                Look::Frame => w.min(96).saturating_sub(4),
+                Look::Status if w >= 60 => w.min(76).saturating_sub(4),
+                Look::Bare => w,
+                _ => w.saturating_sub(4),
+            };
+            let mut v = super::diff::approval_rows(&tool, &input, &shown, &t, frame_inner.max(8));
+            if let Some(r) = reason {
+                v.push(Line::from(r));
+            }
+            v
+        }
+        None => rows,
+    };
     let mut danger_rows = vec![];
     // What a destructive command would do, in red, with a glyph and a word.
     if let Some(danger) = app.dialog_danger() {

@@ -1985,21 +1985,33 @@ mod tests {
         let v = live_view(&a, 40, 4);
         assert!(v.lines.len() <= 4);
 
-        // Colour at 100 columns: additions green, deletions red, hunk headers dim.
+        // Colour at 100 columns: the GitHub-style code preview, side by side.
         let mut a = app(true);
         a.on_event(UiEvent::Screen(diff_screen()));
+        let (rows, _) = draw(&live_view(&a, 100, 40), 100);
+        assert!(rows[2].contains("src/lib.rs  +30 -1  ■■■■■"), "a diffstat per file: {}", rows[2]);
+        assert!(rows.iter().any(|r| r.contains("── src/lib.rs ──")), "a banner per file");
         a.on_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
         let (rows, buf) = draw(&live_view(&a, 100, 40), 100);
-        let y = rows.iter().position(|r| r.contains("-fn old() {}")).unwrap() as u16;
-        assert_eq!(buf[(5, y)].fg, crate::tui::palette::DANGER.color(Default::default(), false));
-        assert_eq!(buf[(5, y + 1)].fg, crate::tui::palette::SUCCESS.color(Default::default(), false));
-        assert_eq!(
-            buf[(5, y - 1)].fg,
-            crate::tui::palette::MUTED.color(Default::default(), false),
-            "{}",
-            rows[y as usize - 1]
-        );
+        assert!(rows[2].contains("❯ ── src/lib.rs ──"), "Enter jumps to the file's banner: {}", rows[2]);
+        assert!(rows[3].contains("old · a/src/lib.rs") && rows[3].contains("new · b/src/lib.rs"), "{}", rows[3]);
+        let y = rows.iter().position(|r| r.contains("fn old() {}")).unwrap();
+        let (old, new) = rows[y].trim_matches('│').split_once(" │ ").expect("two halves");
+        assert_eq!(old.trim(), "1 - fn old() {}");
+        assert_eq!(new.trim(), "1 + fn new_0() {}");
+        assert!(rows[y - 1].contains("@@ -1,3 +1,30 @@"));
+        let danger = crate::tui::palette::DANGER.color(Default::default(), false);
+        assert!((4..12).any(|x| buf[(x, y as u16)].fg == danger), "the old side's gutter is red");
+        assert_eq!(buf[(9, y as u16)].symbol(), "-", "and still says `-` without colour");
         assert!(rows.iter().all(|r| r.chars().count() <= 100));
+        assert!(rows[rows.len() - 3].contains("s unified"), "{}", rows[rows.len() - 3]);
+        // `s` swaps to one column and keeps the same file in view.
+        a.on_key(KeyEvent::new(KeyCode::Char('s'), KeyModifiers::NONE));
+        let (rows, _) = draw(&live_view(&a, 100, 40), 100);
+        assert!(rows[2].contains("❯ ── src/lib.rs ──"), "{}", rows[2]);
+        let y = rows.iter().position(|r| r.contains("fn old() {}")).unwrap();
+        assert!(!rows[y].contains(" │ ") && rows[y + 1].contains("1 + fn new_0() {}"), "{}", rows[y]);
+        assert!(rows[rows.len() - 3].contains("s side by side"));
     }
 
     #[test]
