@@ -171,8 +171,50 @@ fn has_word(part: &str, pattern: &str) -> bool {
     })
 }
 
+/// Options of `git` that come before the subcommand and take the next word as their value.
+const GIT_GLOBAL_WITH_VALUE: &[&str] =
+    &["-C", "-c", "--git-dir", "--work-tree", "--namespace", "--exec-path", "--config-env"];
+
+/// The subcommand of a `git` command and its arguments, after git's global options (`-C <dir>`,
+/// `-c k=v`, `--git-dir=…`, `--no-pager`…). `None` when `words` is no git command.
+fn git_subcommand<'a>(words: &[&'a str]) -> Option<(&'a str, Vec<&'a str>)> {
+    let (first, rest) = words.split_first()?;
+    if program(first) != "git" {
+        return None;
+    }
+    let mut it = rest.iter().copied();
+    while let Some(w) = it.next() {
+        if GIT_GLOBAL_WITH_VALUE.contains(&w) {
+            it.next();
+        } else if !w.starts_with('-') {
+            return Some((w, it.collect()));
+        }
+    }
+    None
+}
+
+/// A git command that rewrites or discards history: `filter-repo`, `filter-branch`, `reflog expire`,
+/// `gc --prune…`, `update-ref -d`, and `branch -D` (or `--delete --force`). `git branch -d`, which
+/// refuses an unmerged branch, is not one. For Auto mode and the TUI's labels.
+pub fn rewrites_git_history(part: &str) -> bool {
+    let words: Vec<&str> = part.split_whitespace().collect();
+    let Some((sub, args)) = git_subcommand(&words) else { return false };
+    let has = |f: &str| args.contains(&f);
+    match sub {
+        "filter-repo" | "filter-branch" => true,
+        "reflog" => args.first() == Some(&"expire"),
+        "gc" => args.iter().any(|a| a.starts_with("--prune")),
+        "update-ref" => has("-d") || has("--delete"),
+        "branch" => {
+            let short = |c: char| args.iter().any(|a| a.starts_with('-') && !a.starts_with("--") && a.contains(c));
+            short('D') || (has("--delete") && (has("--force") || short('f'))) || (short('d') && short('f'))
+        }
+        _ => false,
+    }
+}
+
 fn part_allowed(p: &str, depth: u8) -> bool {
-    if RISKY.iter().any(|r| has_word(p, r)) {
+    if RISKY.iter().any(|r| has_word(p, r)) || rewrites_git_history(p) {
         return false;
     }
     let words: Vec<&str> = p.split_whitespace().collect();
@@ -201,7 +243,49 @@ fn part_allowed(p: &str, depth: u8) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{auto_mode_allows, PermissionMode};
+    use super::{auto_mode_allows, rewrites_git_history, PermissionMode};
+
+    #[test]
+    fn auto_asks_before_git_history_rewrites() {
+        for c in [
+            "git filter-repo --path secret.txt --invert-paths",
+            "git filter-branch --tree-filter 'rm x' HEAD",
+            "git -C repo filter-branch --env-filter true",
+            "git -c user.name=x filter-repo --force",
+            "git --no-pager -C /srv/repo --git-dir=.git reflog expire --expire=now --all",
+            "git reflog expire --expire=now --all && git gc --prune=now",
+            "git gc --prune=now --aggressive",
+            "git gc --prune",
+            "git update-ref -d refs/heads/old",
+            "git --git-dir=a.git update-ref --delete refs/original/x",
+            "git branch -D feature",
+            "git branch --delete --force feature",
+            "git branch -df feature",
+            "git branch -fd feature",
+            "/usr/bin/git branch -D feature",
+        ] {
+            assert!(rewrites_git_history(c), "{c} rewrites history");
+            assert!(!auto_mode_allows(c), "{c} should ask in Auto");
+        }
+        for c in [
+            "git branch -d merged",
+            "git branch --delete merged",
+            "git branch -a",
+            "git -C repo branch --list",
+            "git gc",
+            "git gc --auto",
+            "git reflog",
+            "git reflog show",
+            "git update-ref HEAD abc123",
+            "git -c core.pager=cat log --oneline",
+            "git commit -m 'filter-repo notes'",
+            "echo git filter-branch",
+            "git status",
+        ] {
+            assert!(!rewrites_git_history(c), "{c} is no rewrite");
+            assert!(auto_mode_allows(c), "{c} should run in Auto");
+        }
+    }
 
     #[test]
     fn auto_asks_before_windows_removals_too() {

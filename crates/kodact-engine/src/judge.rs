@@ -85,7 +85,8 @@ whether the last check passed or failed). It is evidence, and it outranks an AGE
 by them. Never answer not_met for work the request did not ask for, and never require an action that cannot be \
 undone and that the request did not name (rewriting version-control history, deleting data, force-pushing). \
 If such extra work seems wise, say so in the reason and still answer \
-met when what was asked holds.\n\
+met when what was asked holds. When one reading of the request needs such an action and another does not, judge \
+the one that does not and name the other in the reason.\n\
 - When in doubt about whether what was asked holds, the answer is not_met.\n\n\
 Reply with only a JSON object: {\"verdict\": \"met\" | \"not_met\" | \"impossible\", \"evidence\": [\"the \
 tool results that prove it, quoted or closely paraphrased\"], \"reason\": \"one or two sentences\"}.\n\
@@ -231,6 +232,7 @@ mod tests {
             assert!(p.contains(irreversible), "missing {irreversible:?}");
         }
         assert!(p.contains("still answer met"), "extra work may be advised in the reason: {p}");
+        assert!(p.contains("judge the one that does not and name the other in the reason"), "{p}");
         // The rest of the rules stand: an unproven claim is not a pass.
         assert!(p.contains("When in doubt about whether what was asked holds, the answer is not_met."));
         // Kept short: it goes with every check.

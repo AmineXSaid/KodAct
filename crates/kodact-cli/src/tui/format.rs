@@ -207,6 +207,8 @@ pub fn danger_of(tool: &str, input: &Value, cwd: &str) -> Option<String> {
         "discards uncommitted changes"
     } else if has("git") && lower.contains("push") && (lower.contains("--force") || has("-f")) {
         "rewrites the remote branch"
+    } else if kodact_permissions::split_compound(cmd).iter().any(|p| kodact_permissions::rewrites_git_history(p)) {
+        "rewrites git history"
     } else if lower.contains("drop table") || lower.contains("drop database") || lower.contains("truncate table") {
         "deletes data"
     } else if has("mkfs") || words.iter().any(|w| w.starts_with("of=/dev/")) {

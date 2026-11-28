@@ -1667,6 +1667,10 @@ mod tests {
         assert_eq!(d("rm -rf build/ dist"), Some("deletes files: build/ dist".into()));
         assert_eq!(d("git reset --hard HEAD~1"), Some("discards uncommitted changes".into()));
         assert_eq!(d("git push --force origin main"), Some("rewrites the remote branch".into()));
+        assert_eq!(d("git -C repo filter-branch --tree-filter true HEAD"), Some("rewrites git history".into()));
+        assert_eq!(d("git reflog expire --expire=now --all"), Some("rewrites git history".into()));
+        assert_eq!(d("git branch -D old"), Some("rewrites git history".into()));
+        assert_eq!(d("git branch -d merged"), None);
         assert_eq!(d("psql -c 'DROP TABLE users'"), Some("deletes data".into()));
         assert_eq!(d("cargo test"), None);
         assert_eq!(d("git push origin main"), None);
