@@ -920,6 +920,10 @@ pub struct TurnResult {
     /// a request asks for is read from its words, a guess. Empty with the verification loop
     /// off.
     pub missing: Vec<String>,
+    /// `missing`, each with where it was looked for (`index.html (looked for at
+    /// /app/index.html)`): what the finish check is told, so a name given without its folder
+    /// says which one was meant.
+    pub missing_described: Vec<String>,
     /// The files the request states a size limit for that are over it when the turn ends: the
     /// result's `verification.over_limit`. Told to the caller whatever the nudges, as `missing`
     /// is: the model is told only with `nudges.constraints`. Empty with the verification loop
@@ -3032,6 +3036,7 @@ impl Engine {
             verification: None,
             finish: None,
             missing: vec![],
+            missing_described: vec![],
             over_limit: vec![],
         }
     }
@@ -3134,6 +3139,7 @@ impl Engine {
             result.verification = self.verification_state().await;
             if result.verification.is_some() {
                 result.missing = self.watched.still_missing();
+                result.missing_described = self.watched.describe_missing(&result.missing);
                 result.over_limit = self.named.over_limits(&self.shared.tool_ctx.project_dir);
             }
         }
@@ -3854,6 +3860,7 @@ impl Engine {
                     self.diagnose_edits(&tool_uses, &mut results, &model).await;
                 }
                 self.shell_edits_parse(&tool_uses, &mut results, &shell_before).await;
+                self.watched.note_written(self.shared.history.writes_since(writes_before));
                 let changed_named = self.watched.changed();
                 let named_changed = !changed_named.is_empty();
                 self.size_limits_told(&tool_uses, &mut results, &changed_named);
@@ -4054,9 +4061,12 @@ impl Engine {
                 && !refused
             {
                 self.constraints_told = true;
-                let report = crate::named::report(
+                let missing = self.watched.still_missing();
+                let places = self.watched.looked_for_each(&missing);
+                let report = crate::named::report_at(
                     &self.named,
-                    self.watched.still_missing(),
+                    missing,
+                    &places,
                     &self.shared.tool_ctx.project_dir,
                     &self.ran_commands,
                 );
@@ -5323,7 +5333,8 @@ impl Engine {
         self.finish_checked = true;
         let transcript = crate::judge::evaluator_transcript(&self.state.messages);
         let state = self.verification_state().await;
-        let harness = crate::judge::harness_note(state.as_ref(), &self.watched.still_missing());
+        let harness =
+            crate::judge::harness_note(state.as_ref(), &self.watched.describe_missing(&self.watched.still_missing()));
         let user = format!(
             "Goal: the request below is done as stated, every requirement it names met.\n\nRequest:\n{}\n\n\
              Transcript:\n{transcript}{harness}",
@@ -5526,6 +5537,7 @@ impl Engine {
             verification: None,
             finish,
             missing: vec![],
+            missing_described: vec![],
             over_limit: vec![],
         }
     }
