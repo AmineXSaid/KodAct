@@ -1,0 +1,12 @@
+# Tasks for `evals/harbor/run.sh probe`: one task name (or Harbor -i pattern) per line, run with
+# --n-attempts 3. Blank lines and lines starting with # are skipped.
+#
+# Tasks whose result changed between runs of the same commit (3ee4c55 x2, a4cb8795; TB2.1 on
+# deep-thinking): the flaky ones, where a change shows first.
+sanitize-git-repo
+nginx-request-logging
+large-scale-text-editing
+chess-best-move
+# TODO: add the other 14 tasks that passed in some of the three runs and failed in others (the
+# "14 vary" of docs/GOALS.md). The names are in each run's result.json files, not here yet; compare
+# the three jobs (evals/harbor/report.py) and list them below.

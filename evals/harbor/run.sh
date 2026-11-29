@@ -4,6 +4,7 @@
 #   evals/harbor/run.sh smoke    # 1 task: does it start and reach the endpoint?
 #   evals/harbor/run.sh subset   # the first 10 tasks, 1 attempt: does it work?
 #   evals/harbor/run.sh full     # every task, 5 attempts: the leaderboard setup
+#   evals/harbor/run.sh probe    # the tasks in probe-set.txt, 3 attempts: where a change shows first
 #
 # Settings (environment):
 #   KODACT_HARBOR_MODEL    the model, as the endpoint names it (default deep-thinking); the same
@@ -86,7 +87,17 @@ case "$mode" in
   smoke) scope=(-l 1 --n-attempts 1) ;;
   subset) scope=(-l 10 --n-attempts 1) ;;
   full) scope=(--n-attempts 5) ;;
-  *) echo "usage: $0 smoke|subset|full [harbor run args...]" >&2; exit 2 ;;
+  probe)
+    # The tasks named in probe-set.txt (blank lines and # comments skipped), each one `-i`.
+    scope=(--n-attempts 3)
+    while IFS= read -r task; do
+      task="${task%%#*}"
+      task="$(printf '%s' "$task" | tr -d '[:space:]')"
+      [ -n "$task" ] && scope+=(-i "$task")
+    done < "$repo/evals/harbor/probe-set.txt"
+    [ "${#scope[@]}" -gt 2 ] || { echo "error: evals/harbor/probe-set.txt names no task" >&2; exit 2; }
+    ;;
+  *) echo "usage: $0 smoke|subset|full|probe [harbor run args...]" >&2; exit 2 ;;
 esac
 
 commit="$(git rev-parse --short HEAD)"

@@ -41,12 +41,12 @@ taken (see "Fix, don't fit" below and rule 7 in `docs/goal.md`).
 - Cost and wall time per passed task are reported with the score: a top
   score bought with time a person wouldn't wait is not the target.
 
-**Where KodAct stands (runs of 2026-11-16 and 17, one attempt, internal
-endpoints).** deep-thinking 64/89 (72%), quick-thinking 44/89 (49%). The
-failures: false successes (the model claims done, the hidden tests disagree:
-13 and 16) and timeouts (7 and 24). 17 tasks had no passing run across the
-three full runs (one of them stopped after 54 tasks).
-These runs are on endpoints no public comparison uses, so they place KodAct
+**Where KodAct stands (three TB2.1 runs on deep-thinking, deepseek-v4-flash
+with a 524,288-token window, one attempt each).** `3ee4c55` twice
+(2026-11-24): 70/89 each; `a4cb8795` (2026-11-27): 75/89. Mean pass@1 71.7/89
+(80.5%), pass@3 78/89. 64 tasks pass in all three runs, 11 fail in all
+three, and 14 vary: the 14 are where a change shows first (the probe set).
+These runs are on an endpoint no public comparison uses, so they place KodAct
 against itself, not yet against other harnesses.
 
 **What closes the gap, by failure class.**
@@ -341,7 +341,27 @@ Each pillar lists what KodAct does about it and what shows that it works.
     doesn't cost a turn to find out. Only a file that was already in the
     formatter's style before the edit is touched, so a project that doesn't
     use the formatter is never rewritten by it (task `format-after-edit`);
-  - `/goal`'s check is told the same record (`HARNESS:` line).
+  - `/goal`'s check is told the same record (`HARNESS:` line), with what
+    the tracker counts as a check, so the checker can weigh a run the
+    tracker did not recognize;
+  - what counts as a check is read from how a command is used, not from the
+    program's name: a program handed a changed file as its script (`awk -f`,
+    `sed -f`, `jq -f`, `vim -S`) runs it, though `vim f` alone checks
+    nothing; inline code of R, Julia and Lua that names a changed file; a
+    script the command runs whose text names one (bounded read); and a
+    config under `etc/<program>/` is checked by running that program on it
+    (`nginx -t`, `systemctl reload`). A run the tracker missed told the model
+    its changes were unchecked and cost a turn (task `checks-by-script`);
+  - the check of a `verified` Finish, and `/goal`'s, run under the run's own
+    time box for a reply: a check that stalls or gives no verdict is asked
+    once more for the JSON verdict alone, within a share of the time left,
+    and the claim stands when the second fails; each check records its
+    seconds, tokens and attempts (`finish_check` events);
+  - an action that can't be undone (rewriting history, deleting data,
+    force-pushing) is taken only when the request names it: an unattended run
+    says in its summary what more may be needed, the finish check judges the
+    reading that needs no such action, and Auto mode asks before a history
+    rewrite (task `finish-leaves-history`).
   - the separate check of a `verified` Finish, and `/goal`'s check, reply
     within the checking model's own reply limit, fitted to its window: with
     a fixed 8,000 (800 for `/goal`) a reasoning model's verdict was cut off
@@ -409,7 +429,19 @@ Each pillar lists what KodAct does about it and what shows that it works.
   A missing path also names a file with a close name elsewhere below the
   nearest directory that exists (the request named another folder or case),
   found in that pass.
-- **Measured by:** turns per task and invalid-call rate.
+  What a request names is read for the files it asks for, and a wrong guess
+  costs a false "names files that don't exist" note, or files made where
+  nobody wanted them. Named, not asked: a path of one part at the root (a
+  route, `/health`), a name introduced as an example (`e.g.`, `for example`,
+  `such as`), a name inside an archive the sentence names, and what the
+  person says they can or will do or the tests will do; `~/…` is the home
+  folder's. A name that looks missing is looked for under the folders the
+  request names and among the files the turn wrote first, and the note says
+  where it was looked for. Replayed on the 89 requests of two runs
+  (`KODACT_REPLAY_JOBS`, the `replay_jobs` test): the false names went and no
+  real deliverable did (task `named-not-files`).
+- **Measured by:** turns per task and invalid-call rate, and false
+  missing-file notes.
 
 ### 5. Long-horizon execution
 
