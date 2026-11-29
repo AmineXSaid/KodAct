@@ -439,6 +439,56 @@ pub async fn complete(
     acc.finish()
 }
 
+/// How [`complete_timed`] ended.
+#[derive(Debug)]
+pub enum Timed {
+    /// The reply finished inside the time box.
+    Done(kodact_types::ApiMessage),
+    /// The box ran out first: what had streamed by then (`None` when nothing had), so the caller
+    /// can keep the tail of the reasoning.
+    TimedOut(Option<kodact_types::ApiMessage>),
+}
+
+/// [`complete`] under a time box, from the request's start. A box that runs out drops the stream
+/// and cancels a child of `cancel` only: the caller's own token, the turn's, is never cancelled by
+/// a timeout. The message so far comes back with it.
+pub async fn complete_timed(
+    provider: &dyn Provider,
+    request: MessagesRequest,
+    cancel: &CancellationToken,
+    limit: Duration,
+) -> Result<Timed, ApiError> {
+    use futures::StreamExt;
+    let deadline = tokio::time::Instant::now() + limit;
+    let child = cancel.child_token();
+    let started = tokio::select! {
+        s = provider.stream(request, child.clone()) => s,
+        _ = tokio::time::sleep_until(deadline) => {
+            child.cancel();
+            return Ok(Timed::TimedOut(None));
+        }
+        _ = cancel.cancelled() => return Err(ApiError::Cancelled),
+    };
+    let mut stream = started?;
+    let mut acc = MessageAccumulator::new();
+    loop {
+        let next = tokio::select! {
+            n = stream.next() => n,
+            _ = tokio::time::sleep_until(deadline) => {
+                child.cancel();
+                return Ok(Timed::TimedOut(acc.snapshot().cloned()));
+            }
+            _ = cancel.cancelled() => return Err(ApiError::Cancelled),
+        };
+        match next {
+            Some(Ok(ev)) => acc.push(&ev)?,
+            Some(Err(e)) => return Err(e),
+            None => break,
+        }
+    }
+    acc.finish().map(Timed::Done)
+}
+
 #[async_trait::async_trait]
 pub trait Provider: Send + Sync {
     /// Short identifier (`messages`, `openai`, `mock`).
@@ -804,5 +854,53 @@ mod probe_tests {
         let silent: Arc<dyn Provider> = Arc::new(Refuses("bad request", Default::default()));
         assert_eq!(probe_limits(&silent, "probe-test-silent").await, None);
         assert!(models::window_unknown("probe-test-silent"));
+    }
+}
+
+#[cfg(test)]
+mod timed_tests {
+    use super::*;
+    use crate::mock::{MockProvider, MockTurn};
+
+    fn request() -> MessagesRequest {
+        MessagesRequest {
+            model: "m".into(),
+            max_tokens: 100,
+            messages: vec![],
+            system: vec![],
+            tools: vec![],
+            tool_choice: None,
+            thinking: None,
+            temperature: None,
+            metadata: None,
+            output_config: None,
+            speed: None,
+            stream: true,
+            betas: vec![],
+            carry_reasoning: false,
+        }
+    }
+
+    /// A reply inside the box is the whole message; one that runs past it is dropped at the box,
+    /// with what streamed, and the caller's token is not cancelled by it.
+    #[tokio::test]
+    async fn a_reply_past_its_box_is_cut_there_and_the_callers_token_stays() {
+        let cancel = CancellationToken::new();
+        let fast = MockProvider::new([MockTurn::text("done")]);
+        match complete_timed(&fast, request(), &cancel, Duration::from_secs(5)).await.unwrap() {
+            Timed::Done(m) => assert_eq!(m.content[0].as_text(), Some("done")),
+            Timed::TimedOut(_) => panic!("a reply with no delay ran out of its box"),
+        }
+        let slow = MockProvider::new([MockTurn::text("late").with_delay(Duration::from_secs(5))]);
+        let t0 = std::time::Instant::now();
+        let out = complete_timed(&slow, request(), &cancel, Duration::from_millis(100)).await.unwrap();
+        assert!(matches!(out, Timed::TimedOut(_)), "{out:?}");
+        assert!(t0.elapsed() < Duration::from_secs(2), "{:?}", t0.elapsed());
+        assert!(!cancel.is_cancelled(), "a timeout never cancels the caller's token");
+        // The caller's own cancellation still ends it as an error.
+        cancel.cancel();
+        let slow = MockProvider::new([MockTurn::text("late").with_delay(Duration::from_secs(5))]);
+        let out = complete_timed(&slow, request(), &cancel, Duration::from_secs(5)).await;
+        assert!(matches!(out, Err(ApiError::Cancelled)), "{out:?}");
     }
 }

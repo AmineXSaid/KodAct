@@ -61,6 +61,16 @@ pub(crate) fn check_note(reason: &str) -> String {
     )
 }
 
+/// The second request of the finish check, after an attempt that ran out of its time or gave no
+/// verdict: the last of its reasoning, if any, and the instruction to answer with the JSON
+/// verdict only.
+pub(crate) fn reask_note(notes: Option<&str>) -> String {
+    let earlier = notes
+        .map(|n| format!("Your earlier attempt ended before a verdict. The end of its reasoning:\n{n}\n\n"))
+        .unwrap_or_else(|| "Your earlier attempt ended before a verdict.\n\n".to_string());
+    format!("{earlier}Answer now with only the JSON object described above, with no further reasoning.")
+}
+
 /// Requirements the note names; the rest are counted.
 const NOTE_ITEMS: usize = 8;
 /// Characters of a requirement, or of its evidence, the note quotes.

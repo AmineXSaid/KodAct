@@ -5093,19 +5093,20 @@ async fn a_verified_finish_is_checked_and_not_met_sends_the_model_back() {
 #[tokio::test]
 async fn the_finish_check_never_holds_back_a_run_it_cannot_judge() {
     let checking = |time_limit| EngineConfig { autonomous: true, finish_check: true, time_limit, ..Default::default() };
-    for verdict in [
-        r#"{"verdict": "met", "evidence": ["`echo ok` printed ok"], "reason": "done"}"#,
-        "I think it is probably fine",
-        r#"{"verdict": "not_met", "evidence": [], "reason": "the output is cut o"#,
-        r#"{"verdict": "met", "evidence": [], "reason": "looks done"}"#,
-        r#"{"verdict": "unsure", "reason": "?"}"#,
-        r#"{"verdict": "impossible", "evidence": [], "reason": "needs network"}"#,
+    // (the answer, whether it holds no readable verdict: then the check is asked once more)
+    for (verdict, unreadable) in [
+        (r#"{"verdict": "met", "evidence": ["`echo ok` printed ok"], "reason": "done"}"#, false),
+        ("I think it is probably fine", true),
+        (r#"{"verdict": "not_met", "evidence": [], "reason": "the output is cut o"#, true),
+        (r#"{"verdict": "met", "evidence": [], "reason": "looks done"}"#, false),
+        (r#"{"verdict": "unsure", "reason": "?"}"#, true),
+        (r#"{"verdict": "impossible", "evidence": [], "reason": "needs network"}"#, false),
     ] {
         let h = checked(vec![MockTurn::tool("Bash", json!({"command": "echo ok"})), finish_turn("Done.")], verdict);
         let mut e = h.engine_with(checking(None), PermissionMode::BypassPermissions, Arc::new(DenyPrompter), json!({}));
         let r = e.submit(prompt("task")).await;
         assert_eq!(r.result.as_deref(), Some("Done."), "{verdict}");
-        assert_eq!(check_requests(&h).len(), 1, "{verdict}");
+        assert_eq!(check_requests(&h).len(), if unreadable { 2 } else { 1 }, "{verdict}");
         assert_eq!(r.finish.as_ref().unwrap()["verified"], true);
     }
     // A claim that isn't `verified` isn't checked: the model already says what it didn't show.
@@ -5166,8 +5167,9 @@ async fn the_finish_check_reasons_within_the_check_models_own_reply_limit() {
         let mut e = h.engine_with(cfg, PermissionMode::BypassPermissions, Arc::new(DenyPrompter), json!({}));
         let r = e.submit(prompt("Fix mean() and median().")).await;
         let checks = check_requests(&h);
-        assert_eq!(checks.len(), 1, "{model}: once a turn");
-        assert_eq!(checks[0].max_tokens, cap, "{model}: the model's own reply limit");
+        // Once a turn; a verdict the cap cut off is asked for once more, alone.
+        assert_eq!(checks.len(), if judged { 1 } else { 2 }, "{model}");
+        assert!(checks.iter().all(|c| c.max_tokens == cap), "{model}: the model's own reply limit");
         let events = system_events(&h, "verification");
         let check = events.iter().find(|v| v["kind"] == "finish_check").expect("the check is recorded");
         assert_eq!(check["max_tokens"], cap, "{model}");
@@ -5180,6 +5182,148 @@ async fn the_finish_check_reasons_within_the_check_models_own_reply_limit() {
             assert!(check["reason"].as_str().unwrap().contains("8192-token cap"), "{check}");
         }
     }
+}
+
+/// What the finish check recorded: its `finish_check` events.
+fn finish_check_events(h: &Harness) -> Vec<Value> {
+    system_events(h, "verification").into_iter().filter(|v| v["kind"] == "finish_check").collect()
+}
+
+/// A check that stalls past its time box is asked once more for the verdict alone, and its time
+/// and tokens are recorded. The box is the run's own pace for a reply (here the floor), so a check
+/// that takes minutes costs a few seconds; the turn itself is never cancelled by a timeout.
+#[tokio::test]
+async fn a_stalled_finish_check_is_asked_once_more_for_the_verdict_alone() {
+    let cfg = || EngineConfig {
+        autonomous: true,
+        finish_check: true,
+        time_box_floor: Duration::from_millis(150),
+        ..Default::default()
+    };
+    let not_met = r#"{"verdict": "not_met", "evidence": [], "reason": "out.csv was never written"}"#;
+    let h = checked_by(
+        vec![
+            MockTurn::tool("Bash", json!({"command": "echo ok"})),
+            finish_turn("Wrote out.csv."),
+            MockTurn::tool("Bash", json!({"command": "echo fixed"})),
+            finish_turn("Wrote out.csv for real."),
+        ],
+        move |req| {
+            let again = serde_json::to_string(&req.messages).unwrap().contains("Answer now with only the JSON");
+            if again {
+                MockTurn::text(not_met)
+            } else {
+                MockTurn::text("slow").with_delay(Duration::from_secs(5))
+            }
+        },
+    );
+    let mut e = h.engine_with(cfg(), PermissionMode::BypassPermissions, Arc::new(DenyPrompter), json!({}));
+    let t0 = Instant::now();
+    let r = e.submit(prompt("Write out.csv.")).await;
+    assert!(t0.elapsed() < Duration::from_secs(3), "the stall was cut at the box: {:?}", t0.elapsed());
+    assert_eq!(r.result.as_deref(), Some("Wrote out.csv for real."), "the second answer sent the model back");
+    assert_eq!(check_requests(&h).len(), 2);
+    let events = finish_check_events(&h);
+    assert_eq!(events.len(), 1, "{events:?}");
+    assert_eq!(events[0]["verdict"], "not_met");
+    assert_eq!(events[0]["attempts"], 2);
+    assert!(events[0]["secs"].as_f64().unwrap() >= 0.15, "the time spent is recorded: {}", events[0]);
+    assert!(events[0]["output_tokens"].as_u64().unwrap() > 0, "{}", events[0]);
+
+    // An answer with no readable verdict is asked again with the end of its reasoning.
+    let reasoning =
+        || ContentBlock::Thinking { thinking: "comparing the table with the request".into(), signature: "s".into() };
+    let verdict = r#"{"verdict": "met", "evidence": ["`echo ok` printed ok"], "reason": "done"}"#;
+    let h = checked_by(vec![MockTurn::tool("Bash", json!({"command": "echo ok"})), finish_turn("Done.")], move |req| {
+        if serde_json::to_string(&req.messages).unwrap().contains("Answer now with only the JSON") {
+            MockTurn::text(verdict)
+        } else {
+            MockTurn::blocks(vec![reasoning()], kodact_types::StopReason::MaxTokens)
+        }
+    });
+    let mut e = h.engine_with(cfg(), PermissionMode::BypassPermissions, Arc::new(DenyPrompter), json!({}));
+    assert_eq!(e.submit(prompt("task")).await.result.as_deref(), Some("Done."));
+    let checks = check_requests(&h);
+    assert_eq!(checks.len(), 2);
+    let again = serde_json::to_string(&checks[1].messages).unwrap();
+    assert!(again.contains("comparing the table with the request"), "the reasoning's tail is handed over: {again}");
+    assert!(again.contains("only the JSON object"), "{again}");
+    assert!(serde_json::to_string(&checks[0].messages).unwrap().contains("Request:"), "the same transcript");
+    assert!(again.contains("Request:"), "{again}");
+    let events = finish_check_events(&h);
+    assert_eq!((events[0]["verdict"].as_str(), events[0]["attempts"].as_u64()), (Some("met"), Some(2)));
+}
+
+/// A check that fails twice, by stalling or by giving no verdict, leaves the claim standing, with
+/// what it cost recorded; a check that answers at once adds no second request.
+#[tokio::test]
+async fn a_finish_check_that_fails_twice_leaves_the_claim_standing_and_says_what_it_cost() {
+    let cfg = || EngineConfig {
+        autonomous: true,
+        finish_check: true,
+        time_box_floor: Duration::from_millis(150),
+        ..Default::default()
+    };
+    // Stalls on both.
+    let h = checked_by(vec![MockTurn::tool("Bash", json!({"command": "echo ok"})), finish_turn("Done.")], |_| {
+        MockTurn::text("slow").with_delay(Duration::from_secs(5))
+    });
+    let mut e = h.engine_with(cfg(), PermissionMode::BypassPermissions, Arc::new(DenyPrompter), json!({}));
+    let t0 = Instant::now();
+    let r = e.submit(prompt("task")).await;
+    assert!(t0.elapsed() < Duration::from_secs(3), "{:?}", t0.elapsed());
+    assert_eq!(r.result.as_deref(), Some("Done."), "the claim stands");
+    assert_eq!(r.finish.as_ref().unwrap()["verified"], true);
+    assert_eq!(check_requests(&h).len(), 2, "one re-ask, no more");
+    let events = finish_check_events(&h);
+    assert_eq!(events.len(), 1, "{events:?}");
+    assert_eq!((events[0]["verdict"].as_str(), events[0]["attempts"].as_u64()), (Some("timeout"), Some(2)));
+    assert!(events[0]["secs"].as_f64().is_some(), "{}", events[0]);
+    assert!(events[0]["output_tokens"].is_u64(), "{}", events[0]);
+    let given = serde_json::to_string(&e.state.messages).unwrap();
+    assert!(!given.contains("separate check"), "no note: {given}");
+
+    // No verdict twice.
+    let h = checked(vec![MockTurn::tool("Bash", json!({"command": "echo ok"})), finish_turn("Done.")], "no idea");
+    let mut e = h.engine_with(cfg(), PermissionMode::BypassPermissions, Arc::new(DenyPrompter), json!({}));
+    assert_eq!(e.submit(prompt("task")).await.result.as_deref(), Some("Done."));
+    assert_eq!(check_requests(&h).len(), 2);
+    let events = finish_check_events(&h);
+    assert_eq!((events[0]["verdict"].as_str(), events[0]["attempts"].as_u64()), (Some("unclear"), Some(2)));
+    assert!(events[0]["secs"].as_f64().is_some() && events[0]["output_tokens"].as_u64() == Some(40), "{}", events[0]);
+
+    // A failed request is recorded with its time too, and not asked again.
+    let h = checked_by(vec![MockTurn::tool("Bash", json!({"command": "echo ok"})), finish_turn("Done.")], |_| {
+        MockTurn::http_error(400, "invalid_request_error")
+    });
+    let mut e = h.engine_with(cfg(), PermissionMode::BypassPermissions, Arc::new(DenyPrompter), json!({}));
+    assert_eq!(e.submit(prompt("task")).await.result.as_deref(), Some("Done."));
+    assert_eq!(check_requests(&h).len(), 1);
+    let events = finish_check_events(&h);
+    assert_eq!((events[0]["verdict"].as_str(), events[0]["attempts"].as_u64()), (Some("error"), Some(1)));
+    assert!(events[0]["secs"].as_f64().is_some(), "{}", events[0]);
+}
+
+/// The two attempts together take at most one and a half of the run's own reply time, and never
+/// more than a quarter of the time left (docs/goal.md, rule 1: from the run, not a constant).
+#[test]
+fn the_finish_checks_time_boxes_are_the_runs_pace_and_a_share_of_the_time_left() {
+    let h = Harness::new(vec![]);
+    let boxes = |floor: Duration, limit: Option<TimeLimit>| {
+        let cfg = EngineConfig { time_box_floor: floor, time_limit: limit, ..Default::default() };
+        let e = h.engine_with(cfg, PermissionMode::BypassPermissions, Arc::new(DenyPrompter), json!({}));
+        e.finish_check_boxes()
+    };
+    // No time limit: the box is the thinking limit, the second half of it.
+    assert_eq!(boxes(Duration::from_secs(120), None), (Duration::from_secs(120), Duration::from_secs(60)));
+    assert_eq!(boxes(Duration::from_secs(10), None), (Duration::from_secs(10), Duration::from_secs(5)));
+    // A large budget doesn't shrink it; a small one holds both to a quarter of what is left.
+    let plenty = TimeLimit { started: Instant::now(), total: Duration::from_secs(36_000) };
+    assert_eq!(boxes(Duration::from_secs(120), Some(plenty)), (Duration::from_secs(120), Duration::from_secs(60)));
+    let tight = TimeLimit { started: Instant::now() - Duration::from_secs(600), total: Duration::from_secs(1_000) };
+    let (a, b) = boxes(Duration::from_secs(120), Some(tight));
+    assert!(a + b <= Duration::from_secs(100) + Duration::from_millis(50), "{a:?} + {b:?}");
+    assert!(a > b && !b.is_zero(), "{a:?} {b:?}");
 }
 
 /// A session whose replies carry reasoning is asked for its summary directly; one without keeps
