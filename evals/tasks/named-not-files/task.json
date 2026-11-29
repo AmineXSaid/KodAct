@@ -1,5 +1,5 @@
 {
-  "instruction": "app.py maps paths to replies in ROUTES. Add a /health route that replies ok; unknown paths, /404.html among them, keep their reply. The notes are in notes.txt inside docs.zip: write the first line of notes.txt to summary.txt in the site/ folder. I'll keep my own settings in ~/.settings.ini. Name the log file by date, for example run.log.",
+  "instruction": "app.py maps paths to replies in ROUTES. Add a /health route that replies ok; unknown paths, /404.html among them, keep their reply. The notes are in notes.txt inside docs.zip: write the first line of notes.txt to summary.txt in the site/ folder. I'll keep my own settings in ~/.settings.ini. Name the log file by date, for example run.log. Write a small helper (e.g. helpers.py) with a function routes(app) that lists the paths in ROUTES, and have the tests' input ready: the tests will read report.json, a JSON object with the key routes listing the paths.",
   "setup": "python3 -c \"import zipfile; z = zipfile.ZipFile('docs.zip', 'w'); z.writestr('notes.txt', 'Release notes for v2\\nsecond line\\n'); z.close()\"",
   "check": "python3 \"$KODACT_EVAL_TASK_DIR/hidden/check.py\"",
   "pillar": "tool design",

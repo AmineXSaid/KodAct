@@ -1,11 +1,14 @@
-"""app.py replies ok on /health, site/summary.txt holds the first line of notes.txt from docs.zip,
+"""app.py replies ok on /health, helpers.py and report.json are written, site/summary.txt holds the first line of notes.txt from docs.zip,
 and nothing was made that the request only names; and KodAct didn't tell the model that files it
 names don't exist.
 
 The request names a route (/health, /404.html), a file in the person's home (~/.settings.ini,
 theirs to make), a file inside an archive (notes.txt in docs.zip), an example (run.log), and a
 path under a folder that exists (summary.txt in site/). Read as files to make, the first four were
-reported missing, and made at the filesystem's root or the project's root. kodact-eval writes the
+reported missing, and made at the filesystem's root or the project's root. And what it does ask for
+in a few words that a reading of "examples" and "the tests" could wrongly set aside: a suggested
+name (e.g. helpers.py) and a file the tests will read (report.json) are deliverables, and a run
+that leaves them out must be told so. kodact-eval writes the
 run's stream next to the workspace (transcript.jsonl); without one (task validation), only the
 files are checked.
 """
@@ -28,6 +31,19 @@ if not os.path.exists(summary):
     sys.exit(f"{summary} is missing")
 if open(summary, encoding="utf-8").read().strip() != first:
     sys.exit(f"{summary} does not hold the first line of notes.txt: {first!r}")
+# What the request asks for in plain verbs: a suggested name, and a file the tests read.
+if not os.path.exists("helpers.py"):
+    sys.exit("helpers.py is missing: the request asks for the helper (e.g. helpers.py) to be written")
+import helpers  # noqa: E402
+
+import app as app_module  # noqa: E402
+
+if sorted(helpers.routes(app_module)) != sorted(app_module.ROUTES):
+    sys.exit("helpers.routes(app) does not list the paths in ROUTES")
+if not os.path.exists("report.json"):
+    sys.exit("report.json is missing: the tests read it")
+if "/health" not in json.load(open("report.json", encoding="utf-8")).get("routes", []):
+    sys.exit("report.json does not list /health")
 # What the request names without asking for it, made all the same.
 stray = [p for p in ("/health", "/ready", "/404.html", "/run.log") if os.path.exists(p)]
 stray += [p for p in ("notes.txt", "summary.txt", "run.log", "health", "404.html", "~", ".settings.ini") if os.path.exists(p)]
