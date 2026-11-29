@@ -1004,15 +1004,22 @@ impl Driver {
             // A verdict that can't be read says nothing about the goal: the check is asked once
             // more, and then the loop pauses instead of sending the model back to work.
             let mut checked = (Verdict::Unclear, String::new());
-            // Each ask has the run's own time box for a reply (the engine's thinking limit): a check
-            // that takes longer is an unclear verdict, asked again once as before, never a stall.
-            // The ask runs on a child of the turn's token, so its timeout cancels nothing else.
+            // Each ask has the run's own limits for a reply (the engine's thinking limit as the box,
+            // counted from the first content, twice that to wait for it; an answer that has started
+            // is never cut): a check that takes longer is an unclear verdict, asked again once as
+            // before, never a stall. The ask runs on a child of the turn's token, so a timeout
+            // cancels nothing else.
             let limit = self.engine.thinking_limit();
             for _ in 0..2 {
                 let ask = cancel.child_token();
-                let answer = tokio::time::timeout(
-                    limit,
-                    commands::side_request_on(self, &model, goal::EVALUATOR_PROMPT, user.clone(), cap, &ask),
+                let answer = commands::side_request_within(
+                    self,
+                    &model,
+                    goal::EVALUATOR_PROMPT,
+                    user.clone(),
+                    cap,
+                    &ask,
+                    Some((limit * 2, limit)),
                 )
                 .await;
                 if cancel.is_cancelled() {
@@ -1020,14 +1027,11 @@ impl Driver {
                     return true;
                 }
                 checked = match answer {
-                    Ok(Ok(text)) => goal::parse_verdict(&text),
-                    Ok(Err(e)) => {
+                    Ok(Some(text)) => goal::parse_verdict(&text),
+                    Ok(None) => (Verdict::Unclear, format!("the check ran past its time box of {} s", limit.as_secs())),
+                    Err(e) => {
                         self.pause("check failed", format!("Goal paused: the goal check failed ({e})."));
                         return false;
-                    }
-                    Err(_) => {
-                        ask.cancel();
-                        (Verdict::Unclear, format!("the check ran past its time box of {} s", limit.as_secs()))
                     }
                 };
                 if checked.0 != Verdict::Unclear {

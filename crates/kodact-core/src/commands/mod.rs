@@ -33,7 +33,7 @@ pub(crate) use looping::scheduled_prompt;
 pub(crate) use run::{duration, expand_inline};
 pub use run::{execute, Exec};
 pub use session::{clean_title, render_conversation};
-pub(crate) use session::{goal_model, side_request_on};
+pub(crate) use session::{goal_model, side_request_within};
 pub use settings::{Scope, STYLES, THEMES};
 
 use std::path::Path;

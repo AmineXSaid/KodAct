@@ -5304,26 +5304,58 @@ async fn a_finish_check_that_fails_twice_leaves_the_claim_standing_and_says_what
     assert!(events[0]["secs"].as_f64().is_some(), "{}", events[0]);
 }
 
-/// The two attempts together take at most one and a half of the run's own reply time, and never
-/// more than a quarter of the time left (docs/goal.md, rule 1: from the run, not a constant).
+/// The finish check's limits count what the model does: a wait for the first content of twice the
+/// run's own reply time, then a box of that time for the reasoning; never more, together, than a
+/// quarter of the time left (docs/goal.md, rule 1: from the run, not a constant).
 #[test]
-fn the_finish_checks_time_boxes_are_the_runs_pace_and_a_share_of_the_time_left() {
+fn the_finish_checks_limits_are_the_runs_pace_and_a_share_of_the_time_left() {
     let h = Harness::new(vec![]);
     let boxes = |floor: Duration, limit: Option<TimeLimit>| {
         let cfg = EngineConfig { time_box_floor: floor, time_limit: limit, ..Default::default() };
         let e = h.engine_with(cfg, PermissionMode::BypassPermissions, Arc::new(DenyPrompter), json!({}));
         e.finish_check_boxes()
     };
-    // No time limit: the box is the thinking limit, the second half of it.
-    assert_eq!(boxes(Duration::from_secs(120), None), (Duration::from_secs(120), Duration::from_secs(60)));
-    assert_eq!(boxes(Duration::from_secs(10), None), (Duration::from_secs(10), Duration::from_secs(5)));
-    // A large budget doesn't shrink it; a small one holds both to a quarter of what is left.
-    let plenty = TimeLimit { started: Instant::now(), total: Duration::from_secs(36_000) };
-    assert_eq!(boxes(Duration::from_secs(120), Some(plenty)), (Duration::from_secs(120), Duration::from_secs(60)));
-    let tight = TimeLimit { started: Instant::now() - Duration::from_secs(600), total: Duration::from_secs(1_000) };
-    let (a, b) = boxes(Duration::from_secs(120), Some(tight));
-    assert!(a + b <= Duration::from_secs(100) + Duration::from_millis(50), "{a:?} + {b:?}");
-    assert!(a > b && !b.is_zero(), "{a:?} {b:?}");
+    let s = Duration::from_secs;
+    // No time limit: (wait, box) = (2, 1) of the run's pace, then (1, 0.5).
+    assert_eq!(boxes(s(120), None), [(s(240), s(120)), (s(120), s(60))]);
+    assert_eq!(boxes(s(10), None), [(s(20), s(10)), (s(10), s(5))]);
+    // A large budget doesn't shrink them; a small one holds both attempts to a quarter of it.
+    let plenty = TimeLimit { started: Instant::now(), total: s(36_000) };
+    assert_eq!(boxes(s(120), Some(plenty)), [(s(240), s(120)), (s(120), s(60))]);
+    let tight = TimeLimit { started: Instant::now() - s(600), total: s(1_000) };
+    let [(w1, t1), (w2, t2)] = boxes(s(120), Some(tight));
+    assert!(w1 + t1 + w2 + t2 <= s(100) + Duration::from_millis(50), "{w1:?} {t1:?} {w2:?} {t2:?}");
+    assert!(w1 > t1 && t1 > t2 && !t2.is_zero(), "{w1:?} {t1:?} {w2:?} {t2:?}");
+}
+
+/// A check whose prompt is read slowly, or whose answer streams past the box, is not timed out:
+/// the box is for the reasoning, counted from the first content.
+#[tokio::test]
+async fn a_finish_check_is_not_timed_out_for_a_slow_start_or_a_slow_answer() {
+    let cfg = || EngineConfig {
+        autonomous: true,
+        finish_check: true,
+        time_box_floor: Duration::from_millis(100),
+        ..Default::default()
+    };
+    let not_met = r#"{"verdict": "not_met", "evidence": [], "reason": "out.csv was never written"}"#;
+    // Events 60 ms apart (a first event that took 60 ms to come, an answer that streams for 300
+    // ms): the whole reply is slower than the 100 ms box, and the verdict is read.
+    let h = checked_by(
+        vec![
+            MockTurn::tool("Bash", json!({"command": "echo ok"})),
+            finish_turn("Wrote out.csv."),
+            MockTurn::tool("Bash", json!({"command": "echo fixed"})),
+            finish_turn("Wrote out.csv for real."),
+        ],
+        move |_| MockTurn::text(not_met).with_delay(Duration::from_millis(60)),
+    );
+    let mut e = h.engine_with(cfg(), PermissionMode::BypassPermissions, Arc::new(DenyPrompter), json!({}));
+    let r = e.submit(prompt("Write out.csv.")).await;
+    assert_eq!(r.result.as_deref(), Some("Wrote out.csv for real."), "the verdict was read and sent the model back");
+    assert_eq!(check_requests(&h).len(), 1, "no second ask");
+    let events = finish_check_events(&h);
+    assert_eq!((events[0]["verdict"].as_str(), events[0]["attempts"].as_u64()), (Some("not_met"), Some(1)));
 }
 
 /// A session whose replies carry reasoning is asked for its summary directly; one without keeps

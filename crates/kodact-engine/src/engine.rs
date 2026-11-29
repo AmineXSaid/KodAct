@@ -5350,7 +5350,7 @@ impl Engine {
         );
         let check_model = self.cfg.check_model.clone().unwrap_or_else(|| model.to_string());
         let max_tokens = self.side_reply_cap(&check_model, crate::judge::EVALUATOR_PROMPT.len() + user.len());
-        let (first_box, second_box) = self.finish_check_boxes();
+        let boxes = self.finish_check_boxes();
         let started = Instant::now();
         let (mut attempts, mut output_tokens) = (0u32, 0u64);
         // The tail of the reasoning of an attempt that ran out of time or gave no verdict.
@@ -5379,13 +5379,8 @@ impl Engine {
                 carry_reasoning: false,
             };
             let t0 = Instant::now();
-            let answer = kodact_api::complete_timed(
-                self.shared.provider.as_ref(),
-                req,
-                cancel,
-                if again { second_box } else { first_box },
-            )
-            .await;
+            let (wait, think) = boxes[usize::from(again)];
+            let answer = kodact_api::complete_timed(self.shared.provider.as_ref(), req, cancel, wait, think).await;
             turn.api_ms += t0.elapsed().as_millis() as u64;
             let record = |verdict: &str, reason: String, extra: Value, secs: f64, tokens: u64| {
                 let mut v = json!({
@@ -5408,12 +5403,12 @@ impl Engine {
                         self.record_usage(&check_model, &p.usage, turn);
                     }
                     notes = seen.0;
-                    if again || second_box.is_zero() {
+                    if again || boxes[1].1.is_zero() {
                         let secs = started.elapsed().as_secs_f64();
                         let reason = format!(
-                            "the check passed its time box ({} s, then {} s) without a verdict",
-                            first_box.as_secs(),
-                            second_box.as_secs()
+                            "the check passed its time box ({} s, then {} s of reasoning) without a verdict",
+                            boxes[0].1.as_secs(),
+                            boxes[1].1.as_secs()
                         );
                         self.system_event("verification", record("timeout", reason, json!({}), secs, output_tokens));
                         return None;
@@ -5431,7 +5426,7 @@ impl Engine {
             let text: String = msg.content.iter().filter_map(|b| b.as_text()).collect::<Vec<_>>().join("");
             let cut_off = msg.stop_reason == Some(kodact_types::StopReason::MaxTokens);
             let unreadable = matches!(crate::judge::parse_verdict(&text).0, crate::judge::Verdict::Unclear);
-            if !unreadable || again || second_box.is_zero() {
+            if !unreadable || again || boxes[1].1.is_zero() {
                 break (text, cut_off);
             }
             notes = reasoning_tail_and_tokens(&msg).0;
@@ -5465,20 +5460,36 @@ impl Engine {
         Some(crate::finish::check_note(&reason))
     }
 
-    /// The time boxes of the finish check's two attempts: the first is [`Self::thinking_limit`],
-    /// the run's own pace for a reply; the second, which asks only for the JSON verdict, half of
-    /// it. Both attempts together take at most one and a half of the first, and with a time limit
-    /// never more than a quarter of what is left of it (the first gets two thirds of that, the
-    /// second the rest; none when nothing is left for it).
-    pub(crate) fn finish_check_boxes(&self) -> (Duration, Duration) {
-        let mut first = self.thinking_limit();
-        let mut second = first / 2;
+    /// The limits of the finish check's two attempts, each as (the wait for the first content,
+    /// the box for the reasoning after it). Both count what the model does, as the main loop's
+    /// time-box does: the check's prompt is the whole transcript, uncached, and reading it can take
+    /// minutes on a large window before anything streams, so that time is in the wait, never in
+    /// the box; and once the answer's text has started it runs to its end
+    /// ([`kodact_api::complete_timed`]).
+    ///
+    /// The box is [`Self::thinking_limit`], the run's own pace for a reply (so a fast model gets a
+    /// short one and a slow one a long one, never under the floor); the wait is twice that. The
+    /// second attempt, which asks only for the JSON verdict, gets half the box and one box of wait.
+    /// A strong model on a big window reads its prompt in the wait and answers inside the box: the
+    /// limits stay out of its way, and cost nothing on a check that answers. At worst the attempts
+    /// take (2 + 1) + (1 + 0.5) = 4.5 boxes; with a time limit, never more than a quarter of what
+    /// is left of it: the first attempt may use two thirds of that (a third of it box, two thirds
+    /// wait), the second the rest in the same proportion; none when nothing is left for it.
+    pub(crate) fn finish_check_boxes(&self) -> [(Duration, Duration); 2] {
+        let thinking = self.thinking_limit();
+        let mut attempts = [(thinking * 2, thinking), (thinking, thinking / 2)];
         if let Some(t) = &self.cfg.time_limit {
             let all = t.remaining() / 4;
-            first = first.min(all * 2 / 3);
-            second = second.min(all.saturating_sub(first));
+            let budgets = [all * 2 / 3, all - all * 2 / 3];
+            for ((wait, think), budget) in attempts.iter_mut().zip(budgets) {
+                if *wait + *think > budget {
+                    // The same proportions: a third box, two thirds wait.
+                    *think = budget / 3;
+                    *wait = budget - *think;
+                }
+            }
         }
-        (first, second)
+        attempts
     }
 
     /// The note for an unattended reply that ends in plain text after the turn did work: once a
