@@ -299,7 +299,7 @@ pub fn result_lines(
             let mut out = one(format!("{}, {}", plural(added, "addition"), plural(removed, "removal")), t.dim());
             // The changes themselves are laid out when the transcript is, at its width:
             // side by side on a wide terminal, one column on a narrow one.
-            out.push(diff_placeholder(t, &hunks));
+            out.push(diff_placeholder(t, v["filePath"].as_str().unwrap_or(""), &hunks));
             out
         }
         ("Bash", _) => {

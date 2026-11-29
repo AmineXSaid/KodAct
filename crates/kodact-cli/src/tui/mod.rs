@@ -18,6 +18,7 @@
 pub mod app;
 pub mod brand;
 pub mod clipboard;
+pub mod diff;
 pub mod editor;
 pub mod format;
 pub mod front;

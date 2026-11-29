@@ -383,6 +383,10 @@ pub struct App {
     pub status_text: Option<String>,
     /// Rows a screen showed last time it was drawn (PageUp/PageDown move by this).
     pub viewer_page: std::cell::Cell<usize>,
+    /// Inner width a screen was last drawn at (the `/diff` viewer lays its rows out at it).
+    pub viewer_inner_w: std::cell::Cell<usize>,
+    /// `/diff` shows the old and new sides left and right (`s` toggles unified).
+    pub diff_split: bool,
     /// Key bindings in effect (`keybindings.json`).
     pub keymap: super::keys::Keymap,
     /// The UI's style.
@@ -506,6 +510,8 @@ impl App {
             clipboard: None,
             status_text: None,
             viewer_page: std::cell::Cell::new(10),
+            viewer_inner_w: std::cell::Cell::new(0),
+            diff_split: true,
             keymap: Default::default(),
             look: Default::default(),
             transcript_indent: 0,
@@ -1273,15 +1279,7 @@ impl App {
                                     .as_ref()
                                     .and_then(|v| v.get("structuredPatch"))
                                     .and_then(Value::as_array)
-                                    .is_some_and(|hunks| {
-                                        hunks
-                                            .iter()
-                                            .flat_map(|h| h["lines"].as_array().into_iter().flatten())
-                                            .filter_map(Value::as_str)
-                                            .filter(|l| l.starts_with('+') || l.starts_with('-'))
-                                            .count()
-                                            > DIFF_LINES
-                                    });
+                                    .is_some_and(|hunks| super::diff::is_collapsible(hunks));
                             if is_collapsible_diff {
                                 self.has_collapsible = true;
                             }
@@ -1713,6 +1711,20 @@ impl App {
         p.input["command"].as_str().unwrap_or("").lines().take(100).count()
     }
 
+    /// The edit an open permission dialog asks about (`Edit`, `MultiEdit`, `Write`): the tool,
+    /// its input, the path as shown, and the reason when it says more than the title.
+    pub fn dialog_edit(&self) -> Option<(String, Value, String, Option<String>)> {
+        let d = self.dialog.as_ref()?;
+        let DialogKind::Permission { .. } = d.kind else { return None };
+        let p = d.prompt.as_ref()?;
+        if !matches!(p.tool_name.as_str(), "Edit" | "MultiEdit" | "Write") {
+            return None;
+        }
+        let shown = summarize(&p.tool_name, &p.input);
+        let reason = (!p.reason.is_empty() && p.reason != "this tool requires permission").then(|| p.reason.clone());
+        Some((p.tool_name.clone(), p.input.clone(), shown, reason))
+    }
+
     pub fn dialog_selected(&self) -> usize {
         self.dialog.as_ref().map(|d| d.selected).unwrap_or(0)
     }
@@ -2114,15 +2126,48 @@ impl App {
         }
     }
 
+    /// The rows a `/diff` screen draws as a code preview: each row's action and the screen row it
+    /// came from. `None` when the screen draws its rows as they are.
+    fn viewer_layout(&self, split: bool) -> Option<Vec<(Option<RowAction>, usize)>> {
+        let inner = self.viewer_inner_w.get();
+        if inner == 0 {
+            return None;
+        }
+        let (screen, _, _) = self.viewer()?;
+        let rows = super::diff::viewer_diff_rows(screen, &self.theme, inner, split)?;
+        Some(rows.into_iter().map(|r| (r.action, r.src_idx)).collect())
+    }
+
     fn viewer_key(&mut self, key: KeyEvent) -> Vec<Action> {
         let page = self.viewer_page.get().max(1);
+        let layout = self.viewer_layout(self.diff_split);
+        // `s` swaps a diff between side by side and unified, keeping the same change in view.
+        if key.code == KeyCode::Char('s') && layout.is_some() {
+            let flipped = self.viewer_layout(!self.diff_split);
+            if let (Some(old), Some(new)) = (layout.as_ref(), flipped) {
+                self.diff_split = !self.diff_split;
+                if let Some(Dialog { kind: DialogKind::Viewer { cursor, top, back, .. }, .. }) = self.dialog.as_mut() {
+                    let src = old.get(*cursor).map(|r| r.1).unwrap_or(0);
+                    let at = new.iter().position(|r| r.1 >= src).unwrap_or(new.len().saturating_sub(1));
+                    *cursor = at;
+                    *top = at;
+                    back.clear();
+                }
+                self.dirty = true;
+            }
+            return vec![];
+        }
         let Some(Dialog { kind: DialogKind::Viewer { screen, cursor, top, back }, .. }) = self.dialog.as_mut() else {
             return vec![];
         };
-        let last = screen.rows.len().saturating_sub(1);
+        let actions: Vec<Option<RowAction>> = match layout {
+            Some(l) => l.into_iter().map(|r| r.0).collect(),
+            None => screen.rows.iter().map(|r| r.action.clone()).collect(),
+        };
+        let last = actions.len().saturating_sub(1);
         // Nothing to choose: the keys scroll the page, and no row is highlighted.
-        if screen.rows.iter().all(|r| r.action.is_none()) {
-            let bottom = screen.rows.len().saturating_sub(page);
+        if actions.iter().all(|a| a.is_none()) {
+            let bottom = actions.len().saturating_sub(page);
             *top = match key.code {
                 KeyCode::Up => top.saturating_sub(1),
                 KeyCode::Down => (*top + 1).min(bottom),
@@ -2153,7 +2198,7 @@ impl App {
                     return vec![];
                 }
             },
-            KeyCode::Enter | KeyCode::Right => match screen.rows.get(*cursor).and_then(|r| r.action.clone()) {
+            KeyCode::Enter | KeyCode::Right => match actions.get(*cursor).cloned().flatten() {
                 Some(RowAction::Jump(to)) => {
                     back.push(*cursor);
                     *cursor = to.min(last);
@@ -4287,19 +4332,22 @@ mod tests {
             "oldStart": 1, "oldLines": 3, "newStart": 1, "newLines": 3,
             "lines": [" def add(a, b):", "-    return a - b", "+    return a + b", ""]
         }]});
-        // The changes are laid out at the width of the moment: one column when narrow...
+        // The changes are laid out at the width of the moment: one column when narrow, with the
+        // unchanged line around the change for context...
         let lines = result_lines(&t, "Edit", "The file was updated", false, Some(&edit));
-        assert_eq!(
-            texts(&lay_out(lines.clone(), 100)),
-            ["  └ 1 addition, 1 removal", "       2 -     return a - b", "       2 +     return a + b"]
-        );
-        // ...side by side from 140 columns: the old line on the left, the new on the right.
+        let narrow = texts(&lay_out(lines.clone(), 80));
+        assert_eq!(narrow.len(), 4, "{narrow:?}");
+        assert_eq!(narrow[0], "  └ 1 addition, 1 removal");
+        assert!(narrow[1].contains("def add(a, b):"), "{narrow:?}");
+        assert!(narrow[2].trim_start().starts_with("2 -") && narrow[2].ends_with("return a - b"), "{narrow:?}");
+        assert!(narrow[3].trim_start().starts_with("2 +") && narrow[3].ends_with("return a + b"), "{narrow:?}");
+        // ...side by side from 96 columns: the old line on the left, the new on the right.
         let wide = texts(&lay_out(lines, 160));
-        assert_eq!(wide.len(), 2, "{wide:?}");
-        let (old, new) = wide[1].split_once(" │ ").expect("two halves");
-        assert_eq!(old.trim(), "2      return a - b");
-        assert_eq!(new.trim(), "2      return a + b");
-        assert!(crate::tui::text::width(&wide[1]) <= 160);
+        assert_eq!(wide.len(), 3, "{wide:?}");
+        let (old, new) = wide[2].split_once(" │ ").expect("two halves");
+        assert_eq!(old.trim(), "2 -     return a - b");
+        assert_eq!(new.trim(), "2 +     return a + b");
+        assert!(crate::tui::text::width(&wide[2]) <= 160);
         // A long edit: at most DIFF_LINES rows, the rest counted.
         let many: Vec<Value> = (0..40).map(|i| json!(format!("+line {i}"))).collect();
         let big = json!({"structuredPatch": [{"oldStart": 1, "newStart": 1, "lines": many}]});
