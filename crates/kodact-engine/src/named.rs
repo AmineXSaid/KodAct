@@ -229,7 +229,7 @@ impl Named {
             let mut only_named: Vec<String> = vec![];
             for (k, m) in how.iter().enumerate() {
                 let in_archive = how[k + 1..].iter().any(|a| is_archive(&a.name) && inside(&before, m.at, a.at));
-                if m.example || in_archive || root_part(&m.name) {
+                if m.example || in_archive || root_part(&m.name) || invocation_argument(&before, &how, k) {
                     push(&mut only_named, m.name.clone());
                 }
             }
@@ -471,18 +471,23 @@ impl Watched {
                 push(&mut deliverables, f.clone());
             }
         }
+        // Candidates, checked for being folders when a name is missing, not now: a folder the
+        // turn makes (a repository it clones) is looked in too. Each absolute path the request
+        // names, a folder it ends with `/`, and the folder an absolute path is in.
         let mut folders: Vec<PathBuf> = vec![];
         for f in n.files.iter().filter(|f| !n.removed.contains(f)) {
             let p = resolve(f, project);
-            let folder = if f.ends_with('/') || p.is_dir() {
-                Some(p)
-            } else if p.is_absolute() && f.contains('/') && !f.starts_with("./") && !f.starts_with("../") {
-                p.parent().map(Path::to_path_buf)
-            } else {
-                None
-            };
-            if let Some(d) = folder.filter(|d| d.parent().is_some() && d != project && !folders.contains(d)) {
-                folders.push(d);
+            let mut candidates = vec![];
+            if f.ends_with('/') || p.is_absolute() {
+                candidates.push(p.clone());
+            }
+            if p.is_absolute() && f.contains('/') {
+                candidates.extend(p.parent().map(Path::to_path_buf));
+            }
+            for d in candidates {
+                if d.parent().is_some() && d != project && !folders.contains(&d) {
+                    folders.push(d);
+                }
             }
         }
         folders.truncate(MAX_FOLDERS);
@@ -600,7 +605,7 @@ impl Watched {
         for n in missing {
             let rel = plain(&n);
             let written = relative(&n) && !rel.is_empty() && self.wrote.iter().any(|w| w.ends_with(Path::new(&rel)));
-            let under = relative(&n) && self.folders.iter().any(|d| d.join(&rel).exists());
+            let under = relative(&n) && self.folders.iter().any(|d| d.is_dir() && d.join(&rel).exists());
             if written || under {
                 continue;
             }
@@ -614,7 +619,7 @@ impl Watched {
         }
         let names: Vec<&str> = left.iter().map(String::as_str).collect();
         let mut found: Vec<String> = vec![];
-        for d in &self.folders {
+        for d in self.folders.iter().filter(|d| d.is_dir()) {
             for (f, _) in found_elsewhere(&names, d, MAX_DEPTH) {
                 push(&mut found, f);
             }
@@ -823,12 +828,35 @@ fn is_archive(name: &str) -> bool {
 }
 
 /// The name at word `a` is said to be inside the one at word `b`: "notes.txt inside backup.zip",
-/// "extract notes.txt from backup.zip", "the password is in notes.txt within backup.zip".
+/// "extract notes.txt from backup.zip", "the password is in notes.txt within backup.zip", "the word
+/// in secret.txt in the backup.zip archive". An article after the preposition is passed over; a
+/// word after the archive's name ("archive", "file") is no matter, it follows the archive.
 fn inside(before: &[String], a: usize, b: usize) -> bool {
-    let between = before.get(a + 1..b.min(before.len())).unwrap_or_default();
+    let mut between = before.get(a + 1..b.min(before.len())).unwrap_or_default();
+    while let Some((last, rest)) = between.split_last() {
+        if matches!(last.as_str(), "the" | "a" | "an" | "this" | "that" | "my" | "our") {
+            between = rest;
+        } else {
+            break;
+        }
+    }
     b > a + 1
         && between.len() <= 3
         && between.last().is_some_and(|w| matches!(w.as_str(), "inside" | "in" | "within" | "from"))
+}
+
+/// A name that is an argument of a stated invocation ("The tool is called with `./tool in.json
+/// out.png`", "run as", "run like", "invoked with"): the word after the marker, within a few words
+/// of the name, and an earlier name between the marker and this one, which is the program. The
+/// program is asked for as before; its arguments are inputs of the run.
+fn invocation_argument(before: &[String], how: &[Mention], k: usize) -> bool {
+    const REACH: usize = 8;
+    let at = how[k].at;
+    let marker = (1..at).rev().take(REACH).find(|&i| {
+        let (prev, w) = (before[i - 1].as_str(), before[i].as_str());
+        matches!((prev, w), ("called" | "invoked", "with") | ("run", "as" | "like"))
+    });
+    marker.is_some_and(|m| how[..k].iter().any(|p| p.at > m))
 }
 
 /// A path of one part at the root (`/health`, `/404.html`, `/app/`): more likely a route or a
@@ -992,9 +1020,18 @@ fn sentences(text: &str) -> Vec<String> {
             in_ticks = !in_ticks;
         }
         let next = chars.get(i + 1).copied();
-        let ends = !in_ticks && (c == '\n' || (matches!(c, '.' | '!' | '?') && next.is_none_or(char::is_whitespace)));
+        // The lines of an indented block (4 spaces or a tab) go on with the sentence that introduces
+        // them: they are commands the person lists, not sentences of their own.
+        let in_block = c == '\n' && {
+            let rest: String = chars[i + 1..].iter().take_while(|c| **c != '\n').collect();
+            !rest.trim().is_empty() && (rest.starts_with("    ") || rest.starts_with('\t'))
+        };
+        let ends = !in_ticks
+            && ((c == '\n' && !in_block) || (matches!(c, '.' | '!' | '?') && next.is_none_or(char::is_whitespace)));
         if c != '\n' {
             cur.push(c);
+        } else if in_block {
+            cur.push(' ');
         }
         if ends && !cur.trim().is_empty() {
             out.push(std::mem::take(&mut cur));
@@ -1928,6 +1965,87 @@ mod tests {
         assert!(n.not_asked.contains(&"/404.html".to_string()), "{n:?}");
         let w = Watched::at_start(&n, d.path());
         assert_eq!(w.still_missing(), ["summary.txt"]);
+    }
+
+    #[test]
+    fn an_archive_member_is_found_past_an_article_and_before_a_word_after_the_archive() {
+        let n = named("Create out.txt with the word found in notes.txt in the data.7z archive.");
+        assert_eq!(n.files, ["out.txt", "notes.txt", "data.7z"]);
+        assert_eq!(n.not_asked, ["notes.txt"]);
+        let n = named("Read the line in \"notes.txt\" inside a backup.tar file, then write out.txt.");
+        assert_eq!(n.not_asked, ["notes.txt"]);
+        // Not an archive after "in the": a folder or a plain file.
+        assert!(not_asked("Create out.txt with the word found in notes.txt in the data.csv file.").is_empty());
+        assert!(not_asked("Write notes.txt in the report.md file and out.txt.").is_empty());
+    }
+
+    /// The lines of an indented block go on with the sentence before them: what the person lists
+    /// they will run is theirs; what is said to the model is not.
+    #[test]
+    fn an_indented_block_goes_on_with_the_sentence_that_introduces_it() {
+        let ask = "Set up a server so that I can run on my computer\n    git clone user@host:/srv/app\n    \
+                   echo hi > page.html\n    git add page.html\nand have it served.";
+        let n = named(ask);
+        assert_eq!(n.files, ["page.html"], "{n:?}");
+        assert_eq!(n.not_asked, ["page.html"], "the person's own commands");
+        // Addressed to the model, the block is its work: asked.
+        let n = named("Set it up so that I can run it, and you run these first:\n    echo hi > page.html\n");
+        assert_eq!(n.files, ["page.html"], "{n:?}");
+        assert!(n.not_asked.is_empty(), "{n:?}");
+        let n = named("Run these:\n    python3 make.py > report.txt\n");
+        assert!(n.not_asked.is_empty(), "{n:?}");
+        // A line that isn't indented is a sentence of its own, as before.
+        let n = named("Set up a server so that I can run it.\necho hi > page.html\n");
+        assert!(n.not_asked.is_empty(), "{n:?}");
+        assert_eq!(sentences("a one\n    b two\n\tc three\nd four"), ["a one     b two \tc three", "d four"]);
+    }
+
+    /// A folder the turn makes after the start is searched too: the request names where files
+    /// go before the folder exists.
+    #[test]
+    fn a_folder_made_after_the_start_is_looked_in() {
+        let (d, site) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let (root, site) = (d.path(), site.path());
+        let repo = site.join("cloned");
+        let ask = format!("Clone it to {} and train with conf/solver.cfg and run.txt.", repo.display());
+        let n = Named::from_request(&ask, root);
+        let w = Watched::at_start(&n, root);
+        assert_eq!(
+            w.still_missing(),
+            [repo.display().to_string(), "conf/solver.cfg".to_string(), "run.txt".to_string()]
+        );
+        std::fs::create_dir_all(repo.join("conf")).unwrap();
+        std::fs::write(repo.join("conf/solver.cfg"), "").unwrap();
+        assert_eq!(w.still_missing(), ["run.txt"], "found in the folder, made since the start");
+        // The folder a path is in counts too.
+        let n = Named::from_request(&format!("Write {}/out.txt and notes.md.", repo.display()), root);
+        let w = Watched::at_start(&n, root);
+        assert_eq!(w.still_missing(), [format!("{}/out.txt", repo.display()), "notes.md".to_string()]);
+        std::fs::write(repo.join("notes.md"), "").unwrap();
+        assert_eq!(w.still_missing(), [format!("{}/out.txt", repo.display())]);
+    }
+
+    #[test]
+    fn the_arguments_of_a_stated_invocation_are_inputs_not_files_to_make() {
+        for ask in [
+            "The tool should be called with \"./tool in.json out.png\".",
+            "The tool is invoked with ./tool in.json out.png.",
+            "It is run as ./tool in.json out.png.",
+            "It is run like ./tool in.json out.png.",
+        ] {
+            let n = named(ask);
+            assert_eq!(n.files, ["./tool", "in.json", "out.png"], "{ask}");
+            assert_eq!(n.not_asked, ["in.json", "out.png"], "{ask}: the program stays asked");
+        }
+        // An argument the request asks for elsewhere stays asked.
+        let n = named("The tool is called with \"./tool in.json out.png\". Write in.json first.");
+        assert_eq!(n.not_asked, ["out.png"], "{n:?}");
+        // Without a stated invocation, or far from it, names are as before.
+        assert!(not_asked("Write ./tool, then in.json and out.png.").is_empty());
+        assert!(not_asked("Call the tool, then write out.png and in.json.").is_empty());
+        // A program that is no file: the first file is the one asked.
+        let n = named("It is run as python3 solve.py in.json.");
+        assert_eq!(n.not_asked, ["in.json"], "{n:?}");
     }
 
     /// Replays the requests of a folder of runs (`KODACT_REPLAY_JOBS`: any folder holding trial
