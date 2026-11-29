@@ -1021,10 +1021,23 @@ fn sentences(text: &str) -> Vec<String> {
         }
         let next = chars.get(i + 1).copied();
         // The lines of an indented block (4 spaces or a tab) go on with the sentence that introduces
-        // them: they are commands the person lists, not sentences of their own.
+        // them: commands the person lists, not sentences of their own. Not a list item (`-`, `*`,
+        // `+`, `1.`, `1)`), which always starts its own; not after a line that ends in a full stop;
+        // and not a line that sets something aside ("not", "never"…): a sentence with one is read
+        // as no ask at all, and joined it would take the introducing line's names with it.
         let in_block = c == '\n' && {
             let rest: String = chars[i + 1..].iter().take_while(|c| **c != '\n').collect();
-            !rest.trim().is_empty() && (rest.starts_with("    ") || rest.starts_with('\t'))
+            let item = rest.trim_start();
+            let list_item = item.starts_with(['-', '*', '+'])
+                || item
+                    .split_once(['.', ')'])
+                    .is_some_and(|(n, _)| !n.is_empty() && n.chars().all(|d| d.is_ascii_digit()));
+            let lower = rest.to_lowercase().replace('\u{2019}', "'");
+            !item.is_empty()
+                && (rest.starts_with("    ") || rest.starts_with('\t'))
+                && !list_item
+                && !cur.trim_end().ends_with(['.', '!', '?'])
+                && !PROHIBITIONS.iter().any(|w| has_word(&lower, w))
         };
         let ends = !in_ticks
             && ((c == '\n' && !in_block) || (matches!(c, '.' | '!' | '?') && next.is_none_or(char::is_whitespace)));
@@ -1993,6 +2006,20 @@ mod tests {
         assert_eq!(n.files, ["page.html"], "{n:?}");
         assert!(n.not_asked.is_empty(), "{n:?}");
         let n = named("Run these:\n    python3 make.py > report.txt\n");
+        assert!(n.not_asked.is_empty(), "{n:?}");
+        // A bullet list is sentences of its own, whatever the indent, and a "not" in one item takes
+        // nothing from the others.
+        let n = named(
+            "Your task is to:\n  - Move the files.\n  - Only for invoices:\n    - Set VAT to 0 if it is not present\n    \
+             - Create a CSV file called '/app/out/summary.csv' with the totals.\n    1) Write notes.txt\n",
+        );
+        assert_eq!(n.files, ["/app/out/summary.csv", "notes.txt"], "{n:?}");
+        assert!(n.not_asked.is_empty(), "{n:?}");
+        // A block line with "not" in it doesn't take the introducing line's names with it.
+        let n = named("Set it up so that I can run page.html\n    echo not found\n");
+        assert_eq!(n.files, ["page.html"], "{n:?}");
+        // After a full stop the block is no continuation.
+        let n = named("I can run it.\n    echo hi > page.html\n");
         assert!(n.not_asked.is_empty(), "{n:?}");
         // A line that isn't indented is a sentence of its own, as before.
         let n = named("Set up a server so that I can run it.\necho hi > page.html\n");
