@@ -671,6 +671,40 @@ fn apply_edit_rules() {
     assert!(apply_edit("abc", "x", "y", false).unwrap_err().contains("not found"));
 }
 
+/// The change an approval dialog shows is the one the tool would make: worked out on the file's
+/// LF text, each MultiEdit edit on the result of the one before, a Write against the file as
+/// it is, and refused where the tool would refuse. Nothing is written.
+#[test]
+fn proposed_text_is_what_the_tool_would_write() {
+    let dir = tempfile::tempdir().unwrap();
+    let f = dir.path().join("a.py");
+    std::fs::write(&f, "x = 1\r\ny = 2\r\nz = 3\r\n").unwrap();
+    // Edit, by a path relative to the project.
+    let edit = json!({"file_path": "a.py", "old_string": "y = 2", "new_string": "y = 20"});
+    let (before, after) = proposed_text("Edit", &edit, dir.path()).unwrap();
+    assert_eq!(before, "x = 1\ny = 2\nz = 3\n");
+    assert_eq!(after, "x = 1\ny = 20\nz = 3\n");
+    // MultiEdit: the second edit sees the first's result.
+    let multi = json!({"file_path": f, "edits": [
+        {"old_string": "x = 1", "new_string": "x = 10"},
+        {"old_string": "x = 10", "new_string": "x = 100"}]});
+    assert!(proposed_text("MultiEdit", &multi, dir.path()).unwrap().1.starts_with("x = 100\n"));
+    // The line-range form.
+    let lines = json!({"file_path": f, "start_line": 2, "end_line": 2, "anchor": "y = 2", "new_string": "y = 7"});
+    assert_eq!(proposed_text("Edit", &lines, dir.path()).unwrap().1, "x = 1\ny = 7\nz = 3\n");
+    // Write: against the file as it is, or an empty one when it isn't there yet.
+    let over = json!({"file_path": f, "content": "x = 1\ny = 5\nz = 3\n"});
+    assert_eq!(proposed_text("Write", &over, dir.path()).unwrap().0, "x = 1\ny = 2\nz = 3\n");
+    let new = json!({"file_path": dir.path().join("new.txt"), "content": "hi\n"});
+    assert_eq!(proposed_text("Write", &new, dir.path()).unwrap(), (String::new(), "hi\n".to_string()));
+    // Where the tool would refuse, so does the preview.
+    let missing = json!({"file_path": f, "old_string": "nope", "new_string": "x"});
+    assert!(proposed_text("Edit", &missing, dir.path()).is_err());
+    assert!(proposed_text("Bash", &json!({"command": "ls"}), dir.path()).is_err());
+    // Nothing was written.
+    assert_eq!(std::fs::read_to_string(&f).unwrap(), "x = 1\r\ny = 2\r\nz = 3\r\n");
+}
+
 #[test]
 fn edit_failures_point_at_the_nearest_text() {
     let file =

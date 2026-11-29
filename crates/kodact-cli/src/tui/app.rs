@@ -385,6 +385,12 @@ pub struct App {
     pub viewer_page: std::cell::Cell<usize>,
     /// Inner width a screen was last drawn at (the `/diff` viewer lays its rows out at it).
     pub viewer_inner_w: std::cell::Cell<usize>,
+    /// The change the open approval dialog's edit would make, as `structuredPatch` hunks with
+    /// the file's line numbers: worked out once when the dialog opens (`diff::proposed_hunks`).
+    edit_hunks: Option<Vec<Value>>,
+    /// How far the open approval dialog's preview scrolls, as last drawn: its rows past the ones
+    /// shown at once. Set by the drawing, which alone knows the width and so the rows.
+    pub dialog_preview_scroll: std::cell::Cell<usize>,
     /// `/diff` shows the old and new sides left and right (`s` toggles unified).
     pub diff_split: bool,
     /// Key bindings in effect (`keybindings.json`).
@@ -511,6 +517,8 @@ impl App {
             status_text: None,
             viewer_page: std::cell::Cell::new(10),
             viewer_inner_w: std::cell::Cell::new(0),
+            edit_hunks: None,
+            dialog_preview_scroll: std::cell::Cell::new(0),
             diff_split: true,
             keymap: Default::default(),
             look: Default::default(),
@@ -1417,6 +1425,9 @@ impl App {
             DialogKind::Permission { always, danger: Some(_) } => 1 + usize::from(always.is_some()),
             _ => 0,
         };
+        // An edit is shown as the change it makes to the file, worked out once, here.
+        self.edit_hunks = super::diff::proposed_hunks(&prompt.tool_name, &prompt.input, &self.status.cwd);
+        self.dialog_preview_scroll.set(0);
         self.dialog = Some(Dialog { prompt: Some(prompt), reply: Some(reply), kind, selected, scroll: 0, typing });
         self.asked_at = Some(Instant::now());
     }
@@ -1713,6 +1724,13 @@ impl App {
 
     /// The edit an open permission dialog asks about (`Edit`, `MultiEdit`, `Write`): the tool,
     /// its input, the path as shown, and the reason when it says more than the title.
+    /// The open approval dialog's edit as the change it makes to the file (`edit_hunks`), when
+    /// that could be worked out.
+    pub fn dialog_edit_hunks(&self) -> Option<&[Value]> {
+        self.dialog_edit()?;
+        self.edit_hunks.as_deref()
+    }
+
     pub fn dialog_edit(&self) -> Option<(String, Value, String, Option<String>)> {
         let d = self.dialog.as_ref()?;
         let DialogKind::Permission { .. } = d.kind else { return None };
@@ -1738,7 +1756,13 @@ impl App {
         if !matches!(d.kind, DialogKind::Permission { .. }) {
             return false;
         }
-        let max_scroll = self.dialog_text().1.len().saturating_sub(1);
+        // An edit's preview is drawn as a diff whose rows depend on the width: the drawing says
+        // how far it scrolls. Other dialogs scroll over their text.
+        let max_scroll = if self.dialog_edit().is_some() {
+            self.dialog_preview_scroll.get()
+        } else {
+            self.dialog_text().1.len().saturating_sub(1)
+        };
         if let Some(d) = self.dialog.as_mut() {
             d.scroll = d.scroll.saturating_add_signed(delta).min(max_scroll);
         }
@@ -4333,15 +4357,16 @@ mod tests {
             "lines": [" def add(a, b):", "-    return a - b", "+    return a + b", ""]
         }]});
         // The changes are laid out at the width of the moment: one column when narrow, with the
-        // unchanged line around the change for context...
+        // unchanged line around the change for context and both line numbers on each row...
         let lines = result_lines(&t, "Edit", "The file was updated", false, Some(&edit));
         let narrow = texts(&lay_out(lines.clone(), 80));
         assert_eq!(narrow.len(), 4, "{narrow:?}");
         assert_eq!(narrow[0], "  └ 1 addition, 1 removal");
-        assert!(narrow[1].contains("def add(a, b):"), "{narrow:?}");
-        assert!(narrow[2].trim_start().starts_with("2 -") && narrow[2].ends_with("return a - b"), "{narrow:?}");
-        assert!(narrow[3].trim_start().starts_with("2 +") && narrow[3].ends_with("return a + b"), "{narrow:?}");
-        // ...side by side from 96 columns: the old line on the left, the new on the right.
+        assert!(narrow[1].contains(" 1  1   def add(a, b):"), "{narrow:?}");
+        assert!(narrow[2].contains(" 2    -     return a - b"), "{narrow:?}");
+        assert!(narrow[3].contains("    2 +     return a + b"), "{narrow:?}");
+        // ...side by side when the diff has 86 columns: the old line on the left, the new on the
+        // right, and (with no colour to paint the gutters) a rule between them.
         let wide = texts(&lay_out(lines, 160));
         assert_eq!(wide.len(), 3, "{wide:?}");
         let (old, new) = wide[2].split_once(" │ ").expect("two halves");
@@ -5301,8 +5326,10 @@ mod tests {
             "{row_texts:?}"
         );
         assert!(
-            row_texts.iter().any(|r| r.contains("old_value_line") && r.contains(" │ ") && r.contains("new_value_line")),
-            "split diff keeps full width >= SPLIT_DIFF_COLS: {row_texts:?}"
+            row_texts.iter().any(|r| r.contains("old_value_line")
+                && r.contains("new_value_line")
+                && super::super::text::width(r) > PROSE_MAX_COLS as usize),
+            "a split diff takes the full width, not the prose measure: {row_texts:?}"
         );
         assert!(
             row_texts

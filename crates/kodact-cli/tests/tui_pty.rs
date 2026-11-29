@@ -226,3 +226,35 @@ async fn ask_user_question_works_in_the_terminal_including_bypass_mode() {
     tui.keys("\x1b");
     tui.wait_for("Interrupted", WAIT).unwrap_or_else(|s| panic!("Esc did not cancel question:\n{s}"));
 }
+
+/// The approval dialog for an edit shows the change it makes to the file, at the file's own line
+/// numbers and with the lines around it, side by side when the terminal has room: an edit at line
+/// 51 is numbered 51 (it was numbered 1, from the edit's own text).
+#[tokio::test(flavor = "multi_thread")]
+async fn an_edit_is_approved_at_the_files_own_line_numbers() {
+    use serde_json::json;
+    let d = dirs();
+    let file = d.cwd.join("calc.py");
+    let mut lines: Vec<String> = (1..=60).map(|i| format!("# helper line {i}")).collect();
+    lines[50] = "    return a - b".into();
+    std::fs::write(&file, lines.join("\n") + "\n").unwrap();
+    let api = MockApi::start(vec![
+        MockTurn::tool("Read", json!({"file_path": file})),
+        MockTurn::tool(
+            "Edit",
+            json!({"file_path": file, "old_string": "    return a - b", "new_string": "    return a + b"}),
+        ),
+        MockTurn::text("Fixed the sign."),
+    ])
+    .await;
+    let mut tui = Pty::spawn(&kodact_bin(), &d.cwd, &d.home, &api.url, &[], 120, 40);
+    tui.wait_for("What shall we build?", WAIT).unwrap_or_else(|s| panic!("no front page:\n{s}"));
+    tui.keys("fix the sign\r");
+    let screen = tui.wait_for("Allow once", WAIT).unwrap_or_else(|s| panic!("no approval dialog:\n{s}"));
+    let row = screen.lines().find(|l| l.contains("return a - b")).unwrap_or_else(|| panic!("no change:\n{screen}"));
+    assert!(row.contains("51 -     return a - b") && row.contains("51 +     return a + b"), "{row}\n{screen}");
+    assert!(screen.contains("# helper line 49"), "the lines around it:\n{screen}");
+    tui.keys("y");
+    tui.wait_for("Fixed the sign.", WAIT).unwrap_or_else(|s| panic!("turn never finished:\n{s}"));
+    assert!(std::fs::read_to_string(&file).unwrap().contains("    return a + b"));
+}

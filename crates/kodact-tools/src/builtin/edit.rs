@@ -1,3 +1,5 @@
+use std::path::Path;
+
 use kodact_permissions::Subject;
 use serde_json::{json, Value};
 use similar::TextDiff;
@@ -252,6 +254,56 @@ pub fn patch_hunks(old: &str, new: &str) -> Vec<Value> {
             json!({"oldStart": old_start, "oldLines": old_lines, "newStart": new_start, "newLines": new_lines, "lines": lines})
         })
         .collect()
+}
+
+/// The largest file a proposed change is worked out for ([`proposed_text`]): a larger one is
+/// not read to draw a preview.
+const PREVIEW_MAX_BYTES: u64 = 8 * 1024 * 1024;
+
+/// What an Edit, MultiEdit or Write call would leave in its file, worked out as the tool applies
+/// it (on the file's text with LF line endings, a near match included) and written nowhere:
+/// `(before, after)`. The approval dialog draws the change from these, so it shows the file's
+/// real line numbers and, for a Write over a file, what changes rather than every line. An
+/// error where the tool would refuse the call, or the file is too large to read for a preview.
+/// The line-range form (`start_line`) is read as the Edit tool reads it: the tool offers that
+/// form only when it takes it.
+pub fn proposed_text(tool: &str, input: &Value, project_dir: &Path) -> Result<(String, String), String> {
+    let path = expand_path(str_arg(input, "file_path"), project_dir);
+    let before = match std::fs::metadata(&path) {
+        Ok(m) if m.len() > PREVIEW_MAX_BYTES => return Err(format!("{} is too large to preview", path.display())),
+        Ok(_) => std::fs::read_to_string(&path).map_err(|e| e.to_string())?,
+        // A file not there yet starts empty, as the tools treat it.
+        Err(_) => String::new(),
+    };
+    let lf = |s: &str| s.replace("\r\n", "\n");
+    let before = lf(&before);
+    let after = match tool {
+        "Edit" => {
+            let new = lf(str_arg(input, "new_string"));
+            match input.get("start_line").and_then(Value::as_u64) {
+                Some(start) => {
+                    let end = input.get("end_line").and_then(Value::as_u64).unwrap_or(start);
+                    apply_line_edit(&before, start as usize, end as usize, str_arg(input, "anchor"), &new)?
+                }
+                None => {
+                    let all = input.get("replace_all").and_then(Value::as_bool).unwrap_or(false);
+                    apply_edit(&before, &lf(str_arg(input, "old_string")), &new, all)?
+                }
+            }
+        }
+        // Each edit sees the result of the one before, as in the tool.
+        "MultiEdit" => {
+            let mut text = before.clone();
+            for e in input.get("edits").and_then(Value::as_array).into_iter().flatten() {
+                let all = e.get("replace_all").and_then(Value::as_bool).unwrap_or(false);
+                text = apply_edit(&text, &lf(str_arg(e, "old_string")), &lf(str_arg(e, "new_string")), all)?;
+            }
+            text
+        }
+        "Write" => lf(str_arg(input, "content")),
+        _ => return Err(format!("{tool} doesn't edit a file")),
+    };
+    Ok((before, after))
 }
 
 /// A few numbered lines around the first change, shown to the model.

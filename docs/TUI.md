@@ -409,17 +409,32 @@ with `{"text", "cwd"}`:
   - Edit, MultiEdit, Write: `1 addition, 1 removal`, then the changes as a
     GitHub-style preview (`tui/diff.rs`, at most 16 changed rows, two
     unchanged lines of context around them, `@@` hunk headers between
-    hunks): from 96 columns side by side, old on the left and new on the
-    right, each with its line number and `-`/`+`; narrower, one column with
-    both line numbers. Each side has a soft red or green row tint, a stronger
-    tint on the words that changed (bold and underlined when there is no
-    colour), and syntax colours by file language. Tints follow the colour
-    depth: full in truecolor, word tints only in 256 colours, none in 16
-    colours or with `NO_COLOR`, where the glyphs and numbers carry it. The
-    diff is laid out each time the transcript is (`app::lay_out`), so a
-    resize redraws it; a new file: `12 lines, a new file`. An Edit,
-    MultiEdit or Write approval dialog shows the same preview, with
-    `path +a -r ■■■▪▪` on top;
+    hunks): side by side when the diff has 86 columns (from a 96-column
+    terminal in the full-screen view, 90 in the inline one), old on the left
+    and new on the right; narrower, one column with both line numbers, then
+    `-`/`+`. Each side has its own gutter (the line number and the sign), as
+    wide as the largest line number in the diff and painted on every row: the
+    two sides meet where the right side's gutter begins, with no drawn rule,
+    so they stay aligned through five-digit numbers and wide characters. A
+    changed row has a soft red or green tint to its side's edge, its gutter a
+    stronger one, and the words that changed a stronger tint still (bold and
+    underlined when there is no colour); code gets syntax colours by file
+    language, control characters their pictures (`␛`), and a line too long
+    for its side is cut with `…`. Tints follow the colour depth: full in
+    truecolor; gutters and word tints in 256 colours; none in 16 colours or
+    with `NO_COLOR`, where a `│` rule stands between the sides and the glyphs
+    and numbers carry the change. The diff is laid out each time the
+    transcript is (`app::lay_out`), so a resize redraws it; a new file:
+    `12 lines, a new file`. An Edit, MultiEdit or Write approval dialog shows
+    the change the edit makes to the file, worked out once when the dialog
+    opens (the file as it is, the edit applied in memory as the tool applies
+    it, `kodact_tools::builtin::proposed_text`): the file's own line numbers,
+    and for a Write over a file the lines that change, not every line. Its
+    frame takes the terminal's width, `path +a -r ■■■▪▪` on top; a changed
+    line too long for its side wraps there, so nothing approved is hidden,
+    and the dialog scrolls (PgUp/PgDn, the wheel) to the diff's last row.
+    When the change can't be worked out (the text to replace isn't there),
+    the edit's own text shows, without line numbers;
   - Bash: a command with a description reads as its purpose, then the
     command on its own line in the code colour (`✓ Run the cart tests` /
     `$ python3 -m pytest -q`); without one, `Ran <command>`. Then its last 3
@@ -670,9 +685,11 @@ The screens:
   hunks), untracked files and the files each prompt changed; then each file
   under a `── path ── +a -r` banner, its hunks in the same GitHub-style
   preview as edits: side by side when the box is at least 86 columns inside,
-  otherwise one column; `s` swaps between the two and keeps the same file in
-  view. Under 60 columns the plain list shows: additions green, deletions
-  red, hunk headers dim. Built from the same data as the text `/diff`.
+  otherwise one column with both line numbers; `s` swaps between the two and
+  keeps the same file in view. A changed line too long for its side wraps,
+  the other side keeping its tint to the bottom of the row. Under 60 columns
+  the plain list shows: additions green, deletions red, hunk headers dim.
+  Built from the same data as the text `/diff`.
 - **`/context`:** a 10×10 grid, each cell 1% of the window, coloured by the
   part that fills it (system prompt, built-in tools, MCP tools, skills,
   memory, messages, free; a used part shows at least one cell), then the

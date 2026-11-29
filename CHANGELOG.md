@@ -2,6 +2,40 @@
 
 ## 0.1.0 (unreleased)
 
+### Approving an edit shows the change it makes, and the two sides of a diff line up
+- **The approval dialog shows the file's own line numbers.** It numbered the
+  lines of the edit's own text, so an edit at line 51 read as line 1, and a
+  MultiEdit at lines 10 and 100 as two changes at line 1 with an invented
+  `@@ -1 +1 @@` between them. The change is now worked out once when the
+  dialog opens, from the file as it is and the edit applied in memory as the
+  tool applies it (`kodact_tools::builtin::proposed_text`, which shares the
+  tool's own matching), and drawn with the file's numbers and the lines
+  around it. When it can't be worked out (the text to replace isn't there),
+  the edit's own text shows, without numbers rather than with wrong ones.
+- **A Write over a file shows what changes.** It showed every line as added
+  (`+6 -0` for a one-line change); it shows the lines that change (`+1 -1`).
+- **The approval dialog scrolls to the end of a long change**, and takes the
+  terminal's width, so the two sides have room; a changed line too long for
+  its side wraps there and in `/diff`, so nothing approved is hidden.
+- **The two sides meet at a painted gutter, not a drawn rule.** Each side has
+  its own gutter, as wide as the largest line number in the diff and painted
+  on every row, so the sides line up through five-digit line numbers (the
+  columns drifted by one and rows ended in a stray `…` past line 9,999) and
+  wide characters; a `│` rule remains where there is no background colour (16
+  colours, `NO_COLOR`). Changed rows are tinted to their side's edge.
+- **Side by side from 96 columns in the full-screen view, as documented.** The
+  rule was checked against the transcript's width less its margins, so the
+  full-screen view went side by side only from 102 columns; it is now decided
+  on the columns the diff has (86), in all three places.
+- **One column shows both line numbers**, as documented: the transcript and
+  the dialog showed one.
+- **What it changes in real use.** The person approving an edit sees where in
+  the file it lands and what a Write replaces, at a common 100-column
+  terminal the diff is side by side, and long files and lines no longer
+  misalign or hide part of what is approved. Tested in a pseudo-terminal
+  (`an_edit_is_approved_at_the_files_own_line_numbers`) and by hand in tmux at
+  80, 96 and 140 columns, in truecolor, 256 colours and `NO_COLOR`.
+
 ### Diffs read like GitHub's split view
 - **Edits, approvals and `/diff` show old and new side by side.** From 96
   columns an Edit, MultiEdit or Write result, its approval dialog and each

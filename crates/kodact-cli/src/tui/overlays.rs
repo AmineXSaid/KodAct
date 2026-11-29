@@ -30,17 +30,24 @@ pub(super) fn boxed(title: Line<'static>, body: Vec<Line<'static>>, w: usize, bo
 
 /// `body` rows between corner marks, bounded to a scannable width inside `w`:
 /// the frame style's way of setting a question apart.
+/// The widest a framed question is drawn: what is asked reads best in a measure, not across
+/// a wide terminal. An edit's approval is the exception ([`framed`]): its diff needs the room.
+pub(super) const FRAME_MAX: usize = 96;
+
+/// The question in corner marks joined by hairline rules, as wide as its content, from 60
+/// columns to `max`.
 pub(super) fn cornered(
     title: Line<'static>,
     body: Vec<Line<'static>>,
     w: usize,
+    max: usize,
     mark: Style,
     rule: Style,
 ) -> Vec<Line<'static>> {
     let line_width =
         |l: &Line<'static>| -> usize { l.spans.iter().map(|s| text_width(&s.content.replace('\t', "    "))).sum() };
     let content_w = std::iter::once(&title).chain(&body).map(line_width).max().unwrap_or(0);
-    let bw = (content_w + 4).clamp(60.min(w), 96.min(w)).min(w);
+    let bw = (content_w + 4).clamp(60.min(w), max.min(w)).min(w);
     let inner = bw.saturating_sub(4).max(1);
     let edge = |l: &str, r: &str| {
         if bw < 4 {
@@ -239,16 +246,20 @@ pub(super) fn dialog(app: &App, w: usize, room: usize) -> Vec<Line<'static>> {
             }
         })
         .collect();
+    // An edit's approval shows its diff, which needs the room: its frame may take the width.
+    let frame_max = if app.dialog_edit().is_some() { w } else { FRAME_MAX };
     let preview = match app.dialog_edit() {
         // A proposed edit: GitHub's split view where the frame is wide enough, else unified.
         Some((tool, input, shown, reason)) => {
             let frame_inner = match app.look {
-                Look::Frame => w.min(96).saturating_sub(4),
+                // The frame takes the terminal's width for an edit (`framed_up_to` below).
+                Look::Frame => w.saturating_sub(4),
                 Look::Status if w >= 60 => w.min(76).saturating_sub(4),
                 Look::Bare => w,
                 _ => w.saturating_sub(4),
             };
-            let mut v = super::diff::approval_rows(&tool, &input, &shown, &t, frame_inner.max(8));
+            let hunks = app.dialog_edit_hunks();
+            let mut v = super::diff::approval_rows(&tool, &input, hunks, &shown, &t, frame_inner.max(8));
             if let Some(r) = reason {
                 v.push(Line::from(r));
             }
@@ -320,11 +331,12 @@ pub(super) fn dialog(app: &App, w: usize, room: usize) -> Vec<Line<'static>> {
         }
         all.push(Line::default());
         all.push(Line::from(Span::styled(foot.unwrap_or_else(|| hint.clone()), t.dim())));
-        framed(app, title.clone(), all, w)
+        framed(app, title.clone(), all, w, frame_max)
     };
     let option_lines: Vec<Line<'static>> = (0..options.len()).map(|i| option(i, None)).collect();
     let all = whole(&preview, option_lines.clone(), None);
     if all.len() <= room || options.is_empty() {
+        app.dialog_preview_scroll.set(0);
         return all;
     }
     if permission && preview.len() > 1 {
@@ -333,6 +345,8 @@ pub(super) fn dialog(app: &App, w: usize, room: usize) -> Vec<Line<'static>> {
         if preview_room >= 2 {
             let show = preview_room.saturating_sub(1).max(1);
             let max_start = preview.len().saturating_sub(show);
+            // How far PgDn and the wheel may go: to the preview's last row, as drawn at this width.
+            app.dialog_preview_scroll.set(max_start);
             let start = app.dialog_scroll().min(max_start);
             let end = (start + show).min(preview.len());
             let mut sliced = preview[start..end].to_vec();
@@ -353,7 +367,7 @@ pub(super) fn dialog(app: &App, w: usize, room: usize) -> Vec<Line<'static>> {
     // is left, around the selected one. Before, the box ran off the top of the window
     // and took its title, its filter and its first rows with it.
     let frame_w = match app.look {
-        super::look::Look::Frame => w.min(96),
+        super::look::Look::Frame => w.min(frame_max),
         super::look::Look::Status if w >= 60 => w.min(76),
         _ => w,
     };
@@ -373,12 +387,13 @@ pub(super) fn dialog(app: &App, w: usize, room: usize) -> Vec<Line<'static>> {
     }
 }
 
-/// A question's rows in the style's frame.
-pub(super) fn framed(app: &App, title: Line<'static>, rows: Vec<Line<'static>>, w: usize) -> Vec<Line<'static>> {
+/// A question's rows in the style's frame; the corner-marked one at most `max` columns wide
+/// ([`FRAME_MAX`], or the terminal's width for an edit's approval, so its two sides have room).
+fn framed(app: &App, title: Line<'static>, rows: Vec<Line<'static>>, w: usize, max: usize) -> Vec<Line<'static>> {
     let t = app.theme;
     match app.look {
         // Corner marks around the question connected by hairline rules, bounded cleanly.
-        Look::Frame => cornered(title, rows, w, t.accent(), t.hairline()),
+        Look::Frame => cornered(title, rows, w, max, t.accent(), t.hairline()),
         // A centred sheet, narrower than the terminal.
         Look::Status if w >= 60 => {
             let bw = w.min(76);

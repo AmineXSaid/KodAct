@@ -1996,13 +1996,16 @@ mod tests {
         assert!(rows[2].contains("❯ ── src/lib.rs ──"), "Enter jumps to the file's banner: {}", rows[2]);
         assert!(rows[3].contains("old · a/src/lib.rs") && rows[3].contains("new · b/src/lib.rs"), "{}", rows[3]);
         let y = rows.iter().position(|r| r.contains("fn old() {}")).unwrap();
-        let (old, new) = rows[y].trim_matches('│').split_once(" │ ").expect("two halves");
-        assert_eq!(old.trim(), "1 - fn old() {}");
-        assert_eq!(new.trim(), "1 + fn new_0() {}");
+        // The two sides meet at the new side's gutter, painted, with no rule drawn between them:
+        // the new line's number stands under the new side's label.
+        let col = |s: &str, n: &str| crate::tui::text::width(&s[..s.find(n).unwrap_or_else(|| panic!("{n} in {s}"))]);
+        assert!(rows[y].contains("1 - fn old() {}") && rows[y].contains("1 + fn new_0() {}"), "{}", rows[y]);
+        assert_eq!(col(&rows[y], "1 + fn new_0"), col(&rows[3], "new · b") + 1, "{}\n{}", rows[3], rows[y]);
+        assert!(!rows[y].contains(" │ "), "no rule with colour: {}", rows[y]);
         assert!(rows[y - 1].contains("@@ -1,3 +1,30 @@"));
         let danger = crate::tui::palette::DANGER.color(Default::default(), false);
         assert!((4..12).any(|x| buf[(x, y as u16)].fg == danger), "the old side's gutter is red");
-        assert_eq!(buf[(9, y as u16)].symbol(), "-", "and still says `-` without colour");
+        assert_eq!(buf[(8, y as u16)].symbol(), "-", "and still says `-` without colour");
         assert!(rows.iter().all(|r| r.chars().count() <= 100));
         assert!(rows[rows.len() - 3].contains("s unified"), "{}", rows[rows.len() - 3]);
         // `s` swaps to one column and keeps the same file in view.
@@ -2873,7 +2876,8 @@ mod tests {
         assert!(max_w <= 96, "wrapped frame dialog exceeded 96 cols: {max_w}");
 
         // Degenerate narrow terminal never panics or exceeds w.
-        let tiny = cornered(Line::from("Title"), vec![Line::from("Body")], 3, a.theme.accent(), a.theme.hairline());
+        let tiny =
+            cornered(Line::from("Title"), vec![Line::from("Body")], 3, FRAME_MAX, a.theme.accent(), a.theme.hairline());
         assert!(tiny.iter().all(|l| text_width(&text::plain(l)) <= 3));
     }
 
