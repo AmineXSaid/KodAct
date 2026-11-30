@@ -1,11 +1,14 @@
 # Tasks for `evals/harbor/run.sh probe`: one task name (or Harbor -i pattern) per line, run with
 # --n-attempts 3. Blank lines and lines starting with # are skipped.
 #
-# Tasks whose result changed between runs of the same harness (TB2.1 on deep-thinking): the
-# flaky ones, where a change shows first.
+# The 14 tasks whose result changed across three TB2.1 runs on deep-thinking, one attempt each:
+# 3ee4c55 twice (2026-11-24, 70/89 each; both jobs in jobs/jobs_latest_4.zip) and a4cb8795
+# (2026-11-26, 75/89; job kodact-full-tb2.1-deep-thinking-a4cb8795-…-20261126-190724, not in the
+# repository: its report holds a credential).
+# 64 tasks passed in all three runs and 11 failed in all three. These are the flaky ones, where a
+# change shows first.
 
-# Pass in one of the two runs of 3ee4c55 (2026-11-24) and fail in the other; both jobs are in
-# jobs/jobs_latest_4.zip.
+# Passed in one run of 3ee4c55 and failed in the other.
 adaptive-rejection-sampler
 count-dataset-tokens
 dna-assembly
@@ -19,8 +22,6 @@ query-optimize
 rstan-to-pystan
 sam-cell-seg
 
-# Same result in both runs of 3ee4c55, another in a4cb8795's run (2026-11-27), whose jobs are not
-# in the repository: listed from that run's report.
-sanitize-git-repo
-nginx-request-logging
-chess-best-move
+# Failed in both runs of 3ee4c55, passed in a4cb8795's.
+make-mips-interpreter
+train-fasttext
