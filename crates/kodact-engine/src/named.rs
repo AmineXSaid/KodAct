@@ -26,8 +26,20 @@
 //! says what they will do ("I will run it /app/a.out", "I will test it by calling gcc -o image
 //! image.c && ./image"), with no "you" or "your" in between and no "write it" after, it is
 //! theirs to build or run. Named
-//! in a sentence that only says what was ("the file was named launchcode.txt"), it is
+//! in a sentence that only says what was ("the file was named oldnotes.txt"), it is
 //! described. Either way it is named but not asked for, unless another sentence asks for it.
+//!
+//! Named but not asked: a path of one part at the root (`/health`, `/about.html`: a route more than
+//! a file at `/`), a name introduced as an example ("e.g.", "for example", "such as") or inside a
+//! `{…}`/`[…]` data sample, a name inside an archive the sentence names ("notes.txt inside
+//! backup.zip"), the arguments of a quoted invocation ("called with "./tool in.json""), and the
+//! commands the person says they can run in an indented block. Never a name an ask verb governs
+//! (write, create, save, put, make, generate, produce, output, store, build, compile, implement,
+//! add, print: "Write the answer to /answer.txt", "Write a parser (e.g. parser.py)"): that stays
+//! asked whatever else is said of it, as does what the tests will read or run. `~/x` is the home
+//! folder's. Before a name is called missing, the folders the request says its outputs go to and
+//! the files the turn wrote under the project or there are looked through for it, and the note
+//! says where it was looked for.
 //!
 //! A sentence that says not to do something, or sets something aside ("don't run `make
 //! deploy`", "never touch secrets.env", "avoid `git push`", "use X instead of Y", "without
@@ -51,9 +63,52 @@ pub(crate) struct Named {
     pub either: Vec<(String, String)>,
     /// Files named only as what the person will build or run themselves ("I will run it
     /// /app/a.out"), or in a sentence that only says what was ("the file was named
-    /// launchcode.txt"): named, not asked to be made.
+    /// notes-old.txt"): named, not asked to be made.
     pub not_asked: Vec<String>,
+    /// Folders (and the files in them) the request says outputs go to: a name an ask verb governs
+    /// after "in", "into", "under", "to" or "at", or the folder such a file is in. Where a missing
+    /// file is looked for besides the project; a folder named as an input is not one.
+    pub out_folders: Vec<String>,
 }
+
+/// Verbs that ask for the name they govern to be made: it stays asked whatever else a rule says
+/// of it ([`Mention::governed`]).
+const ASK_VERBS: [&str; 28] = [
+    "write",
+    "writes",
+    "create",
+    "creates",
+    "save",
+    "saves",
+    "make",
+    "makes",
+    "generate",
+    "generates",
+    "produce",
+    "produces",
+    "output",
+    "outputs",
+    "put",
+    "puts",
+    "store",
+    "stores",
+    "build",
+    "builds",
+    "compile",
+    "compiles",
+    "implement",
+    "implements",
+    "add",
+    "adds",
+    "print",
+    "prints",
+];
+/// Verbs that put files into a folder the request names, besides [`ASK_VERBS`]: the folder is one
+/// where the request's files go.
+const PLACE_VERBS: [&str; 11] =
+    ["clone", "download", "extract", "unzip", "unpack", "copy", "move", "install", "place", "deploy", "checkout"];
+/// Words after which a new clause starts, as a comma or a semicolon ends one.
+const CLAUSE_WORDS: [&str; 7] = ["and", "but", "then", "so", "which", "while", "because"];
 
 /// Words that turn a sentence into a prohibition, or set aside what it names: whole words,
 /// in any case.
@@ -172,17 +227,33 @@ impl Named {
         let mut unattached: Vec<(Vec<&'static str>, u64, String)> = vec![];
         // Files some sentence asks for, and those named only where none does.
         let (mut asked, mut not_asked): (Vec<String>, Vec<String>) = (vec![], vec![]);
+        // The words of the sentence before, when it ended with "e.g.": a name opening this one is
+        // its example, and the verb of that sentence governs it.
+        let mut after_example: Option<Vec<String>> = None;
         for sentence in sentences(text) {
+            let words: Vec<String> = sentence.split_whitespace().map(|w| trim_word(w).to_lowercase()).collect();
+            let seed = after_example.take();
+            if sentence.trim_end().ends_with("e.g.") {
+                after_example = Some(words.clone());
+            }
             let lower = sentence.to_lowercase().replace('\u{2019}', "'");
             if PROHIBITIONS.iter().any(|w| has_word(&lower, w)) {
                 continue;
             }
             // In the order the sentence names them: backticked spans and plain words alike.
             let mut files_here = vec![];
-            // Those named where the person says what they will do with them.
-            let mut theirs_here: Vec<String> = vec![];
+            // How each was first named here: where, and what the words before it say about it.
+            let mut how: Vec<Mention> = vec![];
             // The sentence's words so far, lower case: what comes just before a name.
-            let mut before: Vec<String> = vec![];
+            let mut before: Vec<String> = match seed {
+                Some(mut w) => {
+                    w.push("e.g".into());
+                    w
+                }
+                None => vec![],
+            };
+            // Where the clause the next word is in began, and how deep in {…} or […] it is.
+            let (mut clause_from, mut depth) = (0usize, 0i32);
             let tokens = tokens(&sentence);
             for (i, part) in sentence.split('`').enumerate() {
                 if i % 2 == 1 {
@@ -195,26 +266,72 @@ impl Named {
                         }
                     } else if is_file_word(&span) && file_evidence(&span, project, &before, !files_here.is_empty()) {
                         note_either(&mut n.either, &files_here, &before, &span);
-                        push(&mut files_here, span.clone());
-                        if person_says(&before) {
-                            push(&mut theirs_here, span.clone());
+                        if !files_here.contains(&span) {
+                            how.push(Mention::new(&span, &before, clause_from, depth > 0));
                         }
+                        push(&mut files_here, span.clone());
                     }
                     before.push(span.to_lowercase());
                     continue;
                 }
-                for word in part.split_whitespace() {
+                let raw: Vec<&str> = part.split_whitespace().collect();
+                for (wi, word) in raw.iter().enumerate() {
                     let w = trim_word(word);
+                    if let Some(m) = how.last_mut().filter(|m| m.at + 1 == before.len()) {
+                        m.route = matches!(
+                            w.to_lowercase().as_str(),
+                            "route" | "routes" | "endpoint" | "endpoints" | "url" | "page" | "path" | "handler"
+                        ) && m.name.starts_with('/');
+                    }
+                    // Words in a quote after "called with" and the like are an invocation.
+                    if word.starts_with(['"', '\'']) && invocation_marker(&before) {
+                        before.push(QUOTED_COMMAND.into());
+                    }
+                    let literal = depth > 0 || word.trim_start_matches(['(', '"', '\'']).starts_with(['{', '[']);
                     if is_file_word(w) && file_evidence(w, project, &before, !files_here.is_empty()) {
                         note_either(&mut n.either, &files_here, &before, w);
-                        push(&mut files_here, w.to_string());
-                        if person_says(&before) {
-                            push(&mut theirs_here, w.to_string());
+                        if !files_here.contains(&w.to_string()) {
+                            how.push(Mention::new(w, &before, clause_from, literal));
                         }
+                        push(&mut files_here, w.to_string());
                     }
                     before.push(w.to_lowercase());
+                    depth += word.matches(['{', '[']).count() as i32 - word.matches(['}', ']']).count() as i32;
+                    depth = depth.max(0);
+                    // A comma, semicolon or colon ends a clause, unless an example follows it ("a
+                    // script, for example run.sh"); so does a word like "and" or "but".
+                    let example_next =
+                        matches!(raw.get(wi + 1).map(|w| w.to_lowercase()).as_deref(), Some("e.g." | "e.g" | "eg"))
+                            || (matches!(raw.get(wi + 1).map(|w| w.to_lowercase()).as_deref(), Some("for" | "such"))
+                                && matches!(
+                                    raw.get(wi + 2).map(|w| w.to_lowercase()).as_deref(),
+                                    Some("example" | "instance" | "as")
+                                ));
+                    if (word.ends_with([',', ';', ':']) && !example_next)
+                        || CLAUSE_WORDS.contains(&w.to_lowercase().as_str())
+                    {
+                        clause_from = before.len();
+                    }
                 }
             }
+            // Named only: in an archive the sentence names, as an example or a value in a data
+            // sample, as a route or a root folder, or in the invocation a request states; or where
+            // the person says what they will do with it. A name an ask verb governs is asked
+            // whatever else is said of it: a file missing from the work is worse than a note too many.
+            let mut only_named: Vec<String> = vec![];
+            for (k, m) in how.iter().enumerate() {
+                let in_archive = how[k + 1..].iter().any(|a| is_archive(&a.name) && inside(&before, m.at, a.at));
+                if m.example || in_archive || root_part(&m.name) || invocation_argument(&before, &how, k) {
+                    push(&mut only_named, m.name.clone());
+                }
+            }
+            let governed: Vec<String> = how
+                .iter()
+                .enumerate()
+                .filter(|(k, _)| governs(&before, &how, *k))
+                .map(|(_, m)| m.name.clone())
+                .collect();
+            let theirs_here: Vec<String> = how.iter().filter(|m| m.theirs).map(|m| m.name.clone()).collect();
             match (files_here.as_slice(), size_limit(&sentence)) {
                 ([file], Some((bytes, said))) => n.limits.push((file.clone(), bytes, said)),
                 ([], Some((bytes, said))) => unattached.push((type_words(&lower), bytes, said)),
@@ -224,11 +341,22 @@ impl Named {
             let described = describes_past(&lower);
             // "I'm going to open notes.md, so write it": the sentence asks for what it named.
             let asks_for_it = ASK_WORDS.iter().any(|w| has_word(&lower, &format!("{w} it")));
+            let outs: Vec<String> = how
+                .iter()
+                .enumerate()
+                .filter(|(k, _)| out_target(&before, &how, *k))
+                .map(|(_, m)| m.name.clone())
+                .collect();
             for f in files_here {
                 if removing {
                     push(&mut n.removed, f);
                 } else {
-                    if described || (theirs_here.contains(&f) && !asks_for_it) {
+                    if outs.contains(&f) {
+                        push(&mut n.out_folders, f.clone());
+                    }
+                    if governed.contains(&f) {
+                        push(&mut asked, f.clone());
+                    } else if described || only_named.contains(&f) || (theirs_here.contains(&f) && !asks_for_it) {
                         push(&mut not_asked, f.clone());
                     } else {
                         push(&mut asked, f.clone());
@@ -331,9 +459,22 @@ impl Named {
 /// there: `None` when everything it names is. `missing` are the files it asks to be made that
 /// still don't exist ([`Watched::still_missing`]): a file it names that existed when the turn
 /// started and is gone now was renamed or removed, as asked or not, and isn't said missing.
+#[cfg(test)]
 pub(crate) fn report(
     n: &Named,
     missing: Vec<String>,
+    project: &Path,
+    ran: &[String],
+) -> Option<(String, serde_json::Value)> {
+    let places = vec![None; missing.len()];
+    report_at(n, missing, &places, project, ran)
+}
+
+/// [`report`], with where each missing file was looked for ([`Watched::looked_for`]).
+pub(crate) fn report_at(
+    n: &Named,
+    missing: Vec<String>,
+    places: &[Option<PathBuf>],
     project: &Path,
     ran: &[String],
 ) -> Option<(String, serde_json::Value)> {
@@ -345,7 +486,16 @@ pub(crate) fn report(
     let ticks = |v: &[String]| v.iter().map(|x| format!("`{x}`")).collect::<Vec<_>>().join(", ");
     let mut lines = vec!["Before you finish, compare with the request:".to_string()];
     if !missing.is_empty() {
-        lines.push(format!("- It names files that don't exist: {}.", ticks(&missing)));
+        // "`index.html` (looked for at `/app/index.html`)": where the name was read to be.
+        let said: Vec<String> = missing
+            .iter()
+            .zip(places)
+            .map(|(m, at)| match at {
+                Some(at) => format!("`{m}` (looked for at `{}`)", at.display()),
+                None => format!("`{m}`"),
+            })
+            .collect();
+        lines.push(format!("- It names files that don't exist: {}.", said.join(", ")));
     }
     if !unrun.is_empty() {
         lines.push(format!("- It names commands that didn't run in this turn: {}.", ticks(&unrun)));
@@ -406,6 +556,11 @@ pub(crate) struct Watched {
     either: Vec<(String, String)>,
     /// Where a name alone is looked for at the end, as at the start ([`locate`]).
     project: PathBuf,
+    /// The folders the request names (`/var/www/html`, `lib/`), and those holding the files it
+    /// names by a full path: a name given without its folder may have been made in one of them.
+    folders: Vec<PathBuf>,
+    /// Files the turn wrote, as the model's edit tools report them.
+    wrote: Vec<PathBuf>,
 }
 
 impl Watched {
@@ -425,7 +580,34 @@ impl Watched {
                 push(&mut deliverables, f.clone());
             }
         }
-        Watched { files, deliverables, either: n.either.clone(), project: project.to_path_buf() }
+        // Candidates, checked for being folders when a name is missing, not now: a folder the
+        // turn makes (a repository it clones) is looked in too. Only places the request says its
+        // outputs go ([`Named::out_folders`]): a folder named as an input is not one. A path with
+        // an extension is a file, and the folder it is in is the candidate.
+        let mut folders: Vec<PathBuf> = vec![];
+        for f in n.out_folders.iter().filter(|f| !n.removed.contains(f)) {
+            let p = resolve(f, project);
+            let file = !f.ends_with('/') && !extension(f).is_empty();
+            let place = if file { p.parent().map(Path::to_path_buf) } else { Some(p) };
+            if let Some(d) = place.filter(|d| d.parent().is_some() && d != project && !folders.contains(d)) {
+                folders.push(d);
+            }
+        }
+        folders.truncate(MAX_FOLDERS);
+        Watched {
+            files,
+            deliverables,
+            either: n.either.clone(),
+            project: project.to_path_buf(),
+            folders,
+            wrote: vec![],
+        }
+    }
+
+    /// Files the turn wrote so far: a name the request gives without a folder that was written
+    /// anywhere is not missing.
+    pub fn note_written(&mut self, files: Vec<PathBuf>) {
+        self.wrote = files;
     }
 
     /// The request names files that didn't exist when the turn started.
@@ -504,11 +686,76 @@ impl Watched {
             .map(|(n, ..)| n.clone())
             .collect();
         let alone: Vec<&str> = missing.iter().filter(|n| !n.contains('/')).map(String::as_str).collect();
-        if alone.is_empty() {
-            return missing;
+        let missing: Vec<String> = if alone.is_empty() {
+            missing
+        } else {
+            let made = found_elsewhere(&alone, &self.project, usize::MAX);
+            missing.into_iter().filter(|n| n.contains('/') || !made.iter().any(|(f, _)| f == n)).collect()
+        };
+        self.not_made_elsewhere(missing)
+    }
+
+    /// Of the names still missing, those not found where the request's own words point: a path or
+    /// a name given without its folder, relative to the project, made under a folder the request
+    /// names (`/var/www/html/index.html` for `index.html`) or written by the turn anywhere that
+    /// ends with it. Names at a root (`/app/x`, `~/x`) are exact. The search under a folder is
+    /// bounded ([`MAX_DEPTH`], [`MAX_SEARCHED`]) and runs only for a name that is missing.
+    fn not_made_elsewhere(&self, missing: Vec<String>) -> Vec<String> {
+        let relative = |n: &str| !(n.starts_with('/') || n == "~" || n.starts_with("~/"));
+        let plain = |n: &str| n.trim_start_matches("./").trim_end_matches('/').to_string();
+        let mut left: Vec<String> = vec![];
+        let mut out = vec![];
+        for n in missing {
+            let rel = plain(&n);
+            // Written under the project or a folder the request says outputs go to: a file made
+            // elsewhere (`/tmp/x/report.txt`) is not the one the request names.
+            let ours = |w: &PathBuf| w.starts_with(&self.project) || self.folders.iter().any(|d| w.starts_with(d));
+            let written =
+                relative(&n) && !rel.is_empty() && self.wrote.iter().any(|w| ours(w) && w.ends_with(Path::new(&rel)));
+            let under = relative(&n) && self.folders.iter().any(|d| d.is_dir() && d.join(&rel).exists());
+            if written || under {
+                continue;
+            }
+            if relative(&n) && !rel.contains('/') && !rel.is_empty() {
+                left.push(rel);
+            }
+            out.push(n);
         }
-        let made = found_elsewhere(&alone, &self.project);
-        missing.into_iter().filter(|n| n.contains('/') || !made.iter().any(|(f, _)| f == n)).collect()
+        if left.is_empty() {
+            return out;
+        }
+        let names: Vec<&str> = left.iter().map(String::as_str).collect();
+        let mut found: Vec<String> = vec![];
+        for d in self.folders.iter().filter(|d| d.is_dir()) {
+            for (f, _) in found_elsewhere(&names, d, MAX_DEPTH) {
+                push(&mut found, f);
+            }
+        }
+        out.into_iter().filter(|n| !found.contains(&plain(n))).collect()
+    }
+
+    /// Where a missing name was looked for, when that says more than the name: `index.html` is
+    /// `/app/index.html`; a full path stands alone.
+    pub fn looked_for(&self, name: &str) -> Option<PathBuf> {
+        let at = resolve(name, &self.project);
+        (at.as_path() != Path::new(name)).then_some(at)
+    }
+
+    /// [`Self::looked_for`] for each of `missing`.
+    pub fn looked_for_each(&self, missing: &[String]) -> Vec<Option<PathBuf>> {
+        missing.iter().map(|n| self.looked_for(n)).collect()
+    }
+
+    /// The missing files, each with where it was looked for (`index.html (looked for at
+    /// /app/index.html)`), as one line of text.
+    pub fn describe_missing(&self, missing: &[String]) -> Vec<String> {
+        missing
+            .iter()
+            .map(|n| match self.looked_for(n) {
+                Some(at) => format!("{n} (looked for at {})", at.display()),
+                None => n.clone(),
+            })
+            .collect()
     }
 }
 
@@ -590,7 +837,8 @@ fn asks_to_remove(lower: &str) -> bool {
 }
 
 /// The person says what they will do, in the clause the next word belongs to: "I will",
-/// "I'll", "we will", "I'm going to", and no "you" or "your" since. What follows is theirs to
+/// "I'll", "we will", "I'm going to", and no "you" or "your" since. What the tests will read or
+/// run is not here: it is the request's deliverable. What follows is theirs to
 /// build or run ("I will run it /app/a.out"), not asked of the model ("I will need you to write
 /// report.md", "I'll run your script solve.py" ask for it).
 fn person_says(before: &[String]) -> bool {
@@ -615,8 +863,182 @@ fn person_says(before: &[String]) -> bool {
     false
 }
 
-/// A sentence that only says what was ("The file was named launchcode.txt", "The password in
-/// launchcode.txt was written in this format"): in the past tense, with no word asking for work.
+/// How a name was first mentioned in a sentence.
+struct Mention {
+    name: String,
+    /// Its place among the sentence's words so far.
+    at: usize,
+    /// Where the clause it is in began.
+    clause_from: usize,
+    /// The person says what they will do with it ([`person_says`]), or shows a command that
+    /// runs it ([`person_runs`]).
+    theirs: bool,
+    /// It is introduced as an example ([`introduced_as_example`]), or is a value inside a `{…}` or
+    /// `[…]` data sample: a name in it is data, not a file asked for.
+    example: bool,
+    /// The word after it calls it a route ("/health route", "/login page"): a place served, not a
+    /// file to make.
+    route: bool,
+}
+
+impl Mention {
+    fn new(name: &str, before: &[String], clause_from: usize, in_literal: bool) -> Mention {
+        Mention {
+            name: name.to_string(),
+            at: before.len(),
+            clause_from,
+            theirs: person_says(before) || person_runs(before),
+            example: in_literal || introduced_as_example(before),
+            route: false,
+        }
+    }
+}
+
+/// The word that follows "called with", "invoked with", "invoked as" or "run with" when a quoted
+/// command comes next: a stated invocation, whose arguments are inputs.
+/// The word that stands for a line break inside an indented block joined to its sentence.
+const BLOCK: &str = "\u{21b5}";
+
+const QUOTED_COMMAND: &str = "\u{27e6}quoted\u{27e7}";
+
+fn invocation_marker(before: &[String]) -> bool {
+    matches!(
+        before.iter().rev().take(2).rev().map(String::as_str).collect::<Vec<_>>().as_slice(),
+        ["called" | "invoked", "with" | "as"] | ["run", "with"]
+    )
+}
+
+/// Is the name at `how[k]` the object of an ask verb in its own clause: after "write", "create",
+/// "save", "put" and the rest of [`ASK_VERBS`], with no other name between the verb and it, or
+/// after "to the file"? Then it is a file to make, whatever else the sentence says of it.
+fn governs(before: &[String], how: &[Mention], k: usize) -> bool {
+    let m = &how[k];
+    if m.route {
+        return false;
+    }
+    let clause = &before[m.clause_from.min(m.at)..m.at];
+    if clause.windows(2).any(|w| w[1] == "file" && matches!(w[0].as_str(), "the" | "a" | "new"))
+        && clause.iter().any(|w| matches!(w.as_str(), "to" | "into" | "in" | "as"))
+    {
+        let file_at = clause.iter().rposition(|w| w == "file").unwrap_or(0);
+        if !how[..k].iter().any(|p| p.at > m.clause_from + file_at) {
+            return true;
+        }
+    }
+    let Some(verb) = clause.iter().rposition(|w| ASK_VERBS.contains(&w.as_str())) else { return false };
+    !how[..k].iter().any(|p| p.at > m.clause_from + verb)
+}
+
+/// Is the name at `how[k]` a place the request's outputs go: after "in", "into", "under", "to",
+/// "at" or "inside" (and the article or "folder" after it) in a clause with an ask verb or a verb
+/// that puts files somewhere ([`PLACE_VERBS`]), or a path of the root governed by an ask verb?
+fn out_target(before: &[String], how: &[Mention], k: usize) -> bool {
+    let m = &how[k];
+    let clause = &before[m.clause_from.min(m.at)..m.at];
+    let verbed = clause.iter().any(|w| ASK_VERBS.contains(&w.as_str()) || PLACE_VERBS.contains(&w.as_str()));
+    let prep = clause
+        .iter()
+        .rev()
+        .find(|w| !matches!(w.as_str(), "the" | "a" | "an" | "new" | "folder" | "directory" | "dir" | "my" | "our"))
+        .is_some_and(|w| matches!(w.as_str(), "in" | "into" | "under" | "to" | "at" | "inside"));
+    (verbed && prep) || (m.name.starts_with('/') && governs(before, how, k))
+}
+
+/// The person shows a command that runs or builds it: "so that I can run" before an indented
+/// block of commands, and the name inside that block. "I can read it from x" is prose, and its
+/// name is asked.
+fn person_runs(before: &[String]) -> bool {
+    let Some(block) = before.iter().position(|w| w == BLOCK) else { return false };
+    let intro = &before[..block];
+    let Some(can) = intro.iter().rposition(|w| w == "can") else { return false };
+    let said = can > 0 && matches!(intro[can - 1].as_str(), "i" | "we");
+    let you = intro[can..].iter().any(|w| matches!(w.as_str(), "you" | "your" | "yours"));
+    let runs =
+        intro[can..].iter().any(|w| RUN_WORDS.contains(&w.as_str()) || matches!(w.as_str(), "build" | "compile"));
+    said && !you && runs
+}
+
+/// A name just after "e.g.", "for example", "for instance", "such as" or "as an example" in its
+/// sentence is an example of the kind of thing meant, not a file the request asks for. (After a
+/// thing an ask verb governs, it is that thing's name, and [`governs`] keeps it asked.)
+fn introduced_as_example(before: &[String]) -> bool {
+    // How many words after the marker the example runs: "(e.g. out.txt)", "such as a.c, b.c",
+    // not the rest of the sentence ("(e.g. 42) to the file out.txt" asks for out.txt).
+    const REACH: usize = 3;
+    let n = before.len();
+    before.iter().enumerate().any(|(i, w)| {
+        let next = before.get(i + 1).map(String::as_str);
+        let reach = |from: usize, len: usize| n > from && n <= from + len;
+        match w.as_str() {
+            "e.g" | "eg" => reach(i, REACH),
+            "for" if matches!(next, Some("example" | "instance")) => reach(i + 1, REACH),
+            "such" if next == Some("as") => reach(i + 1, REACH),
+            "an" if next == Some("example") && i > 0 && before[i - 1] == "as" => reach(i + 1, REACH),
+            _ => false,
+        }
+    })
+}
+
+/// A file type that holds other files.
+fn is_archive(name: &str) -> bool {
+    matches!(
+        extension(name).as_str(),
+        "zip"
+            | "tar"
+            | "gz"
+            | "tgz"
+            | "bz2"
+            | "xz"
+            | "zst"
+            | "7z"
+            | "rar"
+            | "jar"
+            | "war"
+            | "whl"
+            | "deb"
+            | "rpm"
+            | "iso"
+    )
+}
+
+/// The name at word `a` is said to be inside the one at word `b`: "notes.txt inside backup.zip",
+/// "extract notes.txt from backup.zip", "the password is in notes.txt within backup.zip", "the word
+/// in secret.txt in the backup.zip archive". An article after the preposition is passed over; a
+/// word after the archive's name ("archive", "file") is no matter, it follows the archive.
+fn inside(before: &[String], a: usize, b: usize) -> bool {
+    let mut between = before.get(a + 1..b.min(before.len())).unwrap_or_default();
+    while let Some((last, rest)) = between.split_last() {
+        if matches!(last.as_str(), "the" | "a" | "an" | "this" | "that" | "my" | "our") {
+            between = rest;
+        } else {
+            break;
+        }
+    }
+    b > a + 1
+        && between.len() <= 3
+        && between.last().is_some_and(|w| matches!(w.as_str(), "inside" | "in" | "within" | "from"))
+}
+
+/// A name that is an argument of a stated invocation ("The tool is called with "./tool in.json
+/// out.png"", also "invoked with", "invoked as", "run with", each followed by a quoted command):
+/// a name after the quote opens, within a few words of it, when an earlier name came between: that
+/// one is the program. The program is asked for as before; its arguments are inputs of the run.
+fn invocation_argument(before: &[String], how: &[Mention], k: usize) -> bool {
+    const REACH: usize = 8;
+    let at = how[k].at;
+    let quote = (0..at).rev().take(REACH).find(|&i| before[i] == QUOTED_COMMAND);
+    quote.is_some_and(|q| how[..k].iter().any(|p| p.at > q))
+}
+
+/// A path of one part at the root (`/health`, `/404.html`, `/app/`): more likely a route or a
+/// system folder than a file to make at `/`, and a wrong guess writes files there. Paths of two
+/// parts or more (`/app/out.txt`) are unaffected.
+fn root_part(name: &str) -> bool {
+    name.starts_with('/') && !name.starts_with("//") && !name.trim_matches('/').contains('/')
+}
+
+/// A sentence that only says what was ("The file was named oldnotes.txt", "The password in
+/// oldnotes.txt was written in this format"): in the past tense, with no word asking for work.
 /// What it names is described, not asked for.
 fn describes_past(lower: &str) -> bool {
     ["was", "were", "had"].iter().any(|w| has_word(lower, w)) && !ASK_WORDS.iter().any(|w| has_word(lower, w))
@@ -674,7 +1096,10 @@ fn file_name(f: &str) -> &str {
 
 fn resolve(f: &str, project: &Path) -> PathBuf {
     let p = Path::new(f);
-    if p.is_absolute() {
+    if f == "~" || f.starts_with("~/") {
+        // The home folder, as the permission rules read it.
+        kodact_permissions::normalize(p, project)
+    } else if p.is_absolute() {
         p.to_path_buf()
     } else {
         project.join(p)
@@ -687,7 +1112,7 @@ fn resolve(f: &str, project: &Path) -> PathBuf {
 fn locate(files: &[String], project: &Path) -> Vec<(String, Vec<PathBuf>)> {
     let alone: Vec<&str> =
         files.iter().filter(|f| !f.contains('/') && !resolve(f, project).exists()).map(String::as_str).collect();
-    let elsewhere = found_elsewhere(&alone, project);
+    let elsewhere = found_elsewhere(&alone, project, usize::MAX);
     files
         .iter()
         .map(|f| {
@@ -701,6 +1126,10 @@ fn locate(files: &[String], project: &Path) -> Vec<(String, Vec<PathBuf>)> {
 /// found by then is taken to be nowhere yet, as before the search.
 const MAX_SEARCHED: usize = 20_000;
 
+/// How deep a search under a folder the request names goes, and how many such folders are searched.
+const MAX_DEPTH: usize = 6;
+const MAX_FOLDERS: usize = 8;
+
 /// Folders no request means when it names a file alone: what a build or an installer made.
 const NOT_OWN: [&str; 8] =
     ["node_modules", "site-packages", "dist-packages", "__pycache__", "target", "dist", "build", "vendor"];
@@ -709,11 +1138,15 @@ const NOT_OWN: [&str; 8] =
 /// `src/parser.py`. Read as a file to make, it was reported missing, the model was told to
 /// write it, and edits to the real one stopped counting as progress. Hidden folders, virtual
 /// environments and the folders in [`NOT_OWN`] are skipped: pip's own `main.py` isn't the one a
-/// request for `main.py` asks for. Walked only when a name alone isn't at the project's root.
-fn found_elsewhere(names: &[&str], project: &Path) -> Vec<(String, PathBuf)> {
+/// request for `main.py` asks for. Walked only when a name alone isn't at the project's root;
+/// `max_depth` bounds how many folders down it goes (a folder the request names is searched to
+/// [`MAX_DEPTH`]).
+fn found_elsewhere(names: &[&str], project: &Path, max_depth: usize) -> Vec<(String, PathBuf)> {
     let mut found = vec![];
     let (mut level, mut visited) = (if names.is_empty() { vec![] } else { vec![project.to_path_buf()] }, 0usize);
-    while !level.is_empty() && visited < MAX_SEARCHED {
+    let mut depth = 0;
+    while !level.is_empty() && visited < MAX_SEARCHED && depth <= max_depth {
+        depth += 1;
         let mut next = vec![];
         for dir in level {
             if visited >= MAX_SEARCHED {
@@ -758,9 +1191,31 @@ fn sentences(text: &str) -> Vec<String> {
             in_ticks = !in_ticks;
         }
         let next = chars.get(i + 1).copied();
-        let ends = !in_ticks && (c == '\n' || (matches!(c, '.' | '!' | '?') && next.is_none_or(char::is_whitespace)));
+        // The lines of an indented block (4 spaces or a tab) go on with the sentence that introduces
+        // them: commands the person lists, not sentences of their own. Not a list item (`-`, `*`,
+        // `+`, `1.`, `1)`), which always starts its own; not after a line that ends in a full stop;
+        // and not a line that sets something aside ("not", "never"…): a sentence with one is read
+        // as no ask at all, and joined it would take the introducing line's names with it.
+        let in_block = c == '\n' && {
+            let rest: String = chars[i + 1..].iter().take_while(|c| **c != '\n').collect();
+            let item = rest.trim_start();
+            let list_item = item.starts_with(['-', '*', '+'])
+                || item
+                    .split_once(['.', ')'])
+                    .is_some_and(|(n, _)| !n.is_empty() && n.chars().all(|d| d.is_ascii_digit()));
+            let lower = rest.to_lowercase().replace('\u{2019}', "'");
+            !item.is_empty()
+                && (rest.starts_with("    ") || rest.starts_with('\t'))
+                && !list_item
+                && !cur.trim_end().ends_with(['.', '!', '?'])
+                && !PROHIBITIONS.iter().any(|w| has_word(&lower, w))
+        };
+        let ends = !in_ticks
+            && ((c == '\n' && !in_block) || (matches!(c, '.' | '!' | '?') && next.is_none_or(char::is_whitespace)));
         if c != '\n' {
             cur.push(c);
+        } else if in_block {
+            cur.push_str(" \u{21b5} ");
         }
         if ends && !cur.trim().is_empty() {
             out.push(std::mem::take(&mut cur));
@@ -774,8 +1229,10 @@ fn sentences(text: &str) -> Vec<String> {
 
 /// A word without the punctuation around it in a sentence.
 fn trim_word(w: &str) -> &str {
-    w.trim_matches(|c: char| matches!(c, '"' | '\'' | '(' | ')' | '[' | ']' | ',' | ';' | ':' | '!' | '?' | '*'))
-        .trim_end_matches('.')
+    let punctuation =
+        |c: char| matches!(c, '"' | '\'' | '(' | ')' | '[' | ']' | '{' | '}' | ',' | ';' | ':' | '!' | '?' | '*');
+    // `(see x.txt).`: the full stop ends the sentence, after the bracket that closes the aside.
+    w.trim_matches(punctuation).trim_end_matches('.').trim_end_matches(punctuation)
 }
 
 /// File types common enough that a bare name with one is read as a file even before it exists
@@ -1395,7 +1852,7 @@ mod tests {
 
     /// gpt2-codegolf (2026-11-16): "I will run it /app/a.out …" was read as a file to make, and the
     /// run's result said it was missing, though it is the person's own build of the program. In
-    /// password-recovery (2026-11-15) "The file was named launchcode.txt", a deleted file, was
+    /// password-recovery (2026-11-15) "The file was named oldnotes.txt", a deleted file, was
     /// said missing too, on a run that passed. A file named only where the person says what they
     /// will do with it, or in a sentence that only says what was, is named but not asked for.
     #[test]
@@ -1415,11 +1872,11 @@ mod tests {
         assert_eq!(n.limits, [("gpt2.c".to_string(), 4999, "<5000 bytes".to_string())], "the one new file's limit");
 
         let recovery = "A system administrator has accidentally deleted an important file containing a password. \
-                        The file was named launchcode.txt and was located somewhere within this folder. Your task \
-                        is to recover the PASSWORD from the deleted file. The password in launchcode.txt was \
+                        The file was named oldnotes.txt and was located somewhere within this folder. Your task \
+                        is to recover the PASSWORD from the deleted file. The password in oldnotes.txt was \
                         written in this format: PASSWORD=XXXXXXXXXX. Write each matching password you find, one \
                         per line, to the file: recovered_passwords.txt";
-        assert_eq!(named(recovery).not_asked, ["launchcode.txt"]);
+        assert_eq!(named(recovery).not_asked, ["oldnotes.txt"]);
         assert_eq!(missing(recovery), ["recovered_passwords.txt"]);
 
         let tracing = "Write a c program image.c that I can run and compile and will generate an image. Your \
@@ -1487,6 +1944,402 @@ mod tests {
             }
             if !limits.is_empty() {
                 println!("  limits: {}", limits.join(", "));
+            }
+        }
+    }
+
+    /// What is named but not asked of the model, of a request read in an empty project.
+    fn not_asked(text: &str) -> Vec<String> {
+        named(text).not_asked
+    }
+
+    /// What is asked of the model: named, and not set aside.
+    fn asked(text: &str) -> Vec<String> {
+        let n = named(text);
+        n.files.into_iter().filter(|f| !n.not_asked.contains(f)).collect()
+    }
+
+    /// A route is likelier than a file at `/`: a wrong guess writes files there. But a root file
+    /// the request asks to be written is a deliverable, and so are paths of two parts or more.
+    #[test]
+    fn a_root_path_of_one_part_is_a_route_unless_an_ask_verb_governs_it() {
+        let n = named("Serve /health and /about.html from the app, and write /app/out.txt.");
+        assert_eq!(n.files, ["/health", "/about.html", "/app/out.txt"]);
+        assert_eq!(n.not_asked, ["/health", "/about.html"]);
+        assert_eq!(not_asked("Send a POST to /status and save the reply to /app/reply.json."), ["/status"]);
+        assert_eq!(not_asked("Mount the volume at /data/."), ["/data/"]);
+        assert_eq!(not_asked("Add a /health route that replies ok."), ["/health"]);
+        assert_eq!(not_asked("Create a /login page with a form."), ["/login"]);
+        // Asked: a verb that makes things governs it.
+        for ask in [
+            "Write the answer to /answer.txt.",
+            "Save the flag in /flag.txt.",
+            "Create /report.md with the totals.",
+            "Put the results into /results.csv, one per line.",
+            "Generate /summary.json from the log.",
+        ] {
+            assert_eq!(not_asked(ask), Vec::<String>::new(), "{ask}");
+        }
+        assert!(not_asked("Create /app/out.txt and out/b.txt and c.txt.").is_empty());
+        let d = tempfile::tempdir().unwrap();
+        let n = Named::from_request("Serve /health. Write /app/out.txt.", d.path());
+        assert_eq!(Watched::at_start(&n, d.path()).still_missing(), ["/app/out.txt"]);
+    }
+
+    #[test]
+    fn a_home_path_is_the_home_folder() {
+        let d = tempfile::tempdir().unwrap();
+        let home = kodact_permissions::normalize(Path::new("~"), d.path());
+        assert_eq!(resolve("~/notes/a.txt", d.path()), home.join("notes/a.txt"));
+        assert_eq!(resolve("~", d.path()), home);
+        assert_eq!(resolve("notes/a.txt", d.path()), d.path().join("notes/a.txt"));
+        assert_eq!(resolve("/app/a.txt", d.path()), PathBuf::from("/app/a.txt"));
+        // Read where it is: a missing one is said missing at that place, not under the project.
+        let n = Named::from_request("Write ~/kodact-test-out/none.txt.", d.path());
+        let w = Watched::at_start(&n, d.path());
+        assert_eq!(w.looked_for("~/kodact-test-out/none.txt"), Some(home.join("kodact-test-out/none.txt")));
+    }
+
+    #[test]
+    fn an_example_is_named_not_asked_unless_it_is_the_name_of_what_a_verb_asks_for() {
+        for ask in [
+            "It should read the startup files (e.g. ~/.profile).",
+            "Use a format like this one, for example /app/sample.cpp, in the report.",
+            "The report lists items such as /app/a.cpp and b.cpp.",
+            "Give an id, for instance report.jsonl, to each entry.",
+            "Each entry looks like {\"path\": \"/app/entry.cpp\", \"kind\": \"source\"} in the report.",
+            "Each entry looks like [\"entry.cpp\", \"other.cpp\"] in the report.",
+        ] {
+            let n = named(ask);
+            assert!(!n.files.is_empty(), "{ask}");
+            assert!(n.files.iter().all(|f| n.not_asked.contains(f)), "{ask}: {n:?}");
+        }
+        // The suggested name of what a verb asks for is a deliverable.
+        for (ask, file) in [
+            ("Write a parser (e.g. parser.py) that reads the CSV.", "parser.py"),
+            ("Write a script, for example run.sh, that builds it.", "run.sh"),
+            ("Write a demonstration of the API in demo.py.", "demo.py"),
+            ("Create a config file such as settings.toml for the service.", "settings.toml"),
+            ("Write the count (e.g. \"42\") to the file /app/answer.txt.", "/app/answer.txt"),
+        ] {
+            assert_eq!(asked(ask), [file], "{ask}");
+        }
+        // After the example, the sentence asks for a file as usual.
+        let n = named("Write answer.txt for example in /app/out/ and report.md.");
+        assert!(!n.not_asked.contains(&"answer.txt".to_string()), "{n:?}");
+        assert!(!n.not_asked.contains(&"report.md".to_string()), "{n:?}");
+        // An example the request asks for elsewhere is still asked.
+        let n = named("For example, the given /app/data.txt has two rows. Create /app/data.txt.");
+        assert!(n.not_asked.is_empty(), "{n:?}");
+    }
+
+    #[test]
+    fn a_name_inside_a_named_archive_is_a_member_unless_a_verb_asks_for_it() {
+        let n = named("The password is in notes.txt inside backup.zip. Write it to /app/pw.txt.");
+        assert_eq!(n.files, ["notes.txt", "backup.zip", "/app/pw.txt"]);
+        assert_eq!(n.not_asked, ["notes.txt"]);
+        assert_eq!(not_asked("Extract notes.txt from /data/backup.tar.gz and read it."), ["notes.txt"]);
+        assert_eq!(not_asked("Create out.txt with the word found in notes.txt in the data.7z archive."), ["notes.txt"]);
+        assert_eq!(
+            not_asked("Read the line in \"notes.txt\" inside a backup.tar file, then write out.txt."),
+            ["notes.txt"]
+        );
+        // A verb that makes things governs the name, in an archive or not.
+        for ask in [
+            "Package the app: put the README.md in the release.zip and also write CHANGELOG.md.",
+            "Write notes.txt, then zip it into backup.zip.",
+            "Create backup.zip. Make notes.txt in the project.",
+            "Read notes.txt inside backup.zip. Write notes.txt with the result.",
+            "Create out.txt with the word found in notes.txt in the data.csv file.",
+        ] {
+            assert!(not_asked(ask).is_empty(), "{ask}");
+        }
+    }
+
+    #[test]
+    fn the_person_saying_what_they_will_do_names_without_asking() {
+        for ask in ["I will run /app/a.out on it.", "I'll run /app/a.out on it.", "I'm going to run /app/a.out on it."]
+        {
+            assert_eq!(not_asked(ask), ["/app/a.out"], "{ask}");
+        }
+        // What the person reads, or what the tests read or run: deliverables. "I can" in prose
+        // promises nothing.
+        for ask in [
+            "You can run /app/a.out on it.",
+            "I can't say whether /app/a.out is right, so write /app/a.out.",
+            "I can run it if you write /app/a.out.",
+            "Compute the total so that I can read it from /app/total.txt.",
+            "Parse the log. The tests will read /app/rows.json.",
+            "Implement a solver. Your solution will be tested by running /app/solve.py.",
+            "The checker will run /app/check.sh on your result.",
+            "I will need you to write /app/a.out.",
+            "I'll run your script /app/a.out.",
+            "Write /app/p/main.rs so that I will run /app/p/main.rs with rustc.",
+        ] {
+            assert!(not_asked(ask).is_empty(), "{ask}");
+        }
+    }
+
+    /// The lines of an indented block go on with the sentence before them: what the person lists
+    /// they can run is theirs; what is said to the model, or a list item, is not.
+    #[test]
+    fn an_indented_block_goes_on_with_the_sentence_that_introduces_it() {
+        let n =
+            named("Set the service up so that I can run\n    ./start.sh input.txt\n    ./stop.sh\nand report back.");
+        assert_eq!(n.files, ["./start.sh", "input.txt", "./stop.sh"], "{n:?}");
+        assert_eq!(n.not_asked, n.files, "the person's own commands");
+        // Prose after "I can" is no command: asked.
+        assert_eq!(asked("Set it up so that I can read it\n    from page.html\n"), ["page.html"]);
+        // Addressed to the model, the block is its work: asked.
+        let n = named("Set it up so that I can run it, and you run these first:\n    ./prep.sh out.txt\n");
+        assert!(n.not_asked.is_empty(), "{n:?}");
+        let n = named("Run these:\n    python3 make.py > report.txt\n");
+        assert!(n.not_asked.is_empty(), "{n:?}");
+        // A line that isn't indented is a sentence of its own, as before.
+        let n = named("Set the service up so that I can run it.\n./start.sh input.txt\n");
+        assert!(n.not_asked.is_empty(), "{n:?}");
+        assert_eq!(sentences("a one\n    b two\n\tc three\nd four").len(), 2);
+    }
+
+    /// A bullet list is sentences of its own, whatever the indent, and a "not" in one item takes
+    /// nothing from the others.
+    #[test]
+    fn a_bullet_list_is_not_glued_to_the_line_before_it() {
+        let n = named(
+            "Your task is to:\n  - Move the files.\n  - For each order:\n    - Use 0 when a tax is not listed\n    \
+             - Create a CSV file called '/app/out/totals.csv' with the sums.\n    1) Write notes.txt\n",
+        );
+        assert_eq!(n.files, ["/app/out/totals.csv", "notes.txt"], "{n:?}");
+        assert!(n.not_asked.is_empty(), "{n:?}");
+        // A block line with "not" in it doesn't take the introducing line's names with it.
+        let n = named("Set it up so that I can run page.html\n    echo not found\n");
+        assert_eq!(n.files, ["page.html"], "{n:?}");
+        // After a full stop the block is no continuation.
+        let n = named("I can run it.\n    echo hi > page.html\n");
+        assert!(n.not_asked.is_empty(), "{n:?}");
+    }
+
+    #[test]
+    fn the_arguments_of_a_quoted_invocation_are_inputs_not_files_to_make() {
+        for ask in [
+            "The tool should be called with \"./tool in.json out.png\".",
+            "The tool is invoked with \"./tool in.json out.png\".",
+            "The tool is invoked as \"./tool in.json out.png\".",
+            "The tool can be run with \"./tool in.json out.png\".",
+        ] {
+            let n = named(ask);
+            assert_eq!(n.files, ["./tool", "in.json", "out.png"], "{ask}");
+            assert_eq!(n.not_asked, ["in.json", "out.png"], "{ask}: the program stays asked");
+        }
+        // An argument the request asks for elsewhere stays asked.
+        let n = named("The tool is called with \"./tool in.json out.png\". Write in.json first.");
+        assert_eq!(n.not_asked, ["out.png"], "{n:?}");
+        // Not a stated invocation: "run as", an unquoted command, names far from it.
+        for ask in [
+            "Write server.py so that it can run as a daemon using config.ini and writes log.txt.",
+            "The tool is invoked with ./tool in.json out.png.",
+            "Write ./tool, then in.json and out.png.",
+            "Call the tool, then write out.png and in.json.",
+        ] {
+            assert!(not_asked(ask).is_empty(), "{ask}");
+        }
+        assert_eq!(
+            asked("Write server.py so that it can run as a daemon using config.ini and writes log.txt."),
+            ["server.py", "config.ini", "log.txt"]
+        );
+    }
+
+    /// A name given without its folder, or relative to the project, may have been made where the
+    /// request says the outputs go, or written by the turn under the project or there.
+    #[test]
+    fn a_name_is_not_missing_under_an_output_folder_or_where_the_turn_wrote_it() {
+        let d = tempfile::tempdir().unwrap();
+        let root = d.path();
+        let www = root.join("www");
+        std::fs::create_dir_all(www.join("site/en")).unwrap();
+        let ask = format!("Put the site in {}/ and create index.html and lib/util.py there.", www.display());
+        let n = Named::from_request(&ask, root);
+        let w = Watched::at_start(&n, root);
+        assert_eq!(w.still_missing(), ["index.html", "lib/util.py"]);
+        std::fs::write(www.join("site/en/index.html"), "").unwrap();
+        assert_eq!(w.still_missing(), ["lib/util.py"]);
+        std::fs::create_dir_all(www.join("lib")).unwrap();
+        std::fs::write(www.join("lib/util.py"), "").unwrap();
+        assert!(w.still_missing().is_empty());
+        // Written by the turn under the project: a name ending with it is covered, another is not;
+        // elsewhere, and a root path, are not.
+        let n = Named::from_request("Create report.txt and out/table.csv and /app/exact.txt.", root);
+        let mut w = Watched::at_start(&n, root);
+        w.note_written(vec![root.join("sub/report.txt"), root.join("other/table.csv")]);
+        assert_eq!(w.still_missing(), ["out/table.csv", "/app/exact.txt"]);
+        w.note_written(vec![
+            root.join("sub/report.txt"),
+            root.join("sub/out/table.csv"),
+            PathBuf::from("/srv/exact.txt"),
+        ]);
+        assert_eq!(w.still_missing(), ["/app/exact.txt"], "a root path is exact");
+        w.note_written(vec![PathBuf::from("/tmp/elsewhere/report.txt")]);
+        assert_eq!(w.still_missing(), ["report.txt", "out/table.csv", "/app/exact.txt"], "not under the project");
+    }
+
+    /// A folder named as an input is not where the request's files go.
+    #[test]
+    fn a_folder_named_as_an_input_is_not_searched() {
+        let (d, other) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let (root, other) = (d.path(), other.path());
+        std::fs::create_dir_all(other.join("templates")).unwrap();
+        std::fs::write(other.join("templates/index.html"), "").unwrap();
+        let ask = format!("The templates are in {}/templates/. Create index.html in the project.", other.display());
+        let n = Named::from_request(&ask, root);
+        assert_eq!(Watched::at_start(&n, root).still_missing(), ["index.html"]);
+        // The same folder as the place the output goes is searched.
+        let ask = format!("Create index.html in {}/templates/.", other.display());
+        let n = Named::from_request(&ask, root);
+        assert!(Watched::at_start(&n, root).still_missing().is_empty());
+        // Cloning to a path puts files there.
+        let ask = format!("Clone the repo to {}/templates and read the file index.html.", other.display());
+        let n = Named::from_request(&ask, root);
+        assert!(Watched::at_start(&n, root).still_missing().is_empty());
+    }
+
+    #[test]
+    fn the_search_under_an_output_folder_is_bounded() {
+        let (d, site) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let (root, site) = (d.path(), site.path());
+        let deep = (0..MAX_DEPTH + 3).fold(site.join("www"), |p, i| p.join(format!("d{i}")));
+        std::fs::create_dir_all(&deep).unwrap();
+        std::fs::write(deep.join("deep.html"), "").unwrap();
+        let ask = format!("Put the pages in {}/www/ and create deep.html.", site.display());
+        let n = Named::from_request(&ask, root);
+        let w = Watched::at_start(&n, root);
+        assert_eq!(w.still_missing(), ["deep.html"], "deeper than {MAX_DEPTH} folders is not searched");
+        let shallow = site.join("www/d0/d1");
+        std::fs::write(shallow.join("deep.html"), "").unwrap();
+        assert!(w.still_missing().is_empty());
+        // Hidden folders and build folders are not the request's own files.
+        std::fs::remove_file(shallow.join("deep.html")).unwrap();
+        std::fs::create_dir_all(site.join("www/node_modules")).unwrap();
+        std::fs::write(site.join("www/node_modules/deep.html"), "").unwrap();
+        assert_eq!(w.still_missing(), ["deep.html"]);
+    }
+
+    /// A folder the turn makes after the start is searched too: the request names where files
+    /// go before the folder exists.
+    #[test]
+    fn a_folder_made_after_the_start_is_looked_in() {
+        let (d, site) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let (root, site) = (d.path(), site.path());
+        let repo = site.join("cloned");
+        let ask = format!("Clone it to {} and create conf/run.cfg and notes.txt there.", repo.display());
+        let n = Named::from_request(&ask, root);
+        let w = Watched::at_start(&n, root);
+        assert_eq!(
+            w.still_missing(),
+            [repo.display().to_string(), "conf/run.cfg".to_string(), "notes.txt".to_string()]
+        );
+        std::fs::create_dir_all(repo.join("conf")).unwrap();
+        std::fs::write(repo.join("conf/run.cfg"), "").unwrap();
+        assert_eq!(w.still_missing(), ["notes.txt"], "found in the folder, made since the start");
+        // The folder an output path is in counts too.
+        let n = Named::from_request(&format!("Write {}/out.txt and notes.md next to it.", repo.display()), root);
+        let w = Watched::at_start(&n, root);
+        assert_eq!(w.still_missing(), [format!("{}/out.txt", repo.display()), "notes.md".to_string()]);
+        std::fs::write(repo.join("notes.md"), "").unwrap();
+        assert_eq!(w.still_missing(), [format!("{}/out.txt", repo.display())]);
+    }
+
+    #[test]
+    fn the_notes_say_where_a_file_was_looked_for() {
+        let d = tempfile::tempdir().unwrap();
+        let root = d.path();
+        let n = Named::from_request("Create index.html and /app/out/exact.txt.", root);
+        let w = Watched::at_start(&n, root);
+        let missing = w.still_missing();
+        assert_eq!(missing, ["index.html", "/app/out/exact.txt"]);
+        let at = root.join("index.html");
+        assert_eq!(w.looked_for("index.html"), Some(at.clone()));
+        assert_eq!(w.looked_for("/app/out/exact.txt"), None, "a full path stands alone");
+        assert_eq!(
+            w.describe_missing(&missing),
+            [format!("index.html (looked for at {})", at.display()), "/app/out/exact.txt".to_string()]
+        );
+        let (text, record) = report_at(&n, missing.clone(), &w.looked_for_each(&missing), root, &[]).unwrap();
+        assert!(
+            text.contains(&format!("`index.html` (looked for at `{}`), `/app/out/exact.txt`.", at.display())),
+            "{text}"
+        );
+        assert_eq!(record["missing_files"], serde_json::json!(missing), "the record keeps the names");
+    }
+
+    /// The request of the `named-not-files` eval task: what it only names is not asked, and what
+    /// it asks for is, with the files made where an ask verb sends them.
+    #[test]
+    fn a_request_mixing_named_and_asked_files_asks_for_exactly_the_deliverables() {
+        let d = tempfile::tempdir().unwrap();
+        std::fs::create_dir(d.path().join("site")).unwrap();
+        for f in ["app.py", "docs.zip"] {
+            std::fs::write(d.path().join(f), "").unwrap();
+        }
+        let n = Named::from_request(
+            "app.py maps paths to replies in ROUTES. Add a /health route that replies ok; unknown paths, \
+             /about.html among them, keep their reply. The notes are in notes.txt inside docs.zip: write the \
+             first line of notes.txt to summary.txt in the site/ folder. I'll keep my own settings in \
+             ~/.settings.ini. Name the log file by date, for example run.log. Write the totals to /totals.txt.",
+            d.path(),
+        );
+        for f in ["/health", "/about.html", "notes.txt", "~/.settings.ini"] {
+            assert!(n.not_asked.contains(&f.to_string()) || !n.files.contains(&f.to_string()), "{f}: {n:?}");
+        }
+        assert!(n.not_asked.contains(&"/about.html".to_string()), "{n:?}");
+        assert!(!n.not_asked.contains(&"/totals.txt".to_string()) && n.files.contains(&"/totals.txt".to_string()));
+        let w = Watched::at_start(&n, d.path());
+        assert_eq!(w.still_missing(), ["summary.txt", "/totals.txt"]);
+    }
+
+    /// Replays the requests of a folder of runs (`KODACT_REPLAY_JOBS`: any folder holding trial
+    /// folders with an `agent/instruction.txt`) and prints, per task, what `Named` reads from
+    /// each: the files asked for, those only named, the removals and the commands. Run before and
+    /// after a change to the reading and diff the two outputs:
+    /// `KODACT_REPLAY_JOBS=<dir> cargo test -p kodact-engine replay_jobs -- --ignored --nocapture`.
+    #[test]
+    #[ignore]
+    fn replay_jobs() {
+        let Some(dir) = std::env::var_os("KODACT_REPLAY_JOBS") else { return };
+        let mut found = vec![];
+        let mut todo = vec![PathBuf::from(dir)];
+        while let Some(d) = todo.pop() {
+            let Ok(rd) = std::fs::read_dir(&d) else { continue };
+            for e in rd.flatten() {
+                let path = e.path();
+                if path.is_dir() {
+                    todo.push(path);
+                } else if e.file_name() == "instruction.txt" && path.parent().is_some_and(|p| p.ends_with("agent")) {
+                    found.push(path);
+                }
+            }
+        }
+        // One line group per task: a task run twice has the same request.
+        let task = |p: &Path| {
+            let trial = p.parent().and_then(Path::parent).and_then(Path::file_name).unwrap_or_default();
+            let trial = trial.to_string_lossy().into_owned();
+            trial.rsplit_once("__").map_or(trial.clone(), |(t, _)| t.to_string())
+        };
+        found.sort_by_key(|p| (task(p), p.clone()));
+        found.dedup_by_key(|p| task(p));
+        let empty = tempfile::tempdir().unwrap();
+        for path in found {
+            let Ok(request) = std::fs::read_to_string(&path) else { continue };
+            let n = Named::from_request(&request, empty.path());
+            let asked: Vec<&String> = n.files.iter().filter(|f| !n.not_asked.contains(f)).collect();
+            let list = |v: &[String]| v.join(", ");
+            println!("{}", task(&path));
+            println!("  asked: {}", asked.iter().map(|s| s.as_str()).collect::<Vec<_>>().join(", "));
+            println!("  named: {}", list(&n.not_asked));
+            if !n.removed.is_empty() {
+                println!("  removed: {}", list(&n.removed));
+            }
+            if !n.commands.is_empty() {
+                println!("  commands: {}", list(&n.commands));
             }
         }
     }

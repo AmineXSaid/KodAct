@@ -995,7 +995,7 @@ impl Driver {
             let transcript = goal::evaluator_transcript(&self.engine.state.messages);
             // With what KodAct itself recorded of the last turn's changes: the transcript may
             // have lost the check to its length, and an agent's "all tests pass" is a claim.
-            let harness = goal::harness_note(last.verification.as_ref(), &last.missing);
+            let harness = goal::harness_note(last.verification.as_ref(), &last.missing_described);
             let user = format!("Goal: {condition}\n\nTranscript:\n{transcript}{harness}");
             let model = commands::goal_model(self);
             // The goal model's own reply cap, fitted to its window: a reasoning model reasons
@@ -1004,15 +1004,31 @@ impl Driver {
             // A verdict that can't be read says nothing about the goal: the check is asked once
             // more, and then the loop pauses instead of sending the model back to work.
             let mut checked = (Verdict::Unclear, String::new());
+            // Each ask has the run's own limits for a reply (the engine's thinking limit as the box,
+            // counted from the first content, twice that to wait for it; an answer that has started
+            // is never cut): a check that takes longer is an unclear verdict, asked again once as
+            // before, never a stall. The ask runs on a child of the turn's token, so a timeout
+            // cancels nothing else.
+            let limit = self.engine.thinking_limit();
             for _ in 0..2 {
-                let answer =
-                    commands::side_request_on(self, &model, goal::EVALUATOR_PROMPT, user.clone(), cap, &cancel).await;
+                let ask = cancel.child_token();
+                let answer = commands::side_request_within(
+                    self,
+                    &model,
+                    goal::EVALUATOR_PROMPT,
+                    user.clone(),
+                    cap,
+                    &ask,
+                    Some((limit * 2, limit)),
+                )
+                .await;
                 if cancel.is_cancelled() {
                     self.pause("interrupted", "Goal paused: interrupted. Send a message to continue.");
                     return true;
                 }
                 checked = match answer {
-                    Ok(text) => goal::parse_verdict(&text),
+                    Ok(Some(text)) => goal::parse_verdict(&text),
+                    Ok(None) => (Verdict::Unclear, format!("the check ran past its time box of {} s", limit.as_secs())),
                     Err(e) => {
                         self.pause("check failed", format!("Goal paused: the goal check failed ({e})."));
                         return false;

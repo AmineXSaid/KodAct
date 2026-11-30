@@ -85,7 +85,8 @@ whether the last check passed or failed). It is evidence, and it outranks an AGE
 by them. Never answer not_met for work the request did not ask for, and never require an action that cannot be \
 undone and that the request did not name (rewriting version-control history, deleting data, force-pushing). \
 If such extra work seems wise, say so in the reason and still answer \
-met when what was asked holds.\n\
+met when what was asked holds. When one reading of the request needs such an action and another does not, judge \
+the one that does not and name the other in the reason.\n\
 - When in doubt about whether what was asked holds, the answer is not_met.\n\n\
 Reply with only a JSON object: {\"verdict\": \"met\" | \"not_met\" | \"impossible\", \"evidence\": [\"the \
 tool results that prove it, quoted or closely paraphrased\"], \"reason\": \"one or two sentences\"}.\n\
@@ -180,12 +181,17 @@ fn first_chars(s: &str, max: usize) -> String {
 /// (an earlier turn's changes are in the transcript).
 pub fn harness_note(state: Option<&crate::Verified>, missing: &[String]) -> String {
     use crate::Verified;
+    // What the tracker counts, said where it says nothing was checked: a run it didn't recognize
+    // can still be one, and the checker weighs the transcript.
+    let counts = " The tracker counts as a check a test or build command, a run of a changed file, of a program \
+                  on one, or of a shell script with a line that checks one; another run may still be one, judge it from \
+                  the transcript.";
     let mut said = match state {
         Some(Verified::Unchecked { files, shell: false }) if !files.is_empty() => {
-            format!("in the last turn these files changed and no check has run since: {}.", files.join(", "))
+            format!("in the last turn these files changed and no check has run since: {}.{counts}", files.join(", "))
         }
         Some(Verified::Unchecked { .. }) => {
-            "in the last turn files changed through shell commands and no check has run since.".to_string()
+            format!("in the last turn files changed through shell commands and no check has run since.{counts}")
         }
         Some(Verified::Failed { command }) => {
             format!("the last check (`{command}`) failed, and nothing changed after it.")
@@ -231,6 +237,7 @@ mod tests {
             assert!(p.contains(irreversible), "missing {irreversible:?}");
         }
         assert!(p.contains("still answer met"), "extra work may be advised in the reason: {p}");
+        assert!(p.contains("judge the one that does not and name the other in the reason"), "{p}");
         // The rest of the rules stand: an unproven claim is not a pass.
         assert!(p.contains("When in doubt about whether what was asked holds, the answer is not_met."));
         // Kept short: it goes with every check.

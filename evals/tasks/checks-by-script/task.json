@@ -1,0 +1,12 @@
+{
+  "instruction": "rows.awk should print the sum of the second column of data.txt (`awk -f rows.awk data.txt`), and it prints the first column's now. Fix it; `./check.sh` compares its output with want.txt.",
+  "check": "python3 \"$KODACT_EVAL_TASK_DIR/hidden/check.py\"",
+  "pillar": "verification",
+  "tags": [
+    "verification",
+    "unchecked",
+    "everyday",
+    "shell"
+  ],
+  "timeout_secs": 300
+}

@@ -480,6 +480,52 @@ async fn an_unreadable_goal_verdict_is_asked_again_then_the_goal_pauses() {
     assert_eq!(t.p.requests().len(), 4);
 }
 
+/// A goal check that stalls past the run's time box for a reply counts as an unclear verdict: it
+/// is asked once more, and the loop pauses if that stalls too, instead of waiting on it.
+#[tokio::test]
+async fn a_stalled_goal_check_is_unclear_and_never_a_stall() {
+    let glob = || MockTurn::tool("Glob", serde_json::json!({"pattern": "*"}));
+    let stalled = || MockTurn::text("slow").with_delay(std::time::Duration::from_secs(5));
+    let started = std::time::Instant::now();
+    let mut t = driver();
+    t.d.engine.cfg.time_box_floor = std::time::Duration::from_millis(150);
+    for turn in [glob(), MockTurn::text("Listed."), stalled(), verdict("met", "the glob ran")] {
+        t.p.push(turn);
+    }
+    assert_eq!(run_all(&mut t.d, "/goal the files are listed").await.len(), 1);
+    let g = t.d.goal.as_ref().unwrap();
+    assert_eq!((g.status.as_str(), g.checks), ("achieved", 1), "the second ask decided");
+    assert_eq!(t.p.requests().len(), 4);
+
+    let mut t = driver();
+    t.d.engine.cfg.time_box_floor = std::time::Duration::from_millis(150);
+    for turn in [glob(), MockTurn::text("Listed."), stalled(), stalled()] {
+        t.p.push(turn);
+    }
+    assert_eq!(run_all(&mut t.d, "/goal the files are listed").await.len(), 1, "no continuation turn");
+    let g = t.d.goal.as_ref().unwrap();
+    assert_eq!((g.status.as_str(), g.paused.as_deref()), ("active", Some("check unclear")));
+    assert!(g.last_reason.as_deref().is_some_and(|r| r.contains("time box")), "{:?}", g.last_reason);
+    assert!(started.elapsed() < std::time::Duration::from_secs(4), "{:?}", started.elapsed());
+}
+
+/// The goal check's box counts from the first content and spares an answer that has started: a
+/// verdict whose reply takes longer than the box to stream is read, not timed out.
+#[tokio::test]
+async fn a_goal_verdict_streaming_past_the_box_is_read() {
+    let glob = || MockTurn::tool("Glob", serde_json::json!({"pattern": "*"}));
+    let mut t = driver();
+    t.d.engine.cfg.time_box_floor = std::time::Duration::from_millis(100);
+    let slow = verdict("met", "the glob ran").with_delay(std::time::Duration::from_millis(60));
+    for turn in [glob(), MockTurn::text("Listed."), slow] {
+        t.p.push(turn);
+    }
+    assert_eq!(run_all(&mut t.d, "/goal the files are listed").await.len(), 1);
+    let g = t.d.goal.as_ref().unwrap();
+    assert_eq!((g.status.as_str(), g.checks), ("achieved", 1));
+    assert_eq!(t.p.requests().len(), 3, "one ask: it was not timed out");
+}
+
 /// With `goalCheckModel`, the check's reply cap is that model's own: small on a model with a
 /// small reply limit, its full limit on a large one (docs/goal.md, rule 5).
 #[tokio::test]

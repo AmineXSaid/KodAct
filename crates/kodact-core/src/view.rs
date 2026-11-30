@@ -161,6 +161,7 @@ impl SessionView {
             verification: None,
             finish: None,
             missing: vec![],
+            missing_described: vec![],
             over_limit: vec![],
         }
     }

@@ -310,6 +310,9 @@ mod tests {
         assert!(b[0].text.contains("Note each attempt's result"));
         assert!(b[0].text.contains("three attempts in a row at one idea haven't beaten your best"));
         assert!(b[0].text.contains("substantially different one (going back to an idea you set aside counts"));
+        // An action that can't be undone waits for a request that names it.
+        assert!(b[0].text.contains("take one only when the request names it"));
+        assert!(b[0].text.contains("rewriting version-control history"));
     }
 
     #[test]

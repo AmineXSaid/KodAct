@@ -1128,6 +1128,7 @@ mod tests {
             verification: None,
             finish: None,
             missing: vec![],
+            missing_described: vec![],
             over_limit: vec![],
         };
         assert!(matches!(reply_for(&base), Some(UiEvent::Reply { text, is_error: false }) if text == "ok"));

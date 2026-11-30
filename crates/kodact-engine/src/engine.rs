@@ -920,6 +920,10 @@ pub struct TurnResult {
     /// a request asks for is read from its words, a guess. Empty with the verification loop
     /// off.
     pub missing: Vec<String>,
+    /// `missing`, each with where it was looked for (`index.html (looked for at
+    /// /app/index.html)`): what the finish check is told, so a name given without its folder
+    /// says which one was meant.
+    pub missing_described: Vec<String>,
     /// The files the request states a size limit for that are over it when the turn ends: the
     /// result's `verification.over_limit`. Told to the caller whatever the nudges, as `missing`
     /// is: the model is told only with `nudges.constraints`. Empty with the verification loop
@@ -2616,7 +2620,7 @@ impl Engine {
     /// usual reply (the middle one, so one odd reply doesn't skew it), never under the floor;
     /// with a time limit, no more than a quarter of the time left (and at least 30 seconds).
     /// From the run's own pace, so a fast model and a slow one each get a fitting limit.
-    fn thinking_limit(&self) -> Duration {
+    pub fn thinking_limit(&self) -> Duration {
         let floor = self.cfg.time_box_floor;
         let mut recent: Vec<f64> = self.reply_secs.iter().rev().take(20).copied().collect();
         recent.sort_by(|a, b| a.total_cmp(b));
@@ -3032,6 +3036,7 @@ impl Engine {
             verification: None,
             finish: None,
             missing: vec![],
+            missing_described: vec![],
             over_limit: vec![],
         }
     }
@@ -3134,6 +3139,7 @@ impl Engine {
             result.verification = self.verification_state().await;
             if result.verification.is_some() {
                 result.missing = self.watched.still_missing();
+                result.missing_described = self.watched.describe_missing(&result.missing);
                 result.over_limit = self.named.over_limits(&self.shared.tool_ctx.project_dir);
             }
         }
@@ -3854,6 +3860,7 @@ impl Engine {
                     self.diagnose_edits(&tool_uses, &mut results, &model).await;
                 }
                 self.shell_edits_parse(&tool_uses, &mut results, &shell_before).await;
+                self.watched.note_written(self.shared.history.writes_since(writes_before));
                 let changed_named = self.watched.changed();
                 let named_changed = !changed_named.is_empty();
                 self.size_limits_told(&tool_uses, &mut results, &changed_named);
@@ -4054,9 +4061,12 @@ impl Engine {
                 && !refused
             {
                 self.constraints_told = true;
-                let report = crate::named::report(
+                let missing = self.watched.still_missing();
+                let places = self.watched.looked_for_each(&missing);
+                let report = crate::named::report_at(
                     &self.named,
-                    self.watched.still_missing(),
+                    missing,
+                    &places,
                     &self.shared.tool_ctx.project_dir,
                     &self.ran_commands,
                 );
@@ -4907,7 +4917,15 @@ impl Engine {
     /// (`./cli_tool weights.json image.png`, a script naming its path)? An older one is a stale
     /// build: running it shows nothing about the change.
     fn is_check_run(&self, command: &str, configured: &[String], changed: &[std::path::PathBuf]) -> bool {
-        crate::verify::is_check(command, configured, changed) || self.runs_built(command, changed)
+        crate::verify::is_check(command, configured, changed) || self.runs_counted(command, changed)
+    }
+
+    /// Does `text` run what counts as a check where it stands, beyond what [`crate::verify::is_check`]
+    /// reads from the words: a program this turn compiled that is current ([`Self::runs_built`]),
+    /// or a shell script with a line that checks a changed file ([`crate::verify::runs_script_naming`])?
+    fn runs_counted(&self, text: &str, changed: &[std::path::PathBuf]) -> bool {
+        self.runs_built(text, changed)
+            || crate::verify::runs_script_naming(text, &self.shared.tool_ctx.project_dir, changed)
     }
 
     /// Does `text` (a command, or a part of one) run a program this turn compiled that is still
@@ -4920,7 +4938,7 @@ impl Engine {
     /// Does this check command hide the check's exit code ([`crate::verify::hides_result`]),
     /// a run of a program the turn built counting as a check where it stands in the command?
     fn hides_result(&self, command: &str, configured: &[String], changed: &[std::path::PathBuf]) -> bool {
-        crate::verify::hides_result_with(command, configured, changed, &|text: &str| self.runs_built(text, changed))
+        crate::verify::hides_result_with(command, configured, changed, &|text: &str| self.runs_counted(text, changed))
     }
 
     /// Where the turn's changes stand now (`None` when the verification loop is off): what the
@@ -5323,7 +5341,8 @@ impl Engine {
         self.finish_checked = true;
         let transcript = crate::judge::evaluator_transcript(&self.state.messages);
         let state = self.verification_state().await;
-        let harness = crate::judge::harness_note(state.as_ref(), &self.watched.still_missing());
+        let harness =
+            crate::judge::harness_note(state.as_ref(), &self.watched.describe_missing(&self.watched.still_missing()));
         let user = format!(
             "Goal: the request below is done as stated, every requirement it names met.\n\nRequest:\n{}\n\n\
              Transcript:\n{transcript}{harness}",
@@ -5331,37 +5350,95 @@ impl Engine {
         );
         let check_model = self.cfg.check_model.clone().unwrap_or_else(|| model.to_string());
         let max_tokens = self.side_reply_cap(&check_model, crate::judge::EVALUATOR_PROMPT.len() + user.len());
-        let req = MessagesRequest {
-            model: check_model.clone(),
-            max_tokens,
-            messages: vec![Message::user(vec![ContentBlock::text(user)])],
-            system: vec![kodact_types::SystemBlock::text(crate::judge::EVALUATOR_PROMPT)],
-            tools: vec![],
-            tool_choice: None,
-            thinking: None,
-            temperature: None,
-            metadata: None,
-            output_config: None,
-            speed: None,
-            stream: true,
-            betas: vec![],
-            carry_reasoning: false,
-        };
-        let t0 = Instant::now();
-        let answer = kodact_api::complete(self.shared.provider.as_ref(), req, cancel).await;
-        turn.api_ms += t0.elapsed().as_millis() as u64;
-        let msg = match answer {
-            Ok(m) => m,
-            Err(e) => {
-                self.system_event(
-                    "verification",
-                    json!({"kind": "finish_check", "verdict": "error", "reason": e.to_string(), "max_tokens": max_tokens}),
-                );
-                return None;
+        let boxes = self.finish_check_boxes();
+        let started = Instant::now();
+        let (mut attempts, mut output_tokens) = (0u32, 0u64);
+        // The tail of the reasoning of an attempt that ran out of time or gave no verdict.
+        let mut notes: Option<String> = None;
+        let (text, cut_off) = loop {
+            attempts += 1;
+            let again = attempts > 1;
+            let mut content = vec![ContentBlock::text(user.clone())];
+            if again {
+                content.push(ContentBlock::text(crate::finish::reask_note(notes.as_deref())));
             }
+            let req = MessagesRequest {
+                model: check_model.clone(),
+                max_tokens,
+                messages: vec![Message::user(content)],
+                system: vec![kodact_types::SystemBlock::text(crate::judge::EVALUATOR_PROMPT)],
+                tools: vec![],
+                tool_choice: None,
+                thinking: None,
+                temperature: None,
+                metadata: None,
+                output_config: None,
+                speed: None,
+                stream: true,
+                betas: vec![],
+                carry_reasoning: false,
+            };
+            let t0 = Instant::now();
+            let (wait, think) = boxes[usize::from(again)];
+            let answer = kodact_api::complete_timed(self.shared.provider.as_ref(), req, cancel, wait, think).await;
+            turn.api_ms += t0.elapsed().as_millis() as u64;
+            let record = |verdict: &str, reason: String, extra: Value, secs: f64, tokens: u64| {
+                let mut v = json!({
+                    "kind": "finish_check", "verdict": verdict, "reason": reason, "max_tokens": max_tokens,
+                    "secs": (secs * 10.0).round() / 10.0, "output_tokens": tokens, "attempts": attempts,
+                });
+                if let (Some(o), Some(e)) = (v.as_object_mut(), extra.as_object()) {
+                    o.extend(e.clone());
+                }
+                v
+            };
+            let msg = match answer {
+                Ok(kodact_api::Timed::Done(m)) => m,
+                Ok(kodact_api::Timed::TimedOut(partial)) => {
+                    // What streamed before the box ran out: its reasoning's tail goes into the
+                    // re-ask, and its tokens (the endpoint's count when it sent one) are counted.
+                    let seen = partial.as_ref().map(reasoning_tail_and_tokens).unwrap_or_default();
+                    output_tokens += seen.1;
+                    if let Some(p) = &partial {
+                        self.record_usage(&check_model, &p.usage, turn);
+                    }
+                    notes = seen.0;
+                    if again || boxes[1].1.is_zero() {
+                        let secs = started.elapsed().as_secs_f64();
+                        let reason = format!(
+                            "the check passed its time box ({} s, then {} s of reasoning) without a verdict",
+                            boxes[0].1.as_secs(),
+                            boxes[1].1.as_secs()
+                        );
+                        self.system_event("verification", record("timeout", reason, json!({}), secs, output_tokens));
+                        return None;
+                    }
+                    continue;
+                }
+                Err(e) => {
+                    let secs = started.elapsed().as_secs_f64();
+                    self.system_event("verification", record("error", e.to_string(), json!({}), secs, output_tokens));
+                    return None;
+                }
+            };
+            self.record_usage(&check_model, &msg.usage, turn);
+            output_tokens += msg.usage.output_tokens;
+            let text: String = msg.content.iter().filter_map(|b| b.as_text()).collect::<Vec<_>>().join("");
+            let cut_off = msg.stop_reason == Some(kodact_types::StopReason::MaxTokens);
+            let unreadable = matches!(crate::judge::parse_verdict(&text).0, crate::judge::Verdict::Unclear);
+            if !unreadable || again || boxes[1].1.is_zero() {
+                break (text, cut_off);
+            }
+            notes = reasoning_tail_and_tokens(&msg).0;
         };
-        self.record_usage(&check_model, &msg.usage, turn);
-        let text: String = msg.content.iter().filter_map(|b| b.as_text()).collect::<Vec<_>>().join("");
+        let secs = started.elapsed().as_secs_f64();
+        let record = |verdict: &str, reason: String, cut_off: bool| {
+            json!({
+                "kind": "finish_check", "verdict": verdict, "reason": reason, "max_tokens": max_tokens,
+                "cut_off": cut_off, "secs": (secs * 10.0).round() / 10.0, "output_tokens": output_tokens,
+                "attempts": attempts,
+            })
+        };
         // Only the checker's explicit "not met" sends the model back. A parse fallback (an answer
         // cut off by the cap, a met without evidence) is recorded and lets the claim stand; a
         // verdict the cap cut off says so, since it means the check judged nothing.
@@ -5372,22 +5449,47 @@ impl Engine {
                 crate::judge::Verdict::Impossible => "impossible",
                 crate::judge::Verdict::NotMet | crate::judge::Verdict::Unclear => "unclear",
             };
-            let cut_off = msg.stop_reason == Some(kodact_types::StopReason::MaxTokens);
             if cut_off && label == "unclear" {
                 reason = format!("{reason}: the reply reached its {max_tokens}-token cap before a verdict");
             }
-            self.system_event(
-                "verification",
-                json!({"kind": "finish_check", "verdict": label, "reason": reason, "max_tokens": max_tokens, "cut_off": cut_off}),
-            );
+            self.system_event("verification", record(label, reason, cut_off));
             return None;
         };
-        self.system_event(
-            "verification",
-            json!({"kind": "finish_check", "verdict": "not_met", "reason": reason, "max_tokens": max_tokens}),
-        );
+        self.system_event("verification", record("not_met", reason.clone(), false));
         self.notice(NoticeLevel::Info, format!("The finish check found the request not met yet: {reason}"));
         Some(crate::finish::check_note(&reason))
+    }
+
+    /// The limits of the finish check's two attempts, each as (the wait for the first content,
+    /// the box for the reasoning after it). Both count what the model does, as the main loop's
+    /// time-box does: the check's prompt is the whole transcript, uncached, and reading it can take
+    /// minutes on a large window before anything streams, so that time is in the wait, never in
+    /// the box; and once the answer's text has started it runs to its end
+    /// ([`kodact_api::complete_timed`]).
+    ///
+    /// The box is [`Self::thinking_limit`], the run's own pace for a reply (so a fast model gets a
+    /// short one and a slow one a long one, never under the floor); the wait is twice that. The
+    /// second attempt, which asks only for the JSON verdict, gets half the box and one box of wait.
+    /// A strong model on a big window reads its prompt in the wait and answers inside the box: the
+    /// limits stay out of its way, and cost nothing on a check that answers. At worst the attempts
+    /// take (2 + 1) + (1 + 0.5) = 4.5 boxes; with a time limit, never more than a quarter of what
+    /// is left of it: the first attempt may use two thirds of that (a third of it box, two thirds
+    /// wait), the second the rest in the same proportion; none when nothing is left for it.
+    pub(crate) fn finish_check_boxes(&self) -> [(Duration, Duration); 2] {
+        let thinking = self.thinking_limit();
+        let mut attempts = [(thinking * 2, thinking), (thinking, thinking / 2)];
+        if let Some(t) = &self.cfg.time_limit {
+            let all = t.remaining() / 4;
+            let budgets = [all * 2 / 3, all - all * 2 / 3];
+            for ((wait, think), budget) in attempts.iter_mut().zip(budgets) {
+                if *wait + *think > budget {
+                    // The same proportions: a third box, two thirds wait.
+                    *think = budget / 3;
+                    *wait = budget - *think;
+                }
+            }
+        }
+        attempts
     }
 
     /// The note for an unattended reply that ends in plain text after the turn did work: once a
@@ -5526,6 +5628,7 @@ impl Engine {
             verification: None,
             finish,
             missing: vec![],
+            missing_described: vec![],
             over_limit: vec![],
         }
     }
@@ -5556,6 +5659,25 @@ fn reasoning_of(content: &[ContentBlock]) -> String {
         })
         .collect::<Vec<_>>()
         .join("\n")
+}
+
+/// How much of an attempt's reasoning the finish check's second attempt is handed, in characters.
+const REASK_NOTES_CHARS: usize = 4_000;
+
+/// The end of a message's reasoning (the last [`REASK_NOTES_CHARS`] characters; `None` when it
+/// had none), and its output tokens: the endpoint's count when it sent one, else the length of
+/// what streamed in tokens.
+fn reasoning_tail_and_tokens(m: &kodact_types::ApiMessage) -> (Option<String>, u64) {
+    let thought = reasoning_of(&m.content);
+    let written: usize = m.content.iter().filter_map(|b| b.as_text()).map(str::len).sum();
+    let tokens = match m.usage.output_tokens {
+        0 => ((thought.len() + written) / kodact_compact::BYTES_PER_TOKEN) as u64,
+        n => n,
+    };
+    let chars = thought.chars().count();
+    let tail = (!thought.trim().is_empty())
+        .then(|| thought.chars().skip(chars.saturating_sub(REASK_NOTES_CHARS)).collect::<String>());
+    (tail, tokens)
 }
 
 /// Two names for one model: equal, or the same once aliases resolve, or one

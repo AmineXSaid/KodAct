@@ -60,6 +60,21 @@ pub(crate) async fn side_request_on(
     max_tokens: u32,
     cancel: &tokio_util::sync::CancellationToken,
 ) -> Result<String, String> {
+    side_request_within(d, model, system, user, max_tokens, cancel, None).await.map(|text| text.unwrap_or_default())
+}
+
+/// [`side_request_on`] under the limits of [`kodact_api::complete_timed`] (`(first_wait,
+/// think_box)`): the box counts from the first content and an answer that has started is never
+/// cut. `Ok(None)` when a limit ran out first. Without limits, always `Some`.
+pub(crate) async fn side_request_within(
+    d: &mut Driver,
+    model: &str,
+    system: &str,
+    user: String,
+    max_tokens: u32,
+    cancel: &tokio_util::sync::CancellationToken,
+    limits: Option<(std::time::Duration, std::time::Duration)>,
+) -> Result<Option<String>, String> {
     let model = model.to_string();
     let req = MessagesRequest {
         model: model.clone(),
@@ -78,9 +93,16 @@ pub(crate) async fn side_request_on(
         carry_reasoning: false,
     };
     let provider = d.engine.provider();
-    let msg = kodact_api::complete(provider.as_ref(), req, cancel).await.map_err(|e| e.to_string())?;
+    let msg = match limits {
+        None => kodact_api::complete(provider.as_ref(), req, cancel).await.map_err(|e| e.to_string())?,
+        Some((wait, think)) => match kodact_api::complete_timed(provider.as_ref(), req, cancel, wait, think).await {
+            Ok(kodact_api::Timed::Done(m)) => m,
+            Ok(kodact_api::Timed::TimedOut(_)) => return Ok(None),
+            Err(e) => return Err(e.to_string()),
+        },
+    };
     d.engine.record_side_usage(&model, &msg.usage);
-    Ok(msg.content.iter().filter_map(|b| b.as_text()).collect::<Vec<_>>().join("").trim().to_string())
+    Ok(Some(msg.content.iter().filter_map(|b| b.as_text()).collect::<Vec<_>>().join("").trim().to_string()))
 }
 
 fn is_reminder(text: &str) -> bool {

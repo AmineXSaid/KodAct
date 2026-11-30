@@ -53,10 +53,22 @@ pub(crate) const FINISH_MISSING: &str = "<system-reminder>\nThis run ends with t
 pub(crate) fn check_note(reason: &str) -> String {
     format!(
         "<system-reminder>\nA separate check of this run's tool output found the request not met yet: {}\n\
-         Fix what it names and check it in the form the request describes, then call Finish again. If it can't be \
-         met here, call Finish with that requirement marked not met and the reason in the summary.\n</system-reminder>",
+         Fix what it names and check it in the form the request describes, then call Finish again. If fixing it \
+         takes an action that can't be undone (rewriting version-control history, deleting data, force-pushing) \
+         and the request doesn't name that action, don't take it: call Finish and say why. If it can't be met \
+         here, call Finish with that requirement marked not met and the reason in the summary.\n</system-reminder>",
         clip(reason)
     )
+}
+
+/// The second request of the finish check, after an attempt that ran out of its time or gave no
+/// verdict: the last of its reasoning, if any, and the instruction to answer with the JSON
+/// verdict only.
+pub(crate) fn reask_note(notes: Option<&str>) -> String {
+    let earlier = notes
+        .map(|n| format!("Your earlier attempt ended before a verdict. The end of its reasoning:\n{n}\n\n"))
+        .unwrap_or_else(|| "Your earlier attempt ended before a verdict.\n\n".to_string());
+    format!("{earlier}Answer now with only the JSON object described above, with no further reasoning.")
 }
 
 /// Requirements the note names; the rest are counted.
@@ -336,5 +348,21 @@ mod tests {
         let note = unmet_note(&many, None);
         assert!(note.contains("- and 4 more"), "{note}");
         assert!(note.lines().all(|l| l.chars().count() < 3 * NOTE_CHARS + 60), "{note}");
+    }
+
+    /// The note sends the model back to what the check names, except for an action that can't be
+    /// undone the request didn't name: that one it leaves, and says so in Finish.
+    #[test]
+    fn the_check_note_does_not_send_the_model_to_an_irreversible_action() {
+        let note = check_note("the file still lacks the header");
+        assert!(note.contains("the file still lacks the header"), "{note}");
+        assert!(note.contains("Fix what it names"), "{note}");
+        for word in ["can't be undone", "rewriting version-control history", "deleting data", "force-pushing"] {
+            assert!(note.contains(word), "missing {word:?}: {note}");
+        }
+        assert!(
+            note.contains("the request doesn't name that action, don't take it: call Finish and say why"),
+            "{note}"
+        );
     }
 }
