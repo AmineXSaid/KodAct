@@ -88,14 +88,17 @@ case "$mode" in
   subset) scope=(-l 10 --n-attempts 1) ;;
   full) scope=(--n-attempts 5) ;;
   probe)
-    # The tasks named in probe-set.txt (blank lines and # comments skipped), each one `-i`.
+    # The tasks named in probe-set.txt (blank lines and # comments skipped), each one `-i`. They
+    # go through task_args with the command line's own, so a registry dataset's tasks
+    # (terminal-bench/<task> in 2.1) are matched: a plain name matched nothing (2026-11-30).
     scope=(--n-attempts 3)
+    probe_args=()
     while IFS= read -r task; do
       task="${task%%#*}"
       task="$(printf '%s' "$task" | tr -d '[:space:]')"
-      [ -n "$task" ] && scope+=(-i "$task")
+      [ -n "$task" ] && probe_args+=(-i "$task")
     done < "$repo/evals/harbor/probe-set.txt"
-    [ "${#scope[@]}" -gt 2 ] || { echo "error: evals/harbor/probe-set.txt names no task" >&2; exit 2; }
+    [ "${#probe_args[@]}" -gt 0 ] || { echo "error: evals/harbor/probe-set.txt names no task" >&2; exit 2; }
     ;;
   *) echo "usage: $0 smoke|subset|full|probe [harbor run args...]" >&2; exit 2 ;;
 esac
@@ -185,7 +188,7 @@ fi
 # The report is written even when harbor fails part way.
 status=0
 . "$repo/evals/harbor/verifier-ca.sh"
-task_args "$@"
+task_args ${probe_args[@]+"${probe_args[@]}"} "$@"
 PYTHONPATH="$repo/evals/harbor${PYTHONPATH:+:$PYTHONPATH}" harbor run \
   -d "$dataset" \
   -m "$model" \
