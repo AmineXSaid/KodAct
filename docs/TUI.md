@@ -702,23 +702,28 @@ The screens:
   session reloads after a change, so the hook applies at once.
 - **`/manager`:** the session's agents in one view, drawn straight from what
   the UI saw, every frame, so it is always current (`tui/manager.rs`). A
-  rounded box in the accent: the header carries the totals (● running, ✓
-  done, ✗ failed, ■ stopped) and, on the right, the agents' time and tool
-  calls in all. On a wide terminal (96 columns inside the box) the agents are
-  on the left and the highlighted one's details on the right; narrower, the
-  details go under the list. Each agent takes two rows: its state (a spinner
-  while it runs), `bg` for a background one (`/subtask`), its description and
-  time; then its progress bar, what it counts, and `◆ model`. The highlighted
-  one sits on the wine tint with an accent edge. The details: its name and a
-  filled state pill; model and endpoint (and the model asked for when no
+  rounded box in the accent: the header carries the totals of the states some
+  agent is in (● running, ✓ done, ✗ failed, ■ stopped) and, on the right, the
+  agents' time and tool calls in all. On a wide terminal (96 columns inside
+  the box) the agents are on the left and the highlighted one's details on
+  the right; narrower, the details go under the list. Each agent takes two
+  rows: its state (a spinner while it runs), `bg` for a background one
+  (`/subtask`), its description and time; then its progress bar, what it
+  counts, and `◆ model`. The highlighted one sits on the wine tint with an
+  accent edge, and the highlight stays on that agent when the list reorders
+  (one that finishes moves below the running ones). The details: its name and
+  a filled state pill; model and endpoint (and the model asked for when no
   endpoint served it), the kind of agent, time and tool calls; a wide bar;
   its steps as they come (the latest with the spinner while it runs); its
-  report, or why it failed, in red; its branch. **Bars** are measured when the
-  agent keeps a task list (its TodoWrite calls; a background agent's
-  `subtask_step` `todos`): the sea-glass, its leading cell the brightest;
-  without a list, while it runs, a head sweeping across with a trail fading
-  behind it, so it moves only while the agent works and claims nothing it
-  can't know; done, full in sage; failed or stopped, as far as the list got.
+  report, or why it failed, in red; its branch. **Bars** are a heavy line
+  `━` for what is done on a light track `─`, so an agent with nothing done
+  shows a quiet track, not a block of colour, and the weights tell them apart
+  without colour. They are measured when the agent keeps a task list (its
+  TodoWrite calls; a background agent's `subtask_step` `todos`): the
+  sea-glass, its leading cell the brightest; without a list, while it runs, a
+  head sweeping across with a trail fading behind it, so it moves only while
+  the agent works and claims nothing it can't know; done, full in sage;
+  failed or stopped, as far as the list got.
   **Keys**, shown as keycaps for the highlighted agent: ↑↓ (j k, Home, End)
   select; `s` stops a running one and `m` merges a kept worktree branch,
   each after `y` (the question replaces the keys, in amber); `d` shows the

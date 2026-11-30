@@ -133,14 +133,20 @@ pub(super) fn short_count(n: u64) -> String {
     }
 }
 
-/// `s` in at most `max` characters, cut with `…`.
+/// `s` in at most `max` characters, cut with `…` after the last whole word that fits. A word is
+/// cut only when keeping it whole would lose more than a fifth of the room: a failed agent's
+/// reason read "retry in a momen" and "never describe its task as complet", cut mid-word with
+/// no mark at all.
 pub(super) fn fit_words(s: &str, max: usize) -> String {
     if s.chars().count() <= max {
         return s.to_string();
     }
-    let mut out: String = s.chars().take(max.saturating_sub(1)).collect();
-    out.push('…');
-    out
+    let keep: String = s.chars().take(max.saturating_sub(1)).collect();
+    let cut = match keep.rfind(char::is_whitespace) {
+        Some(i) if keep[..i].chars().count() * 5 >= max * 4 => keep[..i].trim_end(),
+        _ => keep.as_str(),
+    };
+    format!("{cut}…")
 }
 
 /// Lines a failed result shows from its end.
@@ -244,9 +250,8 @@ pub fn result_lines(
 ) -> Vec<Line<'static>> {
     let mark = || Span::styled(RESULT_MARK, t.hairline());
     let one = |s: String, st: Style| vec![Line::from(vec![mark(), Span::styled(s, st)])];
-    let first_line = |text: &str| -> String {
-        text.lines().find(|l| !l.trim().is_empty()).unwrap_or("").chars().take(160).collect()
-    };
+    let first_line =
+        |text: &str| -> String { fit_words(text.lines().find(|l| !l.trim().is_empty()).unwrap_or(""), 160) };
     if is_error {
         // A failure shows its end, where the error is: the last lines, the ones that name
         // the error in red, the rest quiet; what came before is counted.
@@ -262,7 +267,7 @@ pub fn result_lines(
         for l in &body[skip..] {
             let lead = if out.is_empty() { mark() } else { Span::raw(RESULT_INDENT) };
             let st = if names_an_error(l) { t.error() } else { t.dim() };
-            out.push(Line::from(vec![lead, Span::styled(l.chars().take(200).collect::<String>(), st)]));
+            out.push(Line::from(vec![lead, Span::styled(fit_words(l, 200), st)]));
         }
         return out;
     }
@@ -318,7 +323,7 @@ pub fn result_lines(
             }
             for l in &body[skip..] {
                 let lead = if out.is_empty() { mark() } else { Span::raw(RESULT_INDENT) };
-                let l: String = l.chars().take(200).collect();
+                let l = fit_words(l, 200);
                 out.push(Line::from(vec![lead, Span::styled(l, t.dim())]));
             }
             out
@@ -328,7 +333,7 @@ pub fn result_lines(
             if answers.len() == 1 {
                 let (_, ans) = answers.iter().next().unwrap();
                 let s = ans.as_str().map(str::to_string).unwrap_or_else(|| ans.to_string());
-                return one(s.chars().take(200).collect(), t.dim());
+                return one(fit_words(&s, 200), t.dim());
             }
             answers
                 .iter()
@@ -336,7 +341,7 @@ pub fn result_lines(
                 .map(|(i, (q, ans))| {
                     let lead = if i == 0 { mark() } else { Span::raw(RESULT_INDENT) };
                     let a = ans.as_str().map(str::to_string).unwrap_or_else(|| ans.to_string());
-                    let line: String = format!("{q} → {a}").chars().take(200).collect();
+                    let line = fit_words(&format!("{q} → {a}"), 200);
                     Line::from(vec![lead, Span::styled(line, t.dim())])
                 })
                 .collect()
@@ -368,7 +373,7 @@ pub(super) fn todo_checklist(t: &Theme, todos: &Value) -> Vec<Line<'static>> {
         .enumerate()
         .map(|(i, item)| {
             let lead = if i == 0 { Span::styled(RESULT_MARK, t.hairline()) } else { Span::raw(RESULT_INDENT) };
-            let content: String = item["content"].as_str().unwrap_or("").chars().take(200).collect();
+            let content = fit_words(item["content"].as_str().unwrap_or(""), 200);
             let (mark, mark_style, text_style) = match item["status"].as_str() {
                 Some("completed") => ("✓ ", t.success(), t.dim().add_modifier(Modifier::CROSSED_OUT)),
                 Some("in_progress") => (TODO_ACTIVE_MARK, t.accent(), t.accent().add_modifier(Modifier::BOLD)),
@@ -691,5 +696,21 @@ pub(super) fn edit_preview(tool: &str, input: &Value) -> Vec<String> {
             .collect(),
         "Write" => side(input["content"].as_str().unwrap_or(""), '+'),
         _ => vec![],
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::fit_words;
+
+    /// A long line is cut after its last whole word, with `…`; a word is cut only when keeping it
+    /// whole would lose more than a fifth of the room.
+    #[test]
+    fn long_lines_are_cut_after_a_whole_word() {
+        let s = "The API failed on its side: retry in a moment and then again";
+        assert_eq!(fit_words(s, 40), "The API failed on its side: retry in a…");
+        assert!(fit_words(s, 40).chars().count() <= 40);
+        assert_eq!(fit_words("abcdefghij", 6), "abcde…", "one long word is cut inside");
+        assert_eq!(fit_words("short", 10), "short");
     }
 }

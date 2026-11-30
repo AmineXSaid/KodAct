@@ -2,6 +2,24 @@
 
 ## 0.1.0 (unreleased)
 
+### `/manager`: the highlight stays on its agent, and bars read as progress
+- **The highlight follows the agent.** The list puts running agents first;
+  when one finished it moved, and the highlight, kept as a place in the list,
+  landed on another agent under the person's keys. It is kept as the agent's
+  id now.
+- **Bars are a heavy line on a light track** (`━━━━────`) instead of solid
+  blocks: an agent with nothing measured showed a solid bar in the track's
+  wine-tinted tone, which read as a red bar, as if it had failed.
+- **The header counts only the states some agent is in**: "● 0 running" in
+  colour said nothing and drew the eye.
+- **A long result line is cut after its last whole word, with `…`.** A failed
+  agent's reason was cut mid-word with no mark ("retry in a momen", "never
+  describe its task as complet").
+- **What it changes in real use.** Whoever watches agents work in `/manager`
+  keeps reading the one they picked, sees progress as progress, and reads a
+  failure's reason without broken words. Checked in tmux with three scripted
+  agents (one with a task list, one failing), at 140 and 84 columns.
+
 ### Approving an edit shows the change it makes, and the two sides of a diff line up
 - **The approval dialog shows the file's own line numbers.** It numbered the
   lines of the edit's own text, so an edit at line 51 read as line 1, and a

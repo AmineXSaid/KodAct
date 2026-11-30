@@ -110,10 +110,17 @@ fn word(s: AgentState) -> &'static str {
     }
 }
 
+/// The part of a bar that is done, and the track it runs along: a heavy line on a light one,
+/// so the bar reads as a line in progress, not as blocks (an empty bar of solid cells in the
+/// track's tone read as a dark red bar, as if it had failed). Without colour the weights alone
+/// tell them apart.
+const BAR_DONE: &str = "━";
+const BAR_TRACK: &str = "─";
+
 /// A progress bar `cells` wide. Measured from a task list; full when done; without a list while
 /// running, a bright head sweeping across with a trail fading behind it (it moves only while the
-/// agent works, and measures nothing it can't know). A running agent's filled cells are the
-/// sea-glass, the leading one the brightest.
+/// agent works, and measures nothing it can't know). A running agent's done part is the
+/// sea-glass, its leading cell the brightest; a finished one's is its state's colour.
 pub fn bar(t: &Theme, a: &AgentRecord, cells: usize, now: Instant) -> Vec<Span<'static>> {
     let cells = cells.max(4);
     let track = if t.color { Style::default().fg(palette::HAIRLINE.color(t.depth, t.light)) } else { Style::default() };
@@ -123,22 +130,26 @@ pub fn bar(t: &Theme, a: &AgentRecord, cells: usize, now: Instant) -> Vec<Span<'
         (None, AgentState::Running) => None,
         (None, _) => Some(0),
     };
-    let mut out = vec![Span::styled("▕", track)];
+    let mut out: Vec<Span<'static>> = vec![];
+    // Consecutive cells of one style in one span.
+    let mut push = |sym: &'static str, st: Style| match out.last_mut() {
+        Some(last) if last.style == st && last.content.starts_with(sym) => last.content.to_mut().push_str(sym),
+        _ => out.push(Span::styled(sym, st)),
+    };
     match filled {
         Some(n) => {
             for i in 0..cells {
                 if i < n {
                     let st = match a.state {
                         AgentState::Running if t.color => {
-                            // The sea-glass, its leading cell the brightest.
                             let role = if i + 1 == n { palette::TEAL } else { palette::TEAL_TRAIL[0] };
                             Style::default().fg(role.color(t.depth, t.light))
                         }
                         s => state_style(t, s),
                     };
-                    out.push(Span::styled("█", st));
+                    push(BAR_DONE, st);
                 } else {
-                    out.push(Span::styled(if t.color { "█" } else { "░" }, track));
+                    push(BAR_TRACK, track);
                 }
             }
         }
@@ -149,20 +160,17 @@ pub fn bar(t: &Theme, a: &AgentRecord, cells: usize, now: Instant) -> Vec<Span<'
             let (head, right) = if i < cells - 1 { (i, true) } else { (period - i, false) };
             for c in 0..cells {
                 let behind = if right { head.checked_sub(c) } else { c.checked_sub(head) };
-                let (sym, st) = match behind {
+                match behind {
                     Some(b) if b <= 3 && t.color => {
                         let role = if b == 0 { palette::TEAL } else { palette::TEAL_TRAIL[b - 1] };
-                        ("█", Style::default().fg(role.color(t.depth, t.light)))
+                        push(BAR_DONE, Style::default().fg(role.color(t.depth, t.light)));
                     }
-                    Some(0) => ("█", Style::default()),
-                    Some(b) if b <= 2 => ("▓", Style::default()),
-                    _ => (if t.color { "█" } else { "░" }, track),
-                };
-                out.push(Span::styled(sym, st));
+                    Some(b) if b <= 2 => push(BAR_DONE, Style::default()),
+                    _ => push(BAR_TRACK, track),
+                }
             }
         }
     }
-    out.push(Span::styled("▏", track));
     out
 }
 
@@ -284,7 +292,7 @@ fn details(app: &App, a: &AgentRecord, w: usize, now: Instant) -> Vec<Vec<Span<'
     ]);
     rows.push(vec![]);
     let count = counted(app, a);
-    let mut wide = bar(&t, a, w.saturating_sub(text_width(&count) + 4), now);
+    let mut wide = bar(&t, a, w.saturating_sub(text_width(&count) + 2), now);
     wide.push(Span::styled(format!(" {count}"), state_style(&t, a.state).add_modifier(Modifier::BOLD)));
     rows.push(wide);
     let steps = trail(app, a);
@@ -385,7 +393,8 @@ pub fn draw(app: &App, sel: usize, confirm: Option<&str>, w: usize, room: usize,
         (AgentState::Failed, count(AgentState::Failed)),
         (AgentState::Stopped, count(AgentState::Stopped)),
     ] {
-        if n > 0 || s == AgentState::Running {
+        // Only the states some agent is in: "0 running" in colour said nothing and drew the eye.
+        if n > 0 {
             let g = match s {
                 AgentState::Running => "●",
                 AgentState::Done => "✓",

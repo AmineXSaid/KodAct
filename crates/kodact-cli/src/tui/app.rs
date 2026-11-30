@@ -163,10 +163,11 @@ enum DialogKind {
         picker: Picker,
         filter: String,
     },
-    /// `/manager`: the session's agents (tui/manager.rs). `sel` is the highlighted agent, in
-    /// `manager::ordered`'s order; `confirm` the question waiting for y/n and the command a yes runs.
+    /// `/manager`: the session's agents (tui/manager.rs). `sel` is the highlighted agent's id:
+    /// the highlight stays on that agent when the list's order changes (one that finishes moves
+    /// below the running ones). `confirm` is the question waiting for y/n and the command a yes runs.
     Manager {
-        sel: usize,
+        sel: String,
         confirm: Option<(String, String)>,
     },
     /// A screen: scrolling rows, some with an action (docs/TUI.md, "Screens").
@@ -3161,10 +3162,14 @@ impl App {
         self.manager().is_some() && self.agent_log.iter().any(|a| a.state == AgentState::Running)
     }
 
-    /// The open manager: the highlighted agent and the question waiting for y/n, if any.
+    /// The open manager: where the highlighted agent is in `manager::ordered`'s order now, and
+    /// the question waiting for y/n, if any.
     pub fn manager(&self) -> Option<(usize, Option<&str>)> {
         match &self.dialog.as_ref()?.kind {
-            DialogKind::Manager { sel, confirm } => Some((*sel, confirm.as_ref().map(|(q, _)| q.as_str()))),
+            DialogKind::Manager { sel, confirm } => {
+                let at = super::manager::ordered(self).iter().position(|a| a.id == *sel).unwrap_or(0);
+                Some((at, confirm.as_ref().map(|(q, _)| q.as_str())))
+            }
             _ => None,
         }
     }
@@ -3173,7 +3178,8 @@ impl App {
     pub fn open_manager(&mut self) {
         self.flush_live();
         self.answer_panel = false;
-        let kind = DialogKind::Manager { sel: 0, confirm: None };
+        let first = super::manager::ordered(self).first().map(|a| a.id.clone()).unwrap_or_default();
+        let kind = DialogKind::Manager { sel: first, confirm: None };
         self.show(Dialog { prompt: None, reply: None, kind, selected: 0, scroll: 0, typing: None });
     }
 
@@ -3181,20 +3187,25 @@ impl App {
     /// each after a y; d shows the branch's changes; ⏎ (o) reads the whole report; esc (q) closes.
     fn manager_key(&mut self, key: KeyEvent) -> Vec<Action> {
         // What the highlighted agent allows, decided before anything changes.
-        let (sel, confirm) = match &self.dialog.as_ref().map(|d| &d.kind) {
-            Some(DialogKind::Manager { sel, confirm }) => (*sel, confirm.clone()),
+        let (id, confirm) = match &self.dialog.as_ref().map(|d| &d.kind) {
+            Some(DialogKind::Manager { sel, confirm }) => (sel.clone(), confirm.clone()),
             _ => return vec![],
         };
         let agents: Vec<AgentRecord> = super::manager::ordered(self).into_iter().cloned().collect();
         let n = agents.len();
-        let here = agents.get(sel.min(n.saturating_sub(1))).cloned();
-        let set = |app: &mut App, sel: usize, confirm: Option<(String, String)>| {
+        // Where the highlighted agent is now (the order changes as agents finish), and the id of
+        // the agent at a place in the list.
+        let pos = agents.iter().position(|a| a.id == id).unwrap_or(0);
+        let here = agents.get(pos).cloned();
+        let at = |i: usize| agents.get(i.min(n.saturating_sub(1))).map(|a| a.id.clone()).unwrap_or_default();
+        let set = |app: &mut App, sel: String, confirm: Option<(String, String)>| {
             if let Some(Dialog { kind: DialogKind::Manager { sel: s, confirm: c }, .. }) = app.dialog.as_mut() {
                 *s = sel;
                 *c = confirm;
             }
             app.dirty = true;
         };
+        let sel = at(pos);
         if let Some((_, command)) = confirm {
             match key.code {
                 KeyCode::Char('y') | KeyCode::Enter => {
@@ -3211,10 +3222,10 @@ impl App {
             return vec![];
         }
         match key.code {
-            KeyCode::Up | KeyCode::Char('k') => set(self, sel.saturating_sub(1), None),
-            KeyCode::Down | KeyCode::Char('j') | KeyCode::Tab => set(self, (sel + 1).min(n.saturating_sub(1)), None),
-            KeyCode::Home => set(self, 0, None),
-            KeyCode::End => set(self, n.saturating_sub(1), None),
+            KeyCode::Up | KeyCode::Char('k') => set(self, at(pos.saturating_sub(1)), None),
+            KeyCode::Down | KeyCode::Char('j') | KeyCode::Tab => set(self, at(pos + 1), None),
+            KeyCode::Home => set(self, at(0), None),
+            KeyCode::End => set(self, at(n.saturating_sub(1)), None),
             KeyCode::Esc | KeyCode::Char('q') | KeyCode::Left => {
                 self.dialog = None;
                 self.dirty = true;
@@ -3929,16 +3940,47 @@ mod tests {
             bar(&mono, r, 8, now).iter().map(|s| s.content.to_string()).collect::<String>()
         };
         let now = Instant::now();
-        assert_eq!(txt(&rec, now), "▕████░░░░▏");
+        // A heavy line for what is done on a light one for what isn't: the weights tell them apart
+        // without colour.
+        assert_eq!(txt(&rec, now), "━━━━────");
         let mut sweep = rec.clone();
         sweep.todos = None;
         assert_ne!(txt(&sweep, now), txt(&sweep, now + std::time::Duration::from_millis(300)), "it moves");
         let mut done = sweep.clone();
         done.state = AgentState::Done;
-        assert_eq!(txt(&done, now), "▕████████▏");
+        assert_eq!(txt(&done, now), "━━━━━━━━");
         let mut failed = rec.clone();
         failed.state = AgentState::Failed;
-        assert_eq!(txt(&failed, now), "▕████░░░░▏", "as far as it got");
+        assert_eq!(txt(&failed, now), "━━━━────", "as far as it got");
+        failed.todos = None;
+        assert_eq!(txt(&failed, now), "────────", "nothing measured: the track alone, no block of colour");
+    }
+
+    /// The highlight stays on its agent when the list reorders: one that finishes moves below the
+    /// running ones, and the highlight, kept as a place in the list, landed on another agent.
+    #[test]
+    fn the_manager_highlight_follows_its_agent() {
+        let mut a = app();
+        a.submit("split the work".into());
+        task_call(&mut a, "t1", json!({"description": "First", "prompt": "p"}));
+        task_call(&mut a, "t2", json!({"description": "Second", "prompt": "p"}));
+        a.submit("/manager".into());
+        let highlighted = |a: &App| {
+            let (sel, _) = a.manager().expect("open");
+            super::super::manager::ordered(a)[sel].description.clone()
+        };
+        // Both running, oldest first: First, then Second, which is highlighted.
+        a.on_key(key(KeyCode::Down));
+        assert_eq!(highlighted(&a), "Second");
+        // First finishes and moves below Second; the highlight is still on Second.
+        task_done(&mut a, "t1", "Done.", false, json!({"status": "completed"}));
+        assert_eq!(super::super::manager::ordered(&a)[0].description, "Second", "the order changed");
+        assert_eq!(highlighted(&a), "Second");
+        // The keys move from where it is now.
+        a.on_key(key(KeyCode::Down));
+        assert_eq!(highlighted(&a), "First");
+        a.on_key(key(KeyCode::Home));
+        assert_eq!(highlighted(&a), "Second");
     }
 
     #[test]
