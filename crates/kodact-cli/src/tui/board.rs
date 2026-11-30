@@ -42,7 +42,13 @@ pub(super) struct Instance {
 /// The sub-agents of the latest turn, and any started before it that still run (a background
 /// subtask), in the order they started.
 pub(super) fn instances(app: &App) -> Vec<Instance> {
-    let from = app.agents_from.min(app.agent_log.len());
+    instances_from(app, app.agents_from)
+}
+
+/// The sub-agents from the `from`th of the session's log on (0: all of them), and any started
+/// before that still run, in the order they started.
+pub(super) fn instances_from(app: &App, from: usize) -> Vec<Instance> {
+    let from = from.min(app.agent_log.len());
     let mut out = vec![];
     for (i, a) in app.agent_log.iter().enumerate() {
         if i < from && a.state != AgentState::Running {

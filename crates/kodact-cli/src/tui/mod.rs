@@ -2932,6 +2932,10 @@ mod snapshots {
                 None,
             ));
             shot(name, &mut a, 190, 64);
+            // 18. The same session in /manager: the lanes over the list and the details.
+            a.take_pending();
+            a.submit("/manager".into());
+            shot(&name.replace("17-board", "18-manager"), &mut a, 190, 64);
         }
 
         // 16. The plan in the transcript, then its progress, with the spinner saying the task in

@@ -776,7 +776,13 @@ The screens:
   the UI saw, every frame, so it is always current (`tui/manager.rs`). A
   rounded box in the accent: the header carries the totals of the states some
   agent is in (● running, ✓ done, ✗ failed, ■ stopped) and, on the right, the
-  agents' time and tool calls in all. On a wide terminal (96 columns inside
+  agents' time and tool calls in all. Under the header, the session's agents
+  as **lanes, one a kind**, as on the agents board (`tui/board.rs`): every
+  agent of the session, the earlier turns' too, the kind and its model, a
+  block an agent, the bar and its percentage, and what the kind did or is
+  doing (`docs/screens/tui-manager-lanes.png`). They take what the list and
+  the details leave (those keep at least ten rows): short of room they lose
+  their boxes, then the last kinds are counted, then they go. On a wide terminal (96 columns inside
   the box) the agents are on the left and the highlighted one's details on
   the right; narrower, the details go under the list. Each agent takes two
   rows: its state (a spinner while it runs), `bg` for a background one

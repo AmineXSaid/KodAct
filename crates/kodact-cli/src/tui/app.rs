@@ -3994,6 +3994,44 @@ mod tests {
         assert!(side(&a).join("\n").contains("◆ fixer"));
     }
 
+    /// `/manager` heads its list with the session's agents as lanes, one a kind, every agent of
+    /// the session (not only the latest turn's); short of room the lanes go and the list stays.
+    #[test]
+    fn the_manager_shows_lanes_by_kind() {
+        let mut a = app();
+        a.status.model = "deep-thinking".into();
+        a.submit("first".into());
+        task_call(&mut a, "e1", json!({"subagent_type": "explore", "description": "map it", "prompt": "p"}));
+        task_done(&mut a, "e1", "found it", false, json!({"status": "completed"}));
+        a.on_event(UiEvent::Idle);
+        a.submit("second".into());
+        task_call(&mut a, "f1", json!({"subagent_type": "fixer", "description": "patch it", "prompt": "p"}));
+        task_call(&mut a, "f2", json!({"subagent_type": "fixer", "description": "test it", "prompt": "p"}));
+        a.take_pending();
+        a.submit("/manager".into());
+        let rows = manager_rows(&a, 130);
+        let all = rows.join("\n");
+        let lane =
+            |k: &str| rows.iter().position(|r| r.contains(&format!("│ {k} "))).unwrap_or_else(|| panic!("{k}\n{all}"));
+        // Both kinds, the earlier turn's too, before the list.
+        assert!(lane("explore") < lane("fixer"), "{all}");
+        assert!(rows[lane("explore") + 1].contains("✓ 1 done"), "{all}");
+        assert!(rows[lane("fixer") + 1].contains("0/2 agents"), "{all}");
+        let list = rows.iter().position(|r| r.contains("patch it")).unwrap();
+        assert!(list > lane("fixer"), "{all}");
+        for r in &rows {
+            assert_eq!(super::super::text::width(r), 130, "{r:?}\n{all}");
+        }
+        // Short of room: no lanes, the list and the details as before.
+        let (sel, confirm) = a.manager().unwrap();
+        let short: Vec<String> = super::super::manager::draw(&a, sel, confirm, 130, 16, Instant::now())
+            .iter()
+            .map(|l| l.spans.iter().map(|s| s.content.as_ref()).collect::<String>())
+            .collect();
+        let short = short.join("\n");
+        assert!(!short.contains("0/2 agents") && short.contains("patch it"), "{short}");
+    }
+
     /// `/manager` shows every agent, running first, the highlighted one's details beside the
     /// list; its keys stop a running agent and merge a kept branch after a yes, show a branch's
     /// changes, and read a whole report. It writes nothing into the conversation.

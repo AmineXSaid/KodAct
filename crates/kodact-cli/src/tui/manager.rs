@@ -427,7 +427,8 @@ pub fn draw(app: &App, sel: usize, confirm: Option<&str>, w: usize, room: usize,
         vec![Span::styled(format!(" {} agent time · {total_calls} tool calls ", clock(total_secs)), t.subtle())];
     let top = {
         let used: usize = chips.iter().chain(&summary).map(|s| text_width(&s.content)).sum();
-        let fill = w.saturating_sub(used + 5);
+        // ╭─ and ─╮ take four columns.
+        let fill = w.saturating_sub(used + 4);
         let mut l = vec![Span::styled("╭─", border)];
         l.extend(chips);
         l.push(Span::styled("─".repeat(fill), border));
@@ -446,6 +447,20 @@ pub fn draw(app: &App, sel: usize, confirm: Option<&str>, w: usize, room: usize,
             agents.len() * 3 + 1 + detail_rows
         }
     };
+    // Above the list, the session's agents as lanes, one a kind, as on the board: what each kind
+    // has done at a glance. They take what the list and the details leave (at least ten rows),
+    // compact when short of room, and go when there is none.
+    let lanes = if agents.is_empty() {
+        vec![]
+    } else {
+        let all = super::board::instances_from(app, 0);
+        let mut v = super::board::lane_block(app, &all, inner, room.saturating_sub(3 + 10 + 1), now);
+        if !v.is_empty() {
+            v.push(Line::default());
+        }
+        v
+    };
+    let room = room.saturating_sub(lanes.len());
     let body_rows = need.clamp(10, room.saturating_sub(3).max(6));
     let body: Vec<Vec<Span<'static>>> = if agents.is_empty() {
         let mut v = vec![
@@ -483,6 +498,12 @@ pub fn draw(app: &App, sel: usize, confirm: Option<&str>, w: usize, room: usize,
         rows.into_iter().skip(first).take(body_rows).collect()
     };
     let mut out = vec![top];
+    for lane in lanes {
+        let mut l = vec![Span::styled("│ ", border)];
+        l.extend(exact(lane.spans, inner));
+        l.push(Span::styled(" │", border));
+        out.push(Line::from(l));
+    }
     for row in body {
         let mut l = vec![Span::styled("│ ", border)];
         l.extend(exact(row, inner));
