@@ -156,24 +156,29 @@ pub const TEAL_TRAIL: [Role; 3] = [
 /// bullet level, keywords in code, `auto` mode.
 pub const VIOLET: Role = role(0xb9a1e0, 0x5b3fa8, Color::LightBlue, Color::Blue);
 /// The kinds of sub-agent, one colour each (`explore`, `fixer`, `general-purpose`…), so a
-/// glance tells which kind of agent a lane, a row or a mark belongs to. A kind takes the
-/// next colour as it first runs in the session and keeps it. They sit apart from the brand
-/// (which means "needs you") and from the state colours (sage done, ochre warning, vermilion
-/// failed), and alternate cool and warm so neighbours differ. A colour only names the kind:
-/// every state also has its own mark, so 16-colour terminals, where some of these meet the
-/// other roles, lose nothing.
+/// glance tells which kind of agent a lane, a row or a mark belongs to: the bright blue, orange,
+/// green and lavender of a subagent dashboard, beside the burgundy brand, then orchid. A kind
+/// takes the next colour as it first runs in the session and keeps it. A colour only names the
+/// kind: every state has its own mark and word (`✓ done`, `✗ failed`), so an orange lane's done
+/// blocks never read as a failure, and 16-colour terminals, where some of these meet the
+/// other roles, lose nothing. On paper each deepens so it reads.
 pub const AGENT_HUES: [Role; 5] = [
-    // Prussian sky.
-    role(0x7fa7e8, 0x2a5596, Color::LightBlue, Color::Blue),
-    // Moss.
-    role(0xb5c46e, 0x56651c, Color::Yellow, Color::Yellow),
-    // Plum.
-    role(0xb9a1e0, 0x5b3fa8, Color::Magenta, Color::Magenta),
-    // Sea-glass.
-    role(0x6cc4b4, 0x0e6e62, Color::LightCyan, Color::Cyan),
+    // Blue.
+    role(0x52a8fb, 0x1d64b0, Color::LightBlue, Color::Blue),
+    // Orange.
+    role(0xf98a4c, 0xa84a12, Color::Yellow, Color::Yellow),
+    // Green.
+    role(0x63ea81, 0x1a7a3c, Color::LightGreen, Color::Green),
+    // Lavender.
+    role(0xa99efb, 0x5a4bc0, Color::LightCyan, Color::Cyan),
     // Orchid.
-    role(0xd894d0, 0x8a2f80, Color::LightMagenta, Color::Magenta),
+    role(0xd894d0, 0x8a2f80, Color::Magenta, Color::Magenta),
 ];
+
+/// The main session on the board: lavender, as the dashboard draws the model that orchestrates.
+pub const MAIN: Role = role(0xa99efb, 0x5a4bc0, Color::LightCyan, Color::Cyan);
+/// What comes back to the main session (the reports' box): the dashboard's green.
+pub const RETURN: Role = role(0x63ea81, 0x1a7a3c, Color::LightGreen, Color::Green);
 
 /// The colour of the `i`th kind of agent the session ran: after the fifth, they come round again.
 pub fn agent_hue(i: usize) -> Role {
@@ -388,17 +393,18 @@ mod tests {
         };
         let page = (0x0b0c0e, 0xffffff);
         let panel = (PROMPT_BG.dark, PROMPT_BG.light);
+        for r in [MAIN, RETURN] {
+            for (bg_dark, bg_light) in [page, panel] {
+                assert!(contrast(r.dark, bg_dark) >= 4.5 && contrast(r.light, bg_light) >= 4.5, "{:06x}", r.dark);
+            }
+        }
         for (i, h) in AGENT_HUES.iter().enumerate() {
             for (bg_dark, bg_light) in [page, panel] {
                 assert!(contrast(h.dark, bg_dark) >= 4.5, "{:06x} on {bg_dark:06x}", h.dark);
                 assert!(contrast(h.light, bg_light) >= 4.5, "{:06x} on {bg_light:06x}", h.light);
             }
-            // Never the brand (it needs you) nor a state (done, warning, failed).
-            for other in [BRAND, DANGER, WARNING, SUCCESS] {
-                for (a, b) in [(h.dark, other.dark), (h.light, other.light)] {
-                    assert!(apart(a, b) >= 25.0, "{a:06x} and {b:06x} are {:.0}° apart", apart(a, b));
-                }
-            }
+            // Never the brand: it means "needs you".
+            assert!(apart(h.dark, BRAND.dark) >= 25.0 && apart(h.light, BRAND.light) >= 25.0, "{:06x}", h.dark);
             // And never each other.
             for g in &AGENT_HUES[i + 1..] {
                 assert!(apart(h.dark, g.dark) >= 30.0, "{:06x} and {:06x}", h.dark, g.dark);

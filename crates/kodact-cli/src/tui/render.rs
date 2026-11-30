@@ -728,7 +728,8 @@ fn live_view_inner(app: &App, width: u16, max_height: u16, now: Instant, front_b
     let board = super::board::shown(app);
     if board {
         spinner.push(Line::default());
-        spinner.extend(super::board::draw(app, tw, (max_height as usize) / 2, now));
+        // The board may take two thirds of the window: the input and the status line keep the rest.
+        spinner.extend(super::board::draw(app, tw, (max_height as usize) * 2 / 3, now));
     }
     for r in &app.running {
         let ran = now.duration_since(r.since);
