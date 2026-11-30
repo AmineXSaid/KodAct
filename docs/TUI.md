@@ -537,6 +537,15 @@ with `{"text", "cwd"}`:
   long plan step two rows), then give way, lowest first: agents, skills,
   MCP, context. The plan never gives way. Never on the welcome page,
   inline, or on a narrower window.
+- **Tool lines in the conversation**, as a dashboard's log reads: the verb
+  bold in the colour of its kind of step (reading and searching blue,
+  changing files green, commands yellow, the plan lavender), then what it
+  works on in the text's colour; a sub-agent as its kind in the kind's
+  colour and what it was asked (`✓ explore · map area 4`); values in
+  brackets after it: the model it ran on (`[ ◆ haiku ]`), how long a
+  command ran (`[ 6.2s ]`), and how it ended unless it went well
+  (`[ failed ]`, `[ stopped ]`). A sub-agent's steps hang under it as a
+  tree (`├─`, `└─`).
 - **The status bar while a turn runs**: in place of the folder, readouts in
   brackets: `quick-thinking [ orchestrating ]  agents [ 3 live ]  ctx [ 8.7k ]`
   (the model and what it is doing in lavender, the agents at work in blue,

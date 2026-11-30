@@ -856,28 +856,26 @@ impl App {
                 };
                 let mut spans = vec![Span::styled(format!("{mark} "), st)];
                 spans.extend(self.header(&r.name, &r.input, true));
-                match end {
-                    ToolEnd::Failed => spans.push(Span::styled(" · failed", t.error())),
-                    ToolEnd::Stopped => spans.push(Span::styled(" · stopped", t.dim())),
-                    ToolEnd::Done => {}
-                }
                 Line::from(spans)
             }
         };
         let mut line = line;
-        // A sub-agent on another model says which, and where: before how it ended.
+        // A sub-agent on another model says which, and where: `[ ◆ haiku ]`.
         if let Some(ran) = self.ran_on.remove(&r.id) {
-            let at = line.spans.iter().rposition(|s| s.content.starts_with(" · ")).unwrap_or(line.spans.len());
-            for (i, s) in model_badge(&t, &ran).into_iter().enumerate() {
-                line.spans.insert(at + i, s);
-            }
+            line.spans.extend(model_badge(&t, &ran));
         }
-        // A command keeps how long it ran; its box below holds the command itself.
+        // A command keeps how long it ran, in brackets; its box below holds the command itself.
         let boxed = shell_box(self.look, &r.name, &r.input).is_some();
         if boxed {
-            // Before the word for how it ended: `✗ Run the tests  6.2s · failed`.
-            let at = line.spans.iter().rposition(|s| s.content.starts_with(" · ")).unwrap_or(line.spans.len());
-            line.spans.insert(at, Span::styled(format!("  {}", seconds(r.since.elapsed())), t.subtle()));
+            line.spans.push(Span::styled(format!("  [ {} ]", seconds(r.since.elapsed())), t.subtle()));
+        }
+        // Then how it ended, unless it went well: `[ failed ]`, `[ stopped ]`, never colour alone.
+        if !self.look.plain_steps() && self.look != Look::Glow {
+            match end {
+                ToolEnd::Failed => line.spans.push(Span::styled("  [ failed ]", t.error())),
+                ToolEnd::Stopped => line.spans.push(Span::styled("  [ stopped ]", t.dim())),
+                ToolEnd::Done => {}
+            }
         }
         self.pending.push(line);
         if let Some(rec) = self.agent_log.iter_mut().find(|a| a.id == r.id) {
@@ -1640,10 +1638,20 @@ impl App {
         if let Some(cmd) = shell_box(self.look, name, input).filter(|_| shell_description(name, input).is_none()) {
             let program = cmd.split_whitespace().find(|w| !w.contains('=')).unwrap_or("").to_string();
             return vec![
-                Span::styled(tool_verb(name, done).to_string(), self.theme.bold()),
+                Span::styled(tool_verb(name, done).to_string(), verb_tone(&self.theme, name)),
                 Span::raw(" "),
-                Span::styled(program, self.theme.role(super::palette::SUCCESS)),
+                Span::raw(program),
             ];
+        }
+        // A sub-agent: its kind in the kind's colour, then what it was asked: `explore · map it`.
+        if is_agent_tool(name) {
+            let t = self.theme;
+            let s = |k: &str| input.get(k).and_then(Value::as_str).map(str::trim).filter(|v| !v.is_empty());
+            let kind = s("subagent_type").unwrap_or("general-purpose").to_string();
+            let hue = t.role(self.agent_hue(&kind)).add_modifier(Modifier::BOLD);
+            let mut v = vec![Span::styled(kind, if t.color { hue } else { t.bold() }), Span::styled(" · ", t.subtle())];
+            v.push(Span::raw(s("description").unwrap_or("(no description)").to_string()));
+            return v;
         }
         relative_spans(tool_header(&self.theme, name, input, done), &self.status.cwd)
     }
@@ -4505,7 +4513,7 @@ mod tests {
         }));
         // The header goes out with its result: the command and its output in a box.
         let out = texts(&lay_out(a.take_pending(), 40));
-        assert!(out[1].starts_with("✓ Ran cargo  0."), "{out:#?}");
+        assert!(out[1].starts_with("✓ Ran cargo  [ 0."), "{out:#?}");
         assert_eq!(
             out[2..].iter().map(|r| r.trim_end()).collect::<Vec<_>>(),
             [
@@ -4560,8 +4568,8 @@ mod tests {
         assert_eq!(step_for(Look::Bare), "  ran cargo test");
         assert_eq!(step_for(Look::Ledger), "  ran cargo test");
         // Boxed styles: the program and how long it ran; the box holds the command.
-        assert!(step_for(Look::Glow).starts_with("✓ Ran cargo  0."), "{}", step_for(Look::Glow));
-        assert!(step_for(Look::Frame).starts_with("✓ Ran cargo  0."), "{}", step_for(Look::Frame));
+        assert!(step_for(Look::Glow).starts_with("✓ Ran cargo  [ 0."), "{}", step_for(Look::Glow));
+        assert!(step_for(Look::Frame).starts_with("✓ Ran cargo  [ 0."), "{}", step_for(Look::Frame));
         // A finished sub-agent keeps a short tree: its first step, how many more, its last two.
         let mut a = app();
         a.look = Look::Frame;
@@ -4579,7 +4587,7 @@ mod tests {
         let rows = texts(&a.take_pending());
         assert_eq!(
             rows[rows.len() - 4..],
-            ["  ├ Read f1.rs", "  ├ … 3 more", "  ├ Read f5.rs", "  └ Read f6.rs"],
+            ["  ├─ Read f1.rs", "  ├─ … 3 more", "  ├─ Read f5.rs", "  └─ Read f6.rs"],
             "{rows:?}"
         );
         assert_eq!(agent_tree(&a.theme, &["a".into(), "b".into()], true).len(), 2, "a short trail is shown whole");
@@ -4599,7 +4607,7 @@ mod tests {
         a.commit_tool(r, ToolEnd::Failed);
         let rows = texts(&a.take_pending());
         let last = rows.last().unwrap();
-        assert!(last.starts_with("✗ Run the cart tests  0.") && last.ends_with("s · failed"), "{rows:?}");
+        assert!(last.starts_with("✗ Run the cart tests  [ 0.") && last.ends_with("s ]  [ failed ]"), "{rows:?}");
         // The plain styles keep the command on its own line under the purpose.
         let mut a = app();
         a.look = Look::Bare;

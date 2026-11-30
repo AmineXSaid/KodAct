@@ -438,16 +438,33 @@ pub fn tool_display_name(name: &str) -> String {
     }
 }
 
-/// A tool call's header: a verb, then what it works on: a path in link
-/// colour, a command as written, an outside tool by its name.
+/// The colour of a tool call's verb, by the kind of step it is, as the session log tags them:
+/// reading and searching blue, changing files green, running commands yellow, the plan
+/// lavender; anything else bold in the text's colour.
+pub fn verb_tone(t: &Theme, name: &str) -> Style {
+    let role = match name {
+        "Read" | "NotebookRead" | "Grep" | "Glob" | "LS" | "WebFetch" | "WebSearch" => Some(super::palette::INFO),
+        "Edit" | "MultiEdit" | "NotebookEdit" | "Write" => Some(super::palette::SUCCESS),
+        "Bash" | "BashOutput" => Some(super::palette::WARNING),
+        "TodoWrite" | "EnterPlanMode" | "ExitPlanMode" => Some(super::palette::MAIN),
+        _ => None,
+    };
+    match role {
+        Some(r) if t.color => t.role(r).add_modifier(Modifier::BOLD),
+        _ => t.bold(),
+    }
+}
+
+/// A tool call's header: a verb in the colour of its kind of step, then what it works on: a
+/// path or a command as written, an outside tool by its name in blue.
 pub fn tool_header(t: &Theme, name: &str, input: &Value, done: bool) -> Vec<Span<'static>> {
     // A command with a description reads as its purpose; the command itself follows
     // on its own line (`$ cargo test`), as a terminal would show it.
     if let Some(d) = shell_description(name, input) {
-        return vec![Span::styled(d, t.bold())];
+        return vec![Span::styled(d, verb_tone(t, name))];
     }
     let arg = summarize(name, input);
-    let mut spans = vec![Span::styled(tool_verb(name, done).to_string(), t.bold())];
+    let mut spans = vec![Span::styled(tool_verb(name, done).to_string(), verb_tone(t, name))];
     let builtin = tool_verb(name, true) != "Called";
     if !builtin {
         spans.push(Span::raw(" "));
@@ -460,7 +477,7 @@ pub fn tool_header(t: &Theme, name: &str, input: &Value, done: bool) -> Vec<Span
     match name {
         "Bash" => spans.push(Span::raw(arg)),
         "Read" | "Write" | "Edit" | "MultiEdit" | "NotebookEdit" | "LS" | "Glob" | "Grep" | "WebFetch" => {
-            spans.push(Span::styled(arg, t.info()));
+            spans.push(Span::raw(arg));
         }
         _ => spans.push(Span::styled(arg, t.dim())),
     }
@@ -537,10 +554,12 @@ pub fn model_badge(t: &Theme, ran: &RanOn) -> Vec<Span<'static>> {
         Some(asked) => ("◆ ", format!("{asked} → {}", ran.model), t.warning()),
         None => ("◆ ", ran.model.clone(), t.violet()),
     };
-    let mut spans = vec![Span::raw("  "), Span::styled(mark, st), Span::styled(words, st)];
+    // In brackets, as the dashboard sets a value: `[ ◆ haiku · work ]`.
+    let mut spans = vec![Span::styled("  [ ", t.subtle()), Span::styled(mark, st), Span::styled(words, st)];
     if let Some(e) = &ran.endpoint {
         spans.push(Span::styled(format!(" · {e}"), t.subtle()));
     }
+    spans.push(Span::styled(" ]", t.subtle()));
     spans
 }
 
@@ -564,7 +583,7 @@ pub fn agent_tree(t: &Theme, trail: &[String], running: bool) -> Vec<Line<'stati
     rows.into_iter()
         .enumerate()
         .map(|(i, r)| {
-            let branch = if i + 1 == n { "└ " } else { "├ " };
+            let branch = if i + 1 == n { "└─ " } else { "├─ " };
             let st = if r.starts_with('…') { t.subtle() } else { t.dim() };
             Line::from(vec![Span::raw("  "), Span::styled(branch, t.hairline()), Span::styled(fit_words(&r, 120), st)])
         })
