@@ -34,21 +34,17 @@ pub const FILL: [&str; 14] = ["⡀", "⣀", "⣄", "⣤", "⣦", "⣶", "⣷", "
 /// The time between frames of a filling mark.
 pub const FILL_STEP: Duration = Duration::from_millis(90);
 
-/// The frames of the plan's task in progress in the Plan pane (TodoWrite): a ring of eight
-/// braille dots over two columns, four dots wide and four high, so it is round, with a gap of
-/// two dots going round its edge clockwise, a dot a frame. The edge turns; the inside stays
-/// empty. Clockwise from the top left, the ring's dots are (row, column): (0,1) (0,2) (1,3)
-/// (2,3) (3,2) (3,1) (2,0) (1,0); frame `k` leaves out dots `k` and `k + 1`.
-pub const RING: [&str; 8] = ["⢆⡰", "⢎⡠", "⢎⡁", "⢎⠑", "⠎⠱", "⠊⡱", "⢈⡱", "⢄⡱"];
+/// The frames of the plan's task in progress in the Plan pane (TodoWrite), set in brackets
+/// (`[/]`), as a terminal dashboard draws work under way: a bar turning a quarter a frame.
+pub const RING: [&str; 4] = ["/", "-", "\\", "|"];
 
-/// The time between the ring's frames: a turn in 0.8 s.
-pub const RING_STEP: Duration = Duration::from_millis(100);
+/// The time between the turning bar's frames.
+pub const RING_STEP: Duration = Duration::from_millis(120);
 
-/// The ring whole and still: the plan's task in progress in the Plan pane while the session
-/// waits.
-pub const RING_STILL: &str = "⢎⡱";
+/// The mark of the plan's task in progress while the session waits: still.
+pub const RING_STILL: &str = "•";
 
-/// The ring's frame `ran` after the turn began.
+/// The turning bar's frame `ran` after the turn began.
 pub fn turning(ran: Duration) -> &'static str {
     RING[(ran.as_millis() / RING_STEP.as_millis()) as usize % RING.len()]
 }
@@ -81,23 +77,6 @@ pub fn breathing(t: &text::Theme, base: Style, ran: Duration) -> Style {
         }
         _ => base,
     }
-}
-
-/// A bar `cells` wide that fills left to right, each cell dot by dot: `pct` of it in
-/// `tone`, the rest a faint track.
-pub fn fill_bar(t: &text::Theme, pct: u8, cells: usize, tone: Style) -> Vec<Span<'static>> {
-    let dots = (pct.min(100) as usize * cells * 8 + 50) / 100;
-    let mut lit = String::new();
-    let mut track = String::new();
-    for i in 0..cells {
-        let k = dots.saturating_sub(i * 8).min(8);
-        if k == 0 {
-            track.push('⣀');
-        } else {
-            lit.push_str(LEVELS[k]);
-        }
-    }
-    vec![Span::styled(lit, tone), Span::styled(track, t.hairline())]
 }
 
 /// When the UI started: the phase of marks whose work has no start of its own.
@@ -194,8 +173,9 @@ pub fn sidebar(app: &App, w: usize, h: usize, now: Instant) -> Vec<Line<'static>
     // A row: its mark, a name, and a quiet note flush right (`12 tools`, `failed`, `×2`).
     let row = |mark: Span<'static>, name: &str, name_style: Style, note: Span<'static>| -> Line<'static> {
         let note_w = text_width(&note.content);
-        let name = fit(name, inner.saturating_sub(2 + note_w + usize::from(note_w > 0)));
-        let gap = inner.saturating_sub(2 + text_width(&name) + note_w);
+        let lead = text_width(&mark.content) + 1;
+        let name = fit(name, inner.saturating_sub(lead + note_w + usize::from(note_w > 0)));
+        let gap = inner.saturating_sub(lead + text_width(&name) + note_w);
         Line::from(vec![mark, Span::raw(" "), Span::styled(name, name_style), Span::raw(" ".repeat(gap)), note])
     };
 
@@ -203,12 +183,25 @@ pub fn sidebar(app: &App, w: usize, h: usize, now: Instant) -> Vec<Line<'static>
     let title: Vec<Line<'static>> =
         text::wrap(vec![Line::from(Span::styled(name, t.bold()))], inner as u16).into_iter().take(3).collect();
 
+    // The context: what the main session holds, flush right in green, a solid bar in lavender of
+    // how full it is, then the room left (amber, then red, as it runs short) and what the session
+    // has used in all.
     let mut context = vec![heading("Context", vec![])];
     if s.context_pct.is_some() {
+        // In tokens when the endpoint says how many, else as a share of the window.
+        let held = if s.context_tokens > 0 {
+            tokens(s.context_tokens).replace(" tokens", " tok")
+        } else {
+            format!("{}% used", 100 - room_left(s))
+        };
+        let label = "main context";
+        context.push(Line::from(vec![
+            Span::styled(label, t.subtle()),
+            Span::raw(" ".repeat(inner.saturating_sub(text_width(label) + text_width(&held)))),
+            Span::styled(held, t.role(palette::RETURN).add_modifier(Modifier::BOLD)),
+        ]));
+        context.push(Line::from(super::board::bar(&t, 100 - room_left(s), inner, t.role(palette::MAIN))));
         context.push(Line::from(gauge(&t, s)));
-        // The same room as a bar across the sidebar, filling dot by dot.
-        let tone = gauge(&t, s).first().map(|sp| sp.style).unwrap_or_default();
-        context.push(Line::from(fill_bar(&t, 100 - room_left(s), inner, tone)));
     }
     if s.session_tokens > 0 {
         context.push(Line::from(Span::styled(format!("{} used", tokens(s.session_tokens)), t.dim())));
@@ -217,11 +210,10 @@ pub fn sidebar(app: &App, w: usize, h: usize, now: Instant) -> Vec<Line<'static>
         context.push(Line::from(Span::styled(fit(&s.model, inner), t.dim())));
     }
 
-    // The plan: done steps quiet with a check, the active one in rose with a ring whose gap
-    // goes round its edge while the turn runs (whole and still while it waits), the rest
-    // open. Every mark takes the ring's two columns, the others flush right, so the steps'
-    // text lines up. A long step takes the rows it needs while there is room, two when
-    // there isn't.
+    // The plan as a checklist: `[✓]` done in green, `[/]` the step in progress in lavender with
+    // its bar turning while the turn runs (`[•]` while it waits), `[ ]` the rest, quiet. Every
+    // mark takes four columns, so the steps' text lines up. A long step takes the rows it needs
+    // while there is room, two when there isn't.
     let plan_rows = |most: usize| -> Vec<Line<'static>> {
         let mut plan = vec![];
         if app.todos.is_empty() {
@@ -231,20 +223,21 @@ pub fn sidebar(app: &App, w: usize, h: usize, now: Instant) -> Vec<Line<'static>
         let all_done = if done == app.todos.len() { " ✓" } else { "" };
         plan.push(heading("Plan", vec![Span::styled(format!("{done}/{}{all_done}", app.todos.len()), t.subtle())]));
         let busy_for = app.busy_since.map(|b| now.saturating_duration_since(b));
+        let lavender = t.role(palette::MAIN).add_modifier(Modifier::BOLD);
         for (status, content) in &app.todos {
             let (mark, mark_style, body) = match status.as_str() {
-                "completed" => ("✓", t.subtle(), t.subtle()),
+                "completed" => ("✓", t.success(), t.success()),
                 "in_progress" => match busy_for.filter(|_| app.busy) {
-                    Some(ran) => (turning(ran), t.accent(), t.accent()),
-                    None => (RING_STILL, t.accent(), t.accent()),
+                    Some(ran) => (turning(ran), lavender, t.strong()),
+                    None => (RING_STILL, lavender, t.strong()),
                 },
-                _ => ("○", t.dim(), t.dim()),
+                _ => (" ", t.subtle(), t.subtle()),
             };
             let rows =
-                text::wrap(vec![Line::from(Span::styled(content.clone(), body))], inner.saturating_sub(3) as u16);
+                text::wrap(vec![Line::from(Span::styled(content.clone(), body))], inner.saturating_sub(4) as u16);
             for (i, r) in rows.into_iter().take(most).enumerate() {
                 let mut spans =
-                    vec![if i == 0 { Span::styled(format!("{mark:>2} "), mark_style) } else { Span::raw("   ") }];
+                    vec![if i == 0 { Span::styled(format!("[{mark}] "), mark_style) } else { Span::raw("    ") }];
                 spans.extend(r.spans);
                 plan.push(Line::from(spans));
             }
@@ -297,7 +290,7 @@ pub fn sidebar(app: &App, w: usize, h: usize, now: Instant) -> Vec<Line<'static>
         ));
         for (name, times) in app.skills_used.iter().take(most) {
             let note = if *times > 1 { Span::styled(format!("×{times}"), t.subtle()) } else { Span::raw("") };
-            skills.push(row(Span::styled("▸", t.subtle()), name, Style::default(), note));
+            skills.push(row(Span::styled("├─", t.subtle()), name, Style::default(), note));
         }
         if app.skills_used.len() > most {
             skills.push(Line::from(Span::styled(format!("  {} more used", app.skills_used.len() - most), t.subtle())));
@@ -428,6 +421,8 @@ pub fn sidebar(app: &App, w: usize, h: usize, now: Instant) -> Vec<Line<'static>
         named: bool,
         /// What its work is doing, told by its edge.
         state: PaneState,
+        /// Its name's colour in the top edge.
+        tone: Style,
     }
     let section = |full: Vec<Line<'static>>, tight: Vec<Line<'static>>, gives_way: bool| Section {
         tightened: false,
@@ -436,6 +431,7 @@ pub fn sidebar(app: &App, w: usize, h: usize, now: Instant) -> Vec<Line<'static>
         gives_way,
         named: true,
         state: PaneState::Idle,
+        tone: t.subtle(),
     };
     let mut sections: Vec<Section> = vec![
         Section {
@@ -446,11 +442,25 @@ pub fn sidebar(app: &App, w: usize, h: usize, now: Instant) -> Vec<Line<'static>
                 true,
             )
         },
-        section(context.clone(), context, true),
-        Section { state: plan_pane, ..section(plan_rows(usize::MAX), plan_rows(2), false) },
-        section(mcp.clone(), mcp, true),
-        section(skill_rows(usize::MAX), skill_rows(SIDEBAR_SKILLS), true),
-        Section { state: agents_pane, ..section(agent_rows(true), agent_rows(false), true) },
+        Section {
+            tone: t.role(palette::RETURN).add_modifier(Modifier::BOLD),
+            ..section(context.clone(), context.iter().take(3).cloned().collect(), true)
+        },
+        Section {
+            state: plan_pane,
+            tone: t.role(palette::MAIN).add_modifier(Modifier::BOLD),
+            ..section(plan_rows(usize::MAX), plan_rows(2), false)
+        },
+        Section { tone: t.role(palette::INFO).add_modifier(Modifier::BOLD), ..section(mcp.clone(), mcp, true) },
+        Section {
+            tone: t.role(palette::WARNING).add_modifier(Modifier::BOLD),
+            ..section(skill_rows(usize::MAX), skill_rows(SIDEBAR_SKILLS), true)
+        },
+        Section {
+            state: agents_pane,
+            tone: t.role(palette::AGENT_HUES[0]).add_modifier(Modifier::BOLD),
+            ..section(agent_rows(true), agent_rows(false), true)
+        },
     ];
     sections.retain(|s| !s.full.is_empty());
     // A pane's height: its rows (the heading goes into the top border) and its two borders;
@@ -485,6 +495,7 @@ pub fn sidebar(app: &App, w: usize, h: usize, now: Instant) -> Vec<Line<'static>
             break;
         }
         let named = s.named;
+        let tone = s.tone;
         let edge = Edge::of(&t, s.state);
         let mut lines = if s.tightened { s.tight } else { s.full };
         let head = if named { Some(lines.remove(0)) } else { None };
@@ -501,7 +512,7 @@ pub fn sidebar(app: &App, w: usize, h: usize, now: Instant) -> Vec<Line<'static>
         if gap == 1 {
             out.push(Line::default());
         }
-        out.push(pane_top(head, w, edge, if named { t.subtle() } else { t.accent() }));
+        out.push(pane_top(head, w, edge, if named { tone } else { t.accent().add_modifier(Modifier::BOLD) }));
         for l in lines {
             out.push(pane_row(l, w, edge));
         }
@@ -530,6 +541,16 @@ pub(super) fn pane_top(head: Option<Line<'static>>, w: usize, edge: Edge, name_s
         None => (vec![Span::styled("session", name_style)], vec![]),
     };
     let width_of = |v: &[Span<'static>]| v.iter().map(|s| text_width(&s.content)).sum::<usize>();
+    // What it counts, in brackets: `[ 1/4 ]`.
+    let right: Vec<Span<'static>> = if width_of(&right) == 0 {
+        right
+    } else {
+        let quiet = right.first().map(|s| s.style).unwrap_or_default();
+        let mut v = vec![Span::styled("[ ", quiet)];
+        v.extend(right);
+        v.push(Span::styled(" ]", quiet));
+        v
+    };
     let right_w = width_of(&right);
     let mut spans = vec![Span::styled(format!("╭{} ", edge.across()), border)];
     spans.extend(name.iter().cloned());

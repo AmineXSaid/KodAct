@@ -478,19 +478,21 @@ with `{"text", "cwd"}`:
   `toggleSidebar` action). Its sections keep one order, so the eye learns
   where things are; each heading counts what it holds, flush right:
   - the session's title (its first prompt);
-  - **Context**: the room left, the tokens used and the model;
-  - **Plan** (`1/4`): the plan from TodoWrite, done steps quiet with `✓`, the
-    active one in lime with a ring of eight dots over two columns (`⢎⡱`)
-    whose two-dot gap goes round its edge, clockwise, a dot every 100 ms,
-    while the turn runs: the edge turns, the inside stays empty. While the
-    session waits the ring is whole and still. The rest are open `○`; every
-    mark takes the ring's two columns, so the steps' text lines up;
+  - **Context**: `main context  8.7k tok` (the tokens the main session holds,
+    in green; a share of the window when the endpoint gives no count), a
+    solid lavender bar of how full it is, the room left, the tokens used and
+    the model;
+  - **Plan** (`[ 1/4 ]`): the plan from TodoWrite as a checklist: `[✓]`
+    done in green, `[/]` the step in progress in lavender, its bar turning
+    `/ - \ |` every 120 ms while the turn runs (`[•]` while the session
+    waits), `[ ]` the rest, quiet. Every mark takes four columns, so the
+    steps' text lines up;
   - **MCP** (`2/3 up`, or `1 failed` in red): each server and what it
     brings, `● jira  12 tools` in green, a failed one `× figma  failed` in
     red, one still connecting `connecting`, a disabled one `○ … off`;
   - **Skills** (`14 · /skills`): how many there are and the command that
     lists them, then only the skills this session used, the latest first,
-    `▸ verify  ×2`; a skill counts as used when the model or a sub-agent calls
+    `├─ verify  ×2`; a skill counts as used when the model or a sub-agent calls
     it, or when you type it as `/name`;
   - **Agents** (`2 running`, `1 failed`, `4/4 done ✓`): the latest turn's
     sub-agents (and any older one still running, a `/subtask`), a row per
@@ -517,7 +519,9 @@ with `{"text", "cwd"}`:
   is still: `●` connected, `✓` done. Every state has a word or a shape as
   well as a colour. Each section is a pane: a rounded box on the window's own
   background, its name and count set into the top border
-  (`╭─ Plan ──── 1/4 ─╮`), the session's title in a pane named `session`.
+  (`╭─ Plan ──── [ 1/4 ] ─╮`), each pane's name bold in its own colour
+  (Context green, Plan lavender, MCP blue, Skills yellow, Agents blue, the
+  session's title in a pane named `session` in the brand's rose).
   **A pane's edge tells what its work is doing** (`PaneState`): a hairline at
   rest; dashed in the accent (`╭╌ Agents ╌╌╮`, `┆`) while its work is in flight
   (the plan while the turn runs a step, the agents while any runs); sage when
@@ -533,6 +537,16 @@ with `{"text", "cwd"}`:
   long plan step two rows), then give way, lowest first: agents, skills,
   MCP, context. The plan never gives way. Never on the welcome page,
   inline, or on a narrower window.
+- **The status bar while a turn runs**: in place of the folder, readouts in
+  brackets: `quick-thinking [ orchestrating ]  agents [ 3 live ]  ctx [ 8.7k ]`
+  (the model and what it is doing in lavender, the agents at work in blue,
+  the context held in green); the keys stay on the right.
+- **Colours**: burgundy stays the brand (the prompt, selections, what needs
+  you). Its companions are the bright ones of a subagent dashboard: blue
+  (`#52a8fb`) for links and information, lavender (`#a99efb`) for the main
+  session and keywords, green (`#63ea81`) for done and added, yellow
+  (`#f2c75c`) for warnings; vermilion still means failed. On a light
+  background each deepens so it reads on paper.
 - **The agents board** (`tui/board.rs`): while a turn runs that sent work to
   two or more sub-agents, the live region shows them above the spinner as
   lanes, one boxed lane per kind (`docs/screens/tui-agents-board.png`):
@@ -559,6 +573,22 @@ with `{"text", "cwd"}`:
   /manager`). While it shows, the agents' own running rows stand aside; a turn
   with one agent keeps that agent's row. Without colour the blocks read
   `[✓]`, `[⠋]`, `[✗]`, and the bar is `█` on `░`.
+  Around the lanes: above them, beside each other on a wide board (one over
+  the other under 90 columns), **the main session's box**
+  (`<model> · main session  [ orchestrating ]`, dashed while the turn runs,
+  green `signed off ✓` when every step is done): its plan with the agents
+  each step sent while it was in progress (`[✓] map the bug  → explore ×8`)
+  and its own context used; and **the reports' box** (`back to main ·
+  reports only  [ filtering ]`): the tokens the agents read (counted live
+  from their messages, then from their result's `subagentUsage`) against
+  what came back into the main context (their reports, about four
+  characters a token), as two bars and `≈ 212× less in the main context
+  than the agents read`. Under the lanes, **the session log**: the latest
+  lines, each its wall-clock time, who (you, the main model in lavender, a
+  kind of agent in its colour), what, and a tag flush right (`plan`,
+  `spawn`, `read`, `edit`, `run`, `done`, `failed`), the latest marked `›`.
+  The lanes come first: short of room the log shortens, then goes, then the
+  two boxes go. The board may take two thirds of the window.
 - **Approvals**: a box titled `◆ Approve <tool>?`. A command shows its lines
   and description, an edit its change, and any other tool every argument it
   will be sent (each line of each value). Choices: `Allow once` (y), the

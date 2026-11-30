@@ -182,7 +182,7 @@ fn progress(lane: &[&Instance]) -> u8 {
 
 /// A bar `cells` wide: solid in `tone` for what is done, on a solid track in the hairline's tone
 /// (a light shade without colour, so the two still differ).
-fn bar(t: &Theme, pct: u8, cells: usize, tone: Style) -> Vec<Span<'static>> {
+pub(super) fn bar(t: &Theme, pct: u8, cells: usize, tone: Style) -> Vec<Span<'static>> {
     let lit = (pct as usize * cells + 50) / 100;
     let track = if t.color {
         Span::styled("█".repeat(cells - lit), t.hairline())
@@ -445,9 +445,8 @@ fn plan_panel(app: &App, all: &[Instance], w: usize, most: usize, now: Instant) 
     let mut rows: Vec<Line<'static>> = vec![];
     let done = app.todos.iter().filter(|(st, _)| st == "completed").count();
     let all_done = !app.todos.is_empty() && done == app.todos.len();
-    let spin = SPIN[(app.busy_since.map(|b| now.saturating_duration_since(b).as_millis()).unwrap_or(0) / SPIN_MS)
-        as usize
-        % SPIN.len()];
+    // The step in progress turns the same bar as in the sidebar's plan: `[/]`.
+    let spin = super::sidebar::turning(app.busy_since.map(|b| now.saturating_duration_since(b)).unwrap_or_default());
     if app.todos.is_empty() {
         rows.push(Line::from(Span::styled("no plan kept: the agents were sent straight away", t.subtle())));
     }
@@ -572,11 +571,11 @@ fn context_panel(app: &App, all: &[Instance], w: usize) -> Vec<Line<'static>> {
         t.dim(),
     )));
     let (state, note) = if running {
-        (PaneState::Working, Span::styled("[ filtering ]", t.subtle()))
+        (PaneState::Working, Span::styled("filtering", t.subtle()))
     } else if all.iter().any(|i| i.state == AgentState::Failed) {
-        (PaneState::Failed, Span::styled("[ 1+ failed ]", t.error()))
+        (PaneState::Failed, Span::styled("1+ failed", t.error()))
     } else {
-        (PaneState::Done, Span::styled("[ clean ✓ ]", t.success()))
+        (PaneState::Done, Span::styled("clean ✓", t.success()))
     };
     let name = Span::styled("back to main · reports only", t.role(palette::RETURN).add_modifier(Modifier::BOLD));
     panel(&t, name, vec![note], rows, w, state)
@@ -622,7 +621,7 @@ fn log_panel(app: &App, w: usize, n: usize, live: bool) -> Vec<Line<'static>> {
         ]));
     }
     let name = Span::styled("session log", t.subtle());
-    let note = Span::styled(if live { "[ stream: live ]" } else { "[ stream: idle ]" }, t.subtle());
+    let note = Span::styled(if live { "stream: live" } else { "stream: idle" }, t.subtle());
     panel(&t, name, vec![note], rows, w, PaneState::Idle)
 }
 
@@ -837,7 +836,7 @@ mod tests {
         // 8 × 150k read, 8 × 200 tokens back: 1.32M against 1.6k.
         assert!(row("agents read").contains("1.3M tok") && row("main received").contains("≈1.6k tok"), "{all}");
         assert!(all.contains("≈ 825× less in the main context than the agents read"), "{all}");
-        assert!(row("session log").contains("[ stream: live ]"), "{all}");
+        assert!(row("session log").contains("stream: live"), "{all}");
         let last = row("Edit src/session.ts");
         assert!(
             last.contains("› ") && last.contains("fixer") && last.trim_end_matches(" │").ends_with("edit"),

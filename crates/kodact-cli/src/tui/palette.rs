@@ -90,7 +90,9 @@ impl Role {
     }
 }
 
-// The roles: KodAct's identity, a painter's palette around one wine. Burgundy,
+// The roles: KodAct's identity, a painter's palette around one wine, with the bright
+// companions of a subagent dashboard: blue for links and information, lavender for the
+// orchestrating session and keywords, green for done and added, yellow for warnings. Burgundy,
 // lit to a rose so it reads on a dark page, is the brand and what needs the
 // person. Its companions are chosen as on a canvas, each with one job: sea-glass
 // (burgundy's complement) and plum carry the structure of an answer (headings,
@@ -113,15 +115,15 @@ pub const SUBTLE: Role = role(0x8f878a, 0x6a6265, Color::DarkGray, Color::DarkGr
 /// Rules, gutters and box edges.
 pub const HAIRLINE: Role = role(0x3a2a30, 0xddd3d5, Color::DarkGray, Color::Gray);
 /// Links and paths: a Prussian sky.
-pub const INFO: Role = role(0x7fa7e8, 0x2a5596, Color::LightBlue, Color::Blue);
+pub const INFO: Role = role(0x52a8fb, 0x1d64b0, Color::LightBlue, Color::Blue);
 /// Done: sage.
-pub const SUCCESS: Role = role(0x8ccb8a, 0x2f7a45, Color::LightGreen, Color::Green);
+pub const SUCCESS: Role = role(0x63ea81, 0x1a7a3c, Color::LightGreen, Color::Green);
 /// Needs a look: ochre.
-pub const WARNING: Role = role(0xe8b860, 0x8a5e00, Color::LightYellow, Color::Yellow);
+pub const WARNING: Role = role(0xf2c75c, 0x8a6400, Color::LightYellow, Color::Yellow);
 /// Failed: vermilion.
 pub const DANGER: Role = role(0xff7a45, 0xb23a16, Color::LightRed, Color::Red);
 /// A diff's added line.
-pub const ADDED: Role = role(0x8ccb8a, 0x2f7a45, Color::LightGreen, Color::Green);
+pub const ADDED: Role = role(0x63ea81, 0x1a7a3c, Color::LightGreen, Color::Green);
 /// A diff's removed line.
 pub const REMOVED: Role = role(0xff7a45, 0xb23a16, Color::LightRed, Color::Red);
 /// Subtle background tint behind a removed diff line (GitHub split/unified view).
@@ -154,7 +156,7 @@ pub const TEAL_TRAIL: [Role; 3] = [
 ];
 /// The second companion, plum: third-level headings, quote bars, the third
 /// bullet level, keywords in code, `auto` mode.
-pub const VIOLET: Role = role(0xb9a1e0, 0x5b3fa8, Color::LightBlue, Color::Blue);
+pub const VIOLET: Role = role(0xa99efb, 0x5a4bc0, Color::LightBlue, Color::Blue);
 /// The kinds of sub-agent, one colour each (`explore`, `fixer`, `general-purpose`…), so a
 /// glance tells which kind of agent a lane, a row or a mark belongs to: the bright blue, orange,
 /// green and lavender of a subagent dashboard, beside the burgundy brand, then orchid. A kind
@@ -213,11 +215,11 @@ pub const SHIMMER_PEAK: Role = role(0xf2a3b6, 0x8a1538, Color::White, Color::Bla
 /// Plain code.
 pub const CODE_TEXT: Role = role(0xd2cbcd, 0x3a3335, Color::Gray, Color::DarkGray);
 /// Keywords: `fn`, `def`, `const`, `if` (plum).
-pub const CODE_KEYWORD: Role = role(0xb9a1e0, 0x5b3fa8, Color::LightBlue, Color::Blue);
+pub const CODE_KEYWORD: Role = role(0xa99efb, 0x5a4bc0, Color::LightBlue, Color::Blue);
 /// String literals (sage).
-pub const CODE_STRING: Role = role(0xa8cf8e, 0x4a6e1c, Color::LightGreen, Color::Green);
+pub const CODE_STRING: Role = role(0x63ea81, 0x1a7a3c, Color::LightGreen, Color::Green);
 /// Numbers and constants (ochre).
-pub const CODE_NUMBER: Role = role(0xe8b860, 0x8a5e00, Color::LightYellow, Color::Yellow);
+pub const CODE_NUMBER: Role = role(0xf2c75c, 0x8a6400, Color::LightYellow, Color::Yellow);
 /// Comments.
 pub const CODE_COMMENT: Role = role(0x8f878a, 0x6a6265, Color::DarkGray, Color::DarkGray);
 /// Type names (sea-glass).

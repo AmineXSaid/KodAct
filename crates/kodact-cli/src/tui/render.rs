@@ -336,6 +336,9 @@ fn status(app: &App, w: usize, now: Instant) -> Line<'static> {
     } else {
         vec![Span::styled(left, left_style)]
     };
+    // While a turn runs, readouts in brackets take the folder's place, as a dashboard's
+    // footer: `opus [ working ]  agents [ 2 live ]  ctx [ 8.7k ]`.
+    let left_spans = if folder && app.busy && w >= 60 { readouts_line(app).unwrap_or(left_spans) } else { left_spans };
     let left: String = left_spans.iter().map(|s| s.content.as_ref()).collect();
     let room = w.saturating_sub(text_width(&left) + 2 * lead + 2);
     // The front screen shows the model under its input; the status line keeps the version.
@@ -355,6 +358,38 @@ fn status(app: &App, w: usize, now: Instant) -> Line<'static> {
     spans.push(Span::raw(" ".repeat(gap)));
     spans.extend(right);
     Line::from(spans)
+}
+
+/// The status line's readouts while a turn runs: the model and what it is doing, the agents at
+/// work, the context held, each value in brackets in its colour. `None` with no model to name.
+fn readouts_line(app: &App) -> Option<Vec<Span<'static>>> {
+    let t = app.theme;
+    let s = &app.status;
+    if s.model.is_empty() {
+        return None;
+    }
+    let live = app.running.iter().filter(|r| is_agent(&r.name)).count();
+    let doing = if live > 0 { "orchestrating" } else { "working" };
+    let field = |label: String, label_style: Style, value: String, tone: Style| -> Vec<Span<'static>> {
+        vec![
+            Span::styled(label, label_style),
+            Span::styled(" [ ", t.subtle()),
+            Span::styled(value, tone.add_modifier(ratatui::style::Modifier::BOLD)),
+            Span::styled(" ]", t.subtle()),
+        ]
+    };
+    let lavender = t.role(palette::MAIN);
+    let mut out = field(s.model.clone(), lavender, doing.to_string(), lavender);
+    if live > 0 {
+        out.push(Span::raw("  "));
+        out.extend(field("agents".into(), t.subtle(), format!("{live} live"), t.role(palette::AGENT_HUES[0])));
+    }
+    if s.context_tokens > 0 {
+        out.push(Span::raw("  "));
+        let held = tokens(s.context_tokens).replace(" tokens", "");
+        out.extend(field("ctx".into(), t.subtle(), held, t.role(palette::RETURN)));
+    }
+    Some(out)
 }
 
 /// The right side of the status line in `room` columns: with the context
@@ -2193,12 +2228,14 @@ mod tests {
     #[test]
     fn bars_fill_dot_by_dot_and_marks_breathe() {
         let t = crate::tui::text::Theme { color: true, light: false, accent: None, depth: Default::default() };
-        let bar = |pct| fill_bar(&t, pct, 4, t.accent()).iter().map(|s| s.content.to_string()).collect::<String>();
-        assert_eq!(bar(0), "⣀⣀⣀⣀", "an empty bar is its faint track");
-        assert_eq!(bar(50), "⣿⣿⣀⣀");
-        assert_eq!(bar(60), "⣿⣿⣄⣀", "a cell part full fills by dots");
-        assert_eq!(bar(100), "⣿⣿⣿⣿");
-        assert!(text::width(&bar(37)) == 4, "always its width");
+        // Bars are solid: the part done in its colour on a track in the hairline's tone.
+        let bar = |pct| super::super::board::bar(&t, pct, 4, t.accent());
+        let lit = |pct| bar(pct)[0].content.to_string();
+        assert_eq!(lit(0), "");
+        assert_eq!(lit(50), "██");
+        assert_eq!(lit(100), "████");
+        assert_eq!(bar(50)[1].style, t.hairline(), "the track");
+        assert!(bar(37).iter().map(|s| text::width(&s.content)).sum::<usize>() == 4, "always its width");
         // The mark's colour: dimmer nearly empty than full; untouched without 24-bit colour.
         let empty = breathing(&t, t.accent(), Duration::ZERO);
         let full = breathing(&t, t.accent(), FILL_STEP * 7);
@@ -2590,7 +2627,8 @@ mod tests {
                 let r = r.replace('╌', "─").replace('┆', "│");
                 let r = r.trim();
                 if let Some(top) = r.strip_prefix("╭─ ").and_then(|t| t.strip_suffix("─╮")) {
-                    top.replace('─', " ").trim_end().to_string()
+                    // Its count is in brackets: read it bare.
+                    top.replace('─', " ").replace("[ ", "").replace(" ]", "").trim_end().to_string()
                 } else if r.starts_with('╰') {
                     String::new()
                 } else {
@@ -2707,8 +2745,8 @@ mod tests {
         let figma = &rows[at("figma")];
         assert!(figma.starts_with("× figma") && figma.ends_with("failed"), "{figma}");
         // The skills used, the latest first, with how often; never the whole list.
-        assert!(at("▸ verify") < at("▸ simplify"), "{all}");
-        assert!(rows[at("▸ verify")].ends_with("×2"), "{all}");
+        assert!(at("├─ verify") < at("├─ simplify"), "{all}");
+        assert!(rows[at("├─ verify")].ends_with("×2"), "{all}");
         assert!(!all.contains("skill3"), "{all}");
         // The sub-agent: what it was asked, then its kind, its steps and how long it has
         // run, and with room to spare its latest steps as a tree.
@@ -2723,42 +2761,17 @@ mod tests {
         assert!(joined.contains("Agents") && tight.iter().any(|r| r == "  Reading src/parse.rs"), "{joined}");
         assert!(!joined.contains("└"), "{joined}");
         // Plan marks: done checked, the rest open.
-        assert!(all.contains("✓ Read the form") && all.contains("○ Run the tests"), "{all}");
+        assert!(all.contains("[✓] Read the form") && all.contains("[ ] Run the tests"), "{all}");
         // Every row fits the sidebar.
         assert!(rows.iter().all(|r| text_width(r) <= SIDEBAR_W as usize), "{all}");
     }
 
-    /// The ring is the eight dots round a 4x4 braille square, and each frame is the ring less
-    /// two neighbouring dots, the gap one dot further clockwise each frame: only the edge moves.
+    /// The plan's step in progress turns a bar in its brackets, a quarter a frame.
     #[test]
     fn the_plan_ring_turns_its_edge() {
-        // (row, column) clockwise from the top left; a braille cell's dots by row, left column
-        // then right column.
-        let ring = [(0, 1), (0, 2), (1, 3), (2, 3), (3, 2), (3, 1), (2, 0), (1, 0)];
-        let bit = |row: usize, col: usize| -> u32 {
-            let left = [0x01, 0x02, 0x04, 0x40];
-            let right = [0x08, 0x10, 0x20, 0x80];
-            if col.is_multiple_of(2) {
-                left[row]
-            } else {
-                right[row]
-            }
-        };
-        let draw = |lit: &[usize]| -> String {
-            let mut cells = [0u32; 2];
-            for &i in lit {
-                let (row, col) = ring[i % 8];
-                cells[col / 2] |= bit(row, col);
-            }
-            cells.iter().map(|c| char::from_u32(0x2800 + c).unwrap()).collect()
-        };
-        assert_eq!(RING_STILL, draw(&[0, 1, 2, 3, 4, 5, 6, 7]));
-        for (k, frame) in RING.iter().enumerate() {
-            let lit: Vec<usize> = (2..8).map(|j| k + j).collect();
-            assert_eq!(*frame, draw(&lit), "frame {k}");
-            assert_eq!(text_width(frame), 2, "frame {k}");
-        }
-        assert_eq!(turning(RING_STEP * 9), RING[1]);
+        let frames: Vec<&str> = (0..5).map(|k| turning(RING_STEP * k)).collect();
+        assert_eq!(frames, ["/", "-", "\\", "|", "/"]);
+        assert!(RING.iter().all(|f| text_width(f) == 1));
     }
 
     #[test]
@@ -2778,13 +2791,13 @@ mod tests {
         // The plan's task in progress: a ring whose gap goes round its edge, a dot a frame.
         let round: Vec<String> =
             (0..RING.len() as u32).map(|i| mark(&a, start + RING_STEP * i, "Add the field")).collect();
-        assert_eq!(round, RING.map(String::from).to_vec());
+        assert_eq!(round, RING.map(|f| format!("[{f}]")).to_vec());
         // Each mark keeps its own phase: a sub-agent that started later is a frame behind.
         assert_eq!(filling(FILL_STEP * (FILL.len() as u32 + 1)), filling(FILL_STEP));
         // Idle: the open step waits, its ring whole and still, and the agents section is gone.
         a.busy = false;
         a.running.clear();
-        assert_eq!(mark(&a, start + FILL_STEP * 3, "Add the field"), RING_STILL);
+        assert_eq!(mark(&a, start + FILL_STEP * 3, "Add the field"), format!("[{RING_STILL}]"));
         assert!(!side(&a, 60, start).join("\n").contains("Agents"));
         // A server still connecting fills too, and keeps the window redrawing while idle.
         a.mcp.push(("linear".into(), "pending".into()));
