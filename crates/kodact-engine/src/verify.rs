@@ -246,13 +246,13 @@ fn runs_changed_script(prog: &str, args: &[String], changed: &[PathBuf]) -> bool
         })
 }
 
+/// A service's folder under `/etc`, the programs that test it, their test arguments, its units.
+type ConfigTest = (&'static str, &'static [&'static str], &'static [&'static str], &'static [&'static str]);
+
 /// How a service's configuration under `/etc/<folder>/` is tested or loaded: the programs that
 /// test it with the arguments that do (`nginx -t`, `sshd -T`, `apachectl configtest`, `haproxy
 /// -c`), and the names its service unit has (`systemctl reload nginx`, `service ssh restart`).
 /// Only these: a flag like `-t` means other things elsewhere (`ssh -t`, `make -t`).
-/// A service's folder under `/etc`, the programs that test it, their test arguments, its units.
-type ConfigTest = (&'static str, &'static [&'static str], &'static [&'static str], &'static [&'static str]);
-
 const CONFIG_TESTS: &[ConfigTest] = &[
     ("nginx", &["nginx"], &["-t", "-T"], &["nginx"]),
     ("ssh", &["sshd"], &["-t", "-T"], &["ssh", "sshd"]),
@@ -322,6 +322,14 @@ fn asks_about_itself(args: &[String]) -> bool {
         }
     }
     asked
+}
+
+/// `make` told to run none of its rules: `-t` touches the targets, `-n` prints the commands,
+/// `-q` only answers whether they are up to date.
+fn runs_no_rule(args: &[String]) -> bool {
+    args.iter().any(|a| {
+        matches!(a.as_str(), "-t" | "--touch" | "-n" | "--just-print" | "--dry-run" | "--recon" | "-q" | "--question")
+    })
 }
 
 /// A redirection word: `>`, `>>`, `2>&1`, `2>/dev/null`, `&>log`, `<in.txt`.
@@ -969,7 +977,7 @@ fn part_is_check(part: &str, configured: &[String], changed: &[PathBuf]) -> bool
         // checks nothing (an edited project isn't tested by it).
         let rest = &w[tool.split_whitespace().count()..];
         let compiler = matches!(tool, "gcc" | "g++" | "clang" | "javac");
-        return !asks_about_itself(rest) && (!compiler || has_input(rest));
+        return !asks_about_itself(rest) && (!compiler || has_input(rest)) && !(tool == "make" && runs_no_rule(rest));
     }
     if is_check_script(first) {
         return true;
@@ -1330,7 +1338,9 @@ pub(crate) fn runs_script_naming(command: &str, dir: &Path, changed: &[PathBuf])
         let shebang = text.lines().next().and_then(|l| l.strip_prefix("#!")).and_then(|l| l.split_whitespace().last());
         let shell =
             shebang.map(program).is_some_and(is_shell) || is_shell(prog) || path.extension().is_some_and(|e| e == "sh");
-        if shell && text.lines().any(|l| references_changed(l, changed) && is_check(l, &[], changed)) {
+        // A comment that shows how to run it (`# usage: awk -f rows.awk data`) runs nothing.
+        let runs = |l: &str| !l.trim_start().starts_with('#');
+        if shell && text.lines().any(|l| runs(l) && references_changed(l, changed) && is_check(l, &[], changed)) {
             return true;
         }
     }
@@ -1692,6 +1702,11 @@ mod tests {
             "cargo test --help",
             "mypy -V",
             "npx tsc --version 2>&1 | head -1",
+            // make told to run none of its rules.
+            "make -t",
+            "make -n all",
+            "make --dry-run test",
+            "make -q",
         ] {
             assert!(!is_check(no, none, &changed), "{no}");
         }
@@ -1702,6 +1717,7 @@ mod tests {
             "pytest -v",
             "pytest",
             "make -j8",
+            "make -C build test",
             "cargo test -q",
             "python3 convert.py --version",
             "javac Main.java",
@@ -1859,6 +1875,11 @@ mod tests {
         script("show.sh", "#!/bin/sh\necho rows.awk\ngrep -n foo rows.awk\n");
         script("compare.py", "import subprocess\nsubprocess.run(['awk', '-f', 'rows.awk'])\n");
         script("unrelated.sh", "echo hello\n");
+        script("comment.sh", "#!/bin/sh\n# usage: awk -f rows.awk data.txt\necho done\n");
+        script(
+            "archive.sh",
+            "#!/bin/sh\nset -e\ncp rows.awk backup/\ntar czf out.tgz rows.awk\ncat rows.awk | wc -l\n",
+        );
         let changed = [root.join("rows.awk")];
         for yes in
             ["./tools/check.sh", "sh tools/check.sh", "bash tools/check.sh", "cd tools && ./check.sh", "./tools/plain"]
@@ -1868,6 +1889,8 @@ mod tests {
         for no in [
             "./tools/copy.sh",
             "sh tools/show.sh",
+            "./tools/comment.sh",
+            "bash tools/archive.sh",
             "./tools/unrelated.sh",
             "./tools/missing.sh",
             "python3 -c 'print(1)'",
@@ -1923,13 +1946,26 @@ mod tests {
         assert!(is_check("sshd -t", none, &ssh));
         assert!(is_check("sshd -T | grep port", none, &ssh));
         assert!(is_check("systemctl reload ssh", none, &ssh));
-        assert!(!is_check("ssh -t user@host ls", none, &ssh), "-t means a terminal to ssh");
+        for no in ["ssh -t host", "ssh -t user@host ls", "make -t", "make -t all", "sshd -v"] {
+            assert!(!is_check(no, none, &ssh), "{no} tests no sshd_config");
+        }
         assert!(!is_check("nginx -t", none, &ssh), "another service's test");
         let apache = [PathBuf::from("/etc/apache2/sites-enabled/a.conf")];
         for yes in ["apachectl -t", "apache2ctl configtest", "service apache2 reload"] {
             assert!(is_check(yes, none, &apache), "{yes}");
         }
         assert!(is_check("haproxy -c -f /etc/haproxy/haproxy.cfg", none, &[PathBuf::from("/etc/haproxy/haproxy.cfg")]));
+        for yes in ["service ssh restart", "systemctl restart sshd.service", "sshd -T"] {
+            assert!(is_check(yes, none, &ssh), "{yes}");
+        }
+        for no in ["service ssh status", "systemctl status ssh", "haproxy -v"] {
+            assert!(!is_check(no, none, &ssh), "{no}");
+        }
+        // The repository's copy of a configuration: its service's test doesn't read it.
+        let copy = [PathBuf::from("/work/deploy/etc/nginx/x.conf")];
+        for no in ["nginx -t", "nginx -T", "make -t", "systemctl reload nginx"] {
+            assert!(!is_check(no, none, &copy), "{no} after deploy/etc/nginx/x.conf");
+        }
         // A copy of the configuration elsewhere is not what the service reads, and a program that
         // isn't in the table has no test here.
         for other in
