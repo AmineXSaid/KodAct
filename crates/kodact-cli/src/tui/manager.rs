@@ -242,6 +242,8 @@ fn list(app: &App, agents: &[&AgentRecord], sel: usize, w: usize, now: Instant) 
         let mut second = vec![edge, Span::raw("  ")];
         second.extend(bar(&t, a, LIST_BAR, now));
         second.push(Span::styled(format!(" {} ", counted(app, a)), t.subtle()));
+        // Its kind in the kind's colour, as in the sidebar's lanes, then the model.
+        second.push(Span::styled(format!(" {}", a.agent_type), t.role(app.agent_hue(&a.agent_type))));
         second.push(Span::styled(format!(" ◆ {model}"), t.violet()));
         rows.push(on(bg, exact(second, w)));
         rows.push(exact(vec![], w));
@@ -282,8 +284,15 @@ fn details(app: &App, a: &AgentRecord, w: usize, now: Instant) -> Vec<Vec<Span<'
             rows.push(vec![label(""), Span::styled(format!("asked for {asked}: no endpoint serves it"), t.warning())]);
         }
     }
-    let kind = if a.background { format!("background subtask {}", a.id) } else { format!("{} agent", a.agent_type) };
-    rows.push(vec![label("Agent"), Span::raw(kind)]);
+    let hue = t.role(app.agent_hue(&a.agent_type));
+    let kind = if a.background {
+        vec![Span::raw(format!("background subtask {}", a.id))]
+    } else {
+        vec![Span::styled(a.agent_type.clone(), hue.add_modifier(Modifier::BOLD)), Span::raw(" agent")]
+    };
+    let mut agent = vec![label("Agent")];
+    agent.extend(kind);
+    rows.push(agent);
     let n = steps(app, a);
     rows.push(vec![
         label("Time"),
@@ -380,8 +389,16 @@ fn foot(app: &App, a: Option<&AgentRecord>, confirm: Option<&str>) -> Vec<Span<'
 /// (in [`ordered`]'s order), and `confirm` is the question waiting for y/n.
 pub fn draw(app: &App, sel: usize, confirm: Option<&str>, w: usize, room: usize, now: Instant) -> Vec<Line<'static>> {
     let t = app.theme;
-    let border = if t.color { t.accent() } else { Style::default() };
     let agents = ordered(app);
+    // The edge tells how the agents stand, as the sidebar's panes do: the accent while any
+    // runs, vermilion when one failed, sage when all are done. The header says it in words.
+    let any = |s: AgentState| agents.iter().any(|a| a.state == s);
+    let border = match (t.color, any(AgentState::Running), any(AgentState::Failed), any(AgentState::Done)) {
+        (false, ..) => Style::default(),
+        (true, true, ..) | (true, false, false, false) => t.accent(),
+        (true, false, true, _) => t.error(),
+        (true, false, false, true) => t.success(),
+    };
     let sel = sel.min(agents.len().saturating_sub(1));
     let inner = w.saturating_sub(4).max(20);
     // The header: the title, the totals, and on the right the time and the tool calls in all.

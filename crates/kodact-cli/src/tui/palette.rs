@@ -155,6 +155,31 @@ pub const TEAL_TRAIL: [Role; 3] = [
 /// The second companion, plum: third-level headings, quote bars, the third
 /// bullet level, keywords in code, `auto` mode.
 pub const VIOLET: Role = role(0xb9a1e0, 0x5b3fa8, Color::LightBlue, Color::Blue);
+/// The kinds of sub-agent, one colour each (`explore`, `fixer`, `general-purpose`…), so a
+/// glance tells which kind of agent a lane, a row or a mark belongs to. A kind takes the
+/// next colour as it first runs in the session and keeps it. They sit apart from the brand
+/// (which means "needs you") and from the state colours (sage done, ochre warning, vermilion
+/// failed), and alternate cool and warm so neighbours differ. A colour only names the kind:
+/// every state also has its own mark, so 16-colour terminals, where some of these meet the
+/// other roles, lose nothing.
+pub const AGENT_HUES: [Role; 5] = [
+    // Prussian sky.
+    role(0x7fa7e8, 0x2a5596, Color::LightBlue, Color::Blue),
+    // Moss.
+    role(0xb5c46e, 0x56651c, Color::Yellow, Color::Yellow),
+    // Plum.
+    role(0xb9a1e0, 0x5b3fa8, Color::Magenta, Color::Magenta),
+    // Sea-glass.
+    role(0x6cc4b4, 0x0e6e62, Color::LightCyan, Color::Cyan),
+    // Orchid.
+    role(0xd894d0, 0x8a2f80, Color::LightMagenta, Color::Magenta),
+];
+
+/// The colour of the `i`th kind of agent the session ran: after the fifth, they come round again.
+pub fn agent_hue(i: usize) -> Role {
+    AGENT_HUES[i % AGENT_HUES.len()]
+}
+
 /// Inline code: warm sand, apart from the rose of the brand and the blue of links.
 pub const CODE: Role = role(0xe6c99a, 0x8a5a1c, Color::LightYellow, Color::Yellow);
 /// The model's words: a soft paper, a step below the person's own, so long
@@ -353,6 +378,34 @@ mod tests {
         }
         assert_ne!(BRAND.ansi_dark, DANGER.ansi_dark);
         assert_ne!(BRAND.ansi_light, DANGER.ansi_light);
+    }
+
+    #[test]
+    fn agent_colours_read_and_stay_apart() {
+        let apart = |a: u32, b: u32| {
+            let ((ha, _), (hb, _)) = (hue_light(a), hue_light(b));
+            (ha - hb).abs().min(360.0 - (ha - hb).abs())
+        };
+        let page = (0x0b0c0e, 0xffffff);
+        let panel = (PROMPT_BG.dark, PROMPT_BG.light);
+        for (i, h) in AGENT_HUES.iter().enumerate() {
+            for (bg_dark, bg_light) in [page, panel] {
+                assert!(contrast(h.dark, bg_dark) >= 4.5, "{:06x} on {bg_dark:06x}", h.dark);
+                assert!(contrast(h.light, bg_light) >= 4.5, "{:06x} on {bg_light:06x}", h.light);
+            }
+            // Never the brand (it needs you) nor a state (done, warning, failed).
+            for other in [BRAND, DANGER, WARNING, SUCCESS] {
+                for (a, b) in [(h.dark, other.dark), (h.light, other.light)] {
+                    assert!(apart(a, b) >= 25.0, "{a:06x} and {b:06x} are {:.0}° apart", apart(a, b));
+                }
+            }
+            // And never each other.
+            for g in &AGENT_HUES[i + 1..] {
+                assert!(apart(h.dark, g.dark) >= 30.0, "{:06x} and {:06x}", h.dark, g.dark);
+                assert!(apart(h.light, g.light) >= 30.0, "{:06x} and {:06x}", h.light, g.light);
+            }
+        }
+        assert_eq!(agent_hue(0), agent_hue(AGENT_HUES.len()), "they come round again");
     }
 
     #[test]

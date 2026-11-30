@@ -308,6 +308,9 @@ pub struct App {
     ran_on: std::collections::HashMap<String, RanOn>,
     /// Every sub-agent of the session, in the order started, for `/manager`.
     pub agent_log: Vec<AgentRecord>,
+    /// Where the latest turn's agents start in [`agent_log`](Self::agent_log): the sidebar's
+    /// lanes show them (and any still running) until the next turn begins.
+    pub agents_from: usize,
     /// The open screen is an action command's answer, to read: typing goes on in the input.
     answer_panel: bool,
     /// Tool calls still running, in call order: their header waits in the live
@@ -474,6 +477,7 @@ impl App {
             calls: Default::default(),
             ran_on: Default::default(),
             agent_log: Vec::new(),
+            agents_from: 0,
             answer_panel: false,
             running: vec![],
             theme,
@@ -961,6 +965,7 @@ impl App {
                     self.busy_since = Some(Instant::now());
                     self.activity = "Running a scheduled task".into();
                     self.first_line = true;
+                    self.agents_from = self.agent_log.len();
                 }
             }
             UiEvent::Idle => {
@@ -1070,6 +1075,7 @@ impl App {
         self.busy_since = Some(Instant::now());
         self.activity = "Working".into();
         self.first_line = true;
+        self.agents_from = self.agent_log.len();
         self.agents_done = 0;
         self.turn_requests = 0;
         self.turn_tokens_from = self.status.session_tokens;
@@ -3162,6 +3168,18 @@ impl App {
         self.manager().is_some() && self.agent_log.iter().any(|a| a.state == AgentState::Running)
     }
 
+    /// The colour of a kind of agent: the next of [`super::palette::AGENT_HUES`] as each kind first
+    /// runs in the session, kept for the rest of it. A kind not seen yet takes the next one.
+    pub fn agent_hue(&self, kind: &str) -> super::palette::Role {
+        let mut seen: Vec<&str> = vec![];
+        for a in &self.agent_log {
+            if !seen.contains(&a.agent_type.as_str()) {
+                seen.push(&a.agent_type);
+            }
+        }
+        super::palette::agent_hue(seen.iter().position(|k| *k == kind).unwrap_or(seen.len()))
+    }
+
     /// The open manager: where the highlighted agent is in `manager::ordered`'s order now, and
     /// the question waiting for y/n, if any.
     pub fn manager(&self) -> Option<(usize, Option<&str>)> {
@@ -3755,6 +3773,72 @@ mod tests {
             is_meta: false,
             parent_tool_use_id: None,
         }));
+    }
+
+    /// The sidebar's agents come as lanes, one a kind, each kind in its own colour for the whole
+    /// session; the pane's edge is dashed while any works and solid once they end, how they ended
+    /// stays until the next turn, and the next turn starts with none.
+    #[test]
+    fn the_sidebar_shows_agents_as_lanes_by_kind() {
+        let side = |a: &App| -> Vec<String> {
+            super::super::sidebar::sidebar(a, 40, 70, Instant::now())
+                .iter()
+                .map(|l| l.spans.iter().map(|s| s.content.as_ref()).collect::<String>())
+                .collect()
+        };
+        let mut a = app();
+        a.front = false;
+        a.submit("split the work".into());
+        for id in ["e1", "e2", "e3"] {
+            task_call(
+                &mut a,
+                id,
+                json!({"subagent_type": "explore", "description": format!("look {id}"), "prompt": "p"}),
+            );
+        }
+        task_call(&mut a, "f1", json!({"subagent_type": "fixer", "description": "patch it", "prompt": "p"}));
+        task_done(&mut a, "e1", "found", false, json!({"status": "completed"}));
+        task_done(&mut a, "e2", "found", false, json!({"status": "completed"}));
+        let rows = side(&a);
+        let all = rows.join("\n");
+        let at = |rows: &[String], want: &str| {
+            rows.iter().position(|r| r.contains(want)).unwrap_or_else(|| panic!("{want}"))
+        };
+        // One lane a kind, in the order they first ran, each with a cell an agent.
+        assert!(at(&rows, "◆ explore") < at(&rows, "◆ fixer"), "{all}");
+        let cells = &rows[at(&rows, "◆ explore") + 1];
+        assert!(cells.contains("✓ ✓ ") && cells.contains("2/3"), "{cells}\n{all}");
+        assert!(rows[at(&rows, "◆ fixer") + 1].contains("0/1"), "{all}");
+        // Only the agents at work are listed by name, with their steps.
+        assert!(all.contains("look e3") && !all.contains("look e1"), "{all}");
+        assert!(rows[at(&rows, "Agents")].contains("2 running"), "{all}");
+        // At work: the Agents pane's edge is dashed.
+        let top = &rows[at(&rows, "Agents")];
+        assert!(top.contains('╌') && rows[at(&rows, "◆ explore")].starts_with('┆'), "{top}");
+        // Each kind keeps its colour, and the kinds differ.
+        let (explore, fixer) = (a.agent_hue("explore"), a.agent_hue("fixer"));
+        assert_ne!(explore, fixer);
+        let colour = a.theme.role(explore).fg;
+        let lane = &super::super::sidebar::sidebar(&a, 40, 70, Instant::now())[at(&rows, "◆ explore")];
+        assert!(lane.spans.iter().any(|s| s.content.as_ref() == "explore" && s.style.fg == colour));
+
+        // They end, one failed: the lanes stay with how they ended, the edge solid.
+        task_done(&mut a, "e3", "found", false, json!({"status": "completed"}));
+        task_done(&mut a, "f1", "FAILED: no file", true, json!({"status": "failed"}));
+        a.on_event(UiEvent::Idle);
+        let rows = side(&a);
+        let all = rows.join("\n");
+        assert!(rows[at(&rows, "Agents")].contains("1 failed"), "{all}");
+        assert!(rows[at(&rows, "◆ fixer")].contains("1 failed") && all.contains("✗ patch it"), "{all}");
+        assert!(rows[at(&rows, "◆ explore") + 1].contains("3/3"), "{all}");
+        assert!(!rows[at(&rows, "Agents")].contains('╌'), "the edge is solid once they end\n{all}");
+
+        // The next turn starts with none; a kind keeps its colour when it runs again.
+        a.submit("and now the docs".into());
+        assert!(!side(&a).join("\n").contains("Agents"));
+        task_call(&mut a, "f2", json!({"subagent_type": "fixer", "description": "patch docs", "prompt": "p"}));
+        assert_eq!(a.agent_hue("fixer"), fixer);
+        assert!(side(&a).join("\n").contains("◆ fixer"));
     }
 
     /// `/manager` shows every agent, running first, the highlighted one's details beside the

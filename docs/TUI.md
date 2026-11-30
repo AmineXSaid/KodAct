@@ -492,9 +492,21 @@ with `{"text", "cwd"}`:
     lists them, then only the skills this session used, the latest first,
     `▸ verify  ×2`; a skill counts as used when the model or a sub-agent calls
     it, or when you type it as `/name`;
-  - **Agents** (`2 running`), only while sub-agents run: each with what it
-    was asked and its step count, then its kind and how long it has run, and
-    its last 3 steps as a tree;
+  - **Agents** (`2 running`, `1 failed`, `4/4 done ✓`): the latest turn's
+    sub-agents (and any older one still running, a `/subtask`) as **lanes**,
+    one per kind (`explore`, `fixer`, `general-purpose`…), in the order the
+    kinds first ran. A lane is headed `◆ explore` in the kind's colour with
+    how long its oldest agent at work has run (or `3 done`, `1 failed`); under
+    it a cell per agent (filling while it works, `✓` done, `✗` failed, `■`
+    stopped, `+N` when they don't fit) and a bar of how many finished,
+    `6/8`. Then the agents at work, up to 3 a lane, each with what it was
+    asked and its steps (the last agent when none works), and a lone agent at
+    work its last 3 steps as a tree. The lanes stay, with how they ended,
+    until the next turn starts. **Each kind keeps one colour for the session**
+    (`palette::AGENT_HUES`: sky, moss, plum, sea-glass, orchid, then round
+    again), the same in `/manager`; the colours sit apart from the brand and
+    from the state colours, and every state keeps its own mark, so the colour
+    only names the kind;
   - the folder and the branch in the session pane under its title.
 
   Work in flight has a mark that fills: a braille cell that fills from the
@@ -505,15 +517,21 @@ with `{"text", "cwd"}`:
   context gauge uses the same cell, filled to how much is used, and the
   sidebar adds a bar under it that fills left to right, dot by dot. A finished state
   is still: `●` connected, `✓` done. Every state has a word or a shape as
-  well as a colour. Each section is a pane: a rounded hairline box on the
-  window's own background, its name and count set into the top border
-  (`╭─ Plan ──── 1/4 ─╮`), the session's title in a pane named `session`; a
+  well as a colour. Each section is a pane: a rounded box on the window's own
+  background, its name and count set into the top border
+  (`╭─ Plan ──── 1/4 ─╮`), the session's title in a pane named `session`.
+  **A pane's edge tells what its work is doing** (`PaneState`): a hairline at
+  rest; dashed in the accent (`╭╌ Agents ╌╌╮`, `┆`) while its work is in flight
+  (the plan while the turn runs a step, the agents while any runs); sage when
+  done (the plan all `✓`, heading `3/3 ✓`; every agent done); vermilion when
+  an agent failed (heading `1 failed`). The dashes are a shape as well as a
+  colour, and done or failed is also said in the heading. A
   pane with nothing under its heading says `none used yet`. The sidebar is a
   quarter of the window, 34 to 46 columns, and its panes are drawn at that
   width each frame, so resizing redraws them whole. A pane shows whole or not
   at all: short of room, the blank rows between panes go first. The sidebar fills the window: with room to spare every
   section shows in full; short of room the lowest sections tighten first
-  (a sub-agent keeps only its latest step, the skills their five latest, a
+  (an agents lane takes one row, `◆ explore ✓ ✓ ⣤ 2/3`, and one for its latest step, the skills their five latest, a
   long plan step two rows), then give way, lowest first: agents, skills,
   MCP, context. The plan never gives way. Never on the welcome page,
   inline, or on a narrower window.
@@ -709,11 +727,13 @@ The screens:
   the right; narrower, the details go under the list. Each agent takes two
   rows: its state (a spinner while it runs), `bg` for a background one
   (`/subtask`), its description and time; then its progress bar, what it
-  counts, and `◆ model`. The highlighted one sits on the wine tint with an
+  counts, its kind in the kind's colour (as in the sidebar's lanes) and
+  `◆ model`. The box's edge follows the agents: the accent while any runs,
+  vermilion when one failed, sage when all are done. The highlighted one sits on the wine tint with an
   accent edge, and the highlight stays on that agent when the list reorders
   (one that finishes moves below the running ones). The details: its name and
   a filled state pill; model and endpoint (and the model asked for when no
-  endpoint served it), the kind of agent, time and tool calls; a wide bar;
+  endpoint served it), the kind of agent in its colour, time and tool calls; a wide bar;
   its steps as they come (the latest with the spinner while it runs); its
   report, or why it failed, in red; its branch. **Bars** are a heavy line
   `━` for what is done on a light track `─`, so an agent with nothing done

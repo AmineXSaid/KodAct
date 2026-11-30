@@ -2565,7 +2565,9 @@ mod tests {
         sidebar(a, SIDEBAR_W as usize, h, now)
             .iter()
             .map(|l| {
+                // A pane at work has a dashed edge: read it as a solid one.
                 let r = l.spans.iter().map(|s| s.content.as_ref()).collect::<String>();
+                let r = r.replace('╌', "─").replace('┆', "│");
                 let r = r.trim();
                 if let Some(top) = r.strip_prefix("╭─ ").and_then(|t| t.strip_suffix("─╮")) {
                     top.replace('─', " ").trim_end().to_string()
@@ -2618,9 +2620,17 @@ mod tests {
         let a = busy_session(now);
         for w in [SIDEBAR_W as usize, 40, SIDEBAR_MAX_W as usize] {
             for h in 8..=60 {
+                // Dashed edges (a pane at work) read as solid ones.
                 let rows: Vec<String> = sidebar(&a, w, h, now)
                     .iter()
-                    .map(|l| l.spans.iter().map(|s| s.content.as_ref()).collect::<String>())
+                    .map(|l| {
+                        l.spans
+                            .iter()
+                            .map(|s| s.content.as_ref())
+                            .collect::<String>()
+                            .replace('╌', "─")
+                            .replace('┆', "│")
+                    })
                     .collect();
                 let all = rows.join("\n");
                 assert_eq!(rows.len(), h, "{w}x{h}: the sidebar fills its height\n{all}");
@@ -2683,7 +2693,9 @@ mod tests {
         // The sub-agent: what it was asked, then its kind, its steps and how long it has
         // run, and with room to spare its latest steps as a tree.
         assert!(rows[at("find the parser")].ends_with("6 steps"), "{all}");
-        assert!(all.contains("Explore · 0s"), "{all}");
+        let lane = &rows[at("◆ Explore")];
+        assert!(lane.ends_with("0s"), "the lane says how long it has run: {lane}\n{all}");
+        assert!(rows[at("◆ Explore") + 1].ends_with("0/1"), "its cells, a bar and how many finished\n{all}");
         assert!(at("├ Searching for \"parse\"") < at("└ Reading src/parse.rs"), "{all}");
         // Short of room, the sections tighten before any gives way: the agent keeps one row
         // for its latest step instead of the tree.
