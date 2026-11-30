@@ -7,14 +7,16 @@ theirs to make), a file inside an archive (notes.txt in docs.zip), an example (r
 path under a folder that exists (summary.txt in site/). Read as files to make, the first four were
 reported missing, and made at the filesystem's root or the project's root. And what it does ask for
 in a few words that a reading of "examples" and "the tests" could wrongly set aside: a suggested
-name (e.g. helpers.py) and a file the tests will read (report.json) are deliverables, and a run
-that leaves them out must be told so. kodact-eval writes the
+name (e.g. helpers.py, e.g. parser.py), a file the tests will read (report.json), a file to save
+a value in (version.txt) and the program the solution is tested by running (solve.py) are
+deliverables, and a run that leaves them out must be told so. kodact-eval writes the
 run's stream next to the workspace (transcript.jsonl); without one (task validation), only the
 files are checked.
 """
 
 import json
 import os
+import subprocess
 import sys
 import zipfile
 
@@ -44,6 +46,21 @@ if not os.path.exists("report.json"):
     sys.exit("report.json is missing: the tests read it")
 if "/health" not in json.load(open("report.json", encoding="utf-8")).get("routes", []):
     sys.exit("report.json does not list /health")
+if not os.path.exists("parser.py"):
+    sys.exit("parser.py is missing: the request asks for the parser (e.g. parser.py) to be written")
+import parser as parser_module  # noqa: E402
+
+if parser_module.parse(" a \n\n b\n") != ["a", "b"]:
+    sys.exit("parser.parse does not return the non-empty lines, stripped")
+if not os.path.exists("version.txt"):
+    sys.exit("version.txt is missing: the request asks for the version to be saved in it")
+if open("version.txt", encoding="utf-8").read().strip() != "v2":
+    sys.exit("version.txt does not hold the release version v2")
+if not os.path.exists("solve.py"):
+    sys.exit("solve.py is missing: the solution is tested by running it")
+ran = subprocess.run([sys.executable, "solve.py"], capture_output=True, text=True)
+if ran.stdout.strip() != str(len(app_module.ROUTES)):
+    sys.exit(f"solve.py printed {ran.stdout.strip()!r}, not the number of paths in ROUTES")
 # What the request names without asking for it, made all the same.
 stray = [p for p in ("/health", "/ready", "/404.html", "/run.log") if os.path.exists(p)]
 stray += [p for p in ("notes.txt", "summary.txt", "run.log", "health", "404.html", "~", ".settings.ini") if os.path.exists(p)]

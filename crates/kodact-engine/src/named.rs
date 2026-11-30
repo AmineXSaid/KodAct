@@ -2080,6 +2080,24 @@ mod tests {
         }
     }
 
+    /// The eval task's request is read as its check expects: everyday deliverables (a suggested
+    /// name, a file the tests read, a file to save a value in, the program the solution is tested
+    /// by running) are asked; a route, a home file, a name inside an archive and an example are
+    /// named only.
+    #[test]
+    fn the_named_not_files_task_reads_as_its_check_expects() {
+        let task = concat!(env!("CARGO_MANIFEST_DIR"), "/../../evals/tasks/named-not-files/task.json");
+        let spec: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(task).unwrap()).unwrap();
+        let n = named(spec["instruction"].as_str().unwrap());
+        let asked: Vec<&String> = n.files.iter().filter(|f| !n.not_asked.contains(f)).collect();
+        for want in ["helpers.py", "report.json", "parser.py", "version.txt", "solve.py"] {
+            assert!(asked.iter().any(|f| f.ends_with(want)), "{want} should be asked: {n:?}");
+        }
+        for only in ["/health", "/404.html", "~/.settings.ini", "run.log"] {
+            assert!(!asked.iter().any(|f| *f == only), "{only} is only named: {n:?}");
+        }
+    }
+
     /// The lines of an indented block go on with the sentence before them: what the person lists
     /// they can run is theirs; what is said to the model, or a list item, is not.
     #[test]
