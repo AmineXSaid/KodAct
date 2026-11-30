@@ -64,8 +64,10 @@ pub(crate) async fn side_request_on(
 }
 
 /// [`side_request_on`] under the limits of [`kodact_api::complete_timed`] (`(first_wait,
-/// think_box)`): the box counts from the first content and an answer that has started is never
-/// cut. `Ok(None)` when a limit ran out first. Without limits, always `Some`.
+/// think_box, hard)`): the box counts from the first content, an answer that has started is cut
+/// only by the outer limit `hard`. `Ok(None)` when a limit ran out first; what streamed by then is
+/// counted toward the session, estimated when the endpoint sent no count. Without limits, always
+/// `Some`.
 pub(crate) async fn side_request_within(
     d: &mut Driver,
     model: &str,
@@ -73,7 +75,7 @@ pub(crate) async fn side_request_within(
     user: String,
     max_tokens: u32,
     cancel: &tokio_util::sync::CancellationToken,
-    limits: Option<(std::time::Duration, std::time::Duration)>,
+    limits: Option<(std::time::Duration, std::time::Duration, std::time::Duration)>,
 ) -> Result<Option<String>, String> {
     let model = model.to_string();
     let req = MessagesRequest {
@@ -95,11 +97,18 @@ pub(crate) async fn side_request_within(
     let provider = d.engine.provider();
     let msg = match limits {
         None => kodact_api::complete(provider.as_ref(), req, cancel).await.map_err(|e| e.to_string())?,
-        Some((wait, think)) => match kodact_api::complete_timed(provider.as_ref(), req, cancel, wait, think).await {
-            Ok(kodact_api::Timed::Done(m)) => m,
-            Ok(kodact_api::Timed::TimedOut(_)) => return Ok(None),
-            Err(e) => return Err(e.to_string()),
-        },
+        Some((wait, think, hard)) => {
+            match kodact_api::complete_timed(provider.as_ref(), req, cancel, wait, think, hard).await {
+                Ok(kodact_api::Timed::Done(m)) => m,
+                Ok(kodact_api::Timed::TimedOut(partial)) => {
+                    if let Some(p) = partial {
+                        d.engine.record_side_usage(&model, &kodact_engine::timed_out_usage(&p));
+                    }
+                    return Ok(None);
+                }
+                Err(e) => return Err(e.to_string()),
+            }
+        }
     };
     d.engine.record_side_usage(&model, &msg.usage);
     Ok(Some(msg.content.iter().filter_map(|b| b.as_text()).collect::<Vec<_>>().join("").trim().to_string()))

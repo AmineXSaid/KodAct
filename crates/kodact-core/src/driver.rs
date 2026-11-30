@@ -1004,12 +1004,15 @@ impl Driver {
             // A verdict that can't be read says nothing about the goal: the check is asked once
             // more, and then the loop pauses instead of sending the model back to work.
             let mut checked = (Verdict::Unclear, String::new());
-            // Each ask has the run's own limits for a reply (the engine's thinking limit as the box,
-            // counted from the first content, twice that to wait for it; an answer that has started
-            // is never cut): a check that takes longer is an unclear verdict, asked again once as
-            // before, never a stall. The ask runs on a child of the turn's token, so a timeout
-            // cancels nothing else.
+            // Each ask has the run's own limits for a reply, as the finish check's first attempt:
+            // the engine's thinking limit as the box, counted from the first content, twice that
+            // to wait for it, and an outer limit on the whole ask that leaves the answer
+            // `CHECK_ANSWER_BOXES` boxes more and cuts even text. A check that takes longer is an
+            // unclear verdict, asked again once as before, never a stall; what it streamed is
+            // counted. The ask runs on a child of the turn's token, so a timeout cancels nothing
+            // else.
             let limit = self.engine.thinking_limit();
+            let hard = limit * (3 + kodact_engine::CHECK_ANSWER_BOXES);
             for _ in 0..2 {
                 let ask = cancel.child_token();
                 let answer = commands::side_request_within(
@@ -1019,7 +1022,7 @@ impl Driver {
                     user.clone(),
                     cap,
                     &ask,
-                    Some((limit * 2, limit)),
+                    Some((limit * 2, limit, hard)),
                 )
                 .await;
                 if cancel.is_cancelled() {
@@ -1028,7 +1031,14 @@ impl Driver {
                 }
                 checked = match answer {
                     Ok(Some(text)) => goal::parse_verdict(&text),
-                    Ok(None) => (Verdict::Unclear, format!("the check ran past its time box of {} s", limit.as_secs())),
+                    Ok(None) => (
+                        Verdict::Unclear,
+                        format!(
+                            "the check ran past its time box of {} s ({} s in all)",
+                            limit.as_secs(),
+                            hard.as_secs()
+                        ),
+                    ),
                     Err(e) => {
                         self.pause("check failed", format!("Goal paused: the goal check failed ({e})."));
                         return false;

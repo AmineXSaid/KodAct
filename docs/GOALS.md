@@ -355,8 +355,12 @@ Each pillar lists what KodAct does about it and what shows that it works.
   - the check of a `verified` Finish, and `/goal`'s, run under the run's own
     time box for a reply: a check that stalls or gives no verdict is asked
     once more for the JSON verdict alone, within a share of the time left,
-    and the claim stands when the second fails; each check records its
-    seconds, tokens and attempts (`finish_check` events);
+    and the claim stands when the second fails; an outer limit on each ask
+    (five boxes, or its share of a quarter of the time left) cuts even an
+    answer's text, so an endpoint that streams its reasoning as text is
+    bounded; a first ask that timed out before anything streamed is asked
+    again with the same wait; each check records its seconds, tokens
+    (estimated for an ask cut short) and attempts (`finish_check` events);
   - an action that can't be undone (rewriting history, deleting data,
     force-pushing) is taken only when the request names it: an unattended run
     says in its summary what more may be needed, the finish check judges the

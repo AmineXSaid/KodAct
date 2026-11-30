@@ -5305,8 +5305,9 @@ async fn a_finish_check_that_fails_twice_leaves_the_claim_standing_and_says_what
 }
 
 /// The finish check's limits count what the model does: a wait for the first content of twice the
-/// run's own reply time, then a box of that time for the reasoning; never more, together, than a
-/// quarter of the time left (docs/goal.md, rule 1: from the run, not a constant).
+/// run's own reply time, then a box of that time for the reasoning, and an outer limit on the
+/// attempt that leaves the answer two boxes more; never more, together, than a quarter of the
+/// time left (docs/goal.md, rule 1: from the run, not a constant).
 #[test]
 fn the_finish_checks_limits_are_the_runs_pace_and_a_share_of_the_time_left() {
     let h = Harness::new(vec![]);
@@ -5316,16 +5317,77 @@ fn the_finish_checks_limits_are_the_runs_pace_and_a_share_of_the_time_left() {
         e.finish_check_boxes()
     };
     let s = Duration::from_secs;
-    // No time limit: (wait, box) = (2, 1) of the run's pace, then (1, 0.5).
-    assert_eq!(boxes(s(120), None), [(s(240), s(120)), (s(120), s(60))]);
-    assert_eq!(boxes(s(10), None), [(s(20), s(10)), (s(10), s(5))]);
+    // No time limit: (wait, box, outer) = (2, 1, 5) of the run's pace, then (1, 0.5, 2.5).
+    assert_eq!(boxes(s(120), None), [(s(240), s(120), s(600)), (s(120), s(60), s(300))]);
+    assert_eq!(boxes(s(10), None), [(s(20), s(10), s(50)), (s(10), s(5), s(25))]);
     // A large budget doesn't shrink them; a small one holds both attempts to a quarter of it.
     let plenty = TimeLimit { started: Instant::now(), total: s(36_000) };
-    assert_eq!(boxes(s(120), Some(plenty)), [(s(240), s(120)), (s(120), s(60))]);
+    assert_eq!(boxes(s(120), Some(plenty)), [(s(240), s(120), s(600)), (s(120), s(60), s(300))]);
     let tight = TimeLimit { started: Instant::now() - s(600), total: s(1_000) };
-    let [(w1, t1), (w2, t2)] = boxes(s(120), Some(tight));
-    assert!(w1 + t1 + w2 + t2 <= s(100) + Duration::from_millis(50), "{w1:?} {t1:?} {w2:?} {t2:?}");
+    let [(w1, t1, h1), (w2, t2, h2)] = boxes(s(120), Some(tight));
+    assert!(h1 + h2 <= s(100) + Duration::from_millis(50), "{h1:?} {h2:?}");
+    assert!(w1 + t1 <= h1 && w2 + t2 <= h2, "{w1:?} {t1:?} {h1:?} {w2:?} {t2:?} {h2:?}");
     assert!(w1 > t1 && t1 > t2 && !t2.is_zero(), "{w1:?} {t1:?} {w2:?} {t2:?}");
+}
+
+/// A first attempt that timed out before anything streamed was still reading its prompt: the
+/// re-ask waits as long, with the outer limit grown to match, within what is left of the budget.
+/// One that had started streaming gets the re-ask's own, shorter limits.
+#[test]
+fn the_re_ask_keeps_the_first_wait_when_nothing_streamed() {
+    let s = Duration::from_secs;
+    let boxes = [(s(240), s(120), s(600)), (s(120), s(60), s(300))];
+    assert_eq!(Engine::finish_check_reask(boxes, true, None, s(240)), (s(240), s(60), s(420)));
+    assert_eq!(Engine::finish_check_reask(boxes, false, None, s(400)), (s(120), s(60), s(300)));
+    // A time limit's budget bounds it: here 100 s of a 400 s budget are left.
+    assert_eq!(Engine::finish_check_reask(boxes, true, Some(s(400)), s(300)), (s(100), s(60), s(100)));
+    assert_eq!(Engine::finish_check_reask(boxes, false, Some(s(400)), s(390)), (s(10), s(10), s(10)));
+}
+
+/// The outer limit cuts even an answer's text: a check whose endpoint streams its reasoning as
+/// plain text, past the attempt's limit, is cut there and asked again, and what it streamed is
+/// counted; the same text inside the limit is read.
+#[tokio::test]
+async fn a_finish_check_streaming_text_past_its_outer_limit_is_cut() {
+    let floor = Duration::from_millis(400);
+    let cfg =
+        move || EngineConfig { autonomous: true, finish_check: true, time_box_floor: floor, ..Default::default() };
+    let met = r#"{"verdict": "met", "evidence": ["`echo ok` printed ok"], "reason": "done"}"#;
+    let not_met = r#"{"verdict": "not_met", "evidence": [], "reason": "out.csv was never written"}"#;
+    let musing = format!("{} {met}", "Weighing the transcript against the request. ".repeat(100));
+    let run = |delay: Duration| {
+        let musing = musing.clone();
+        let h = checked_by(
+            vec![
+                MockTurn::tool("Bash", json!({"command": "echo ok"})),
+                finish_turn("Wrote out.csv."),
+                MockTurn::tool("Bash", json!({"command": "echo fixed"})),
+                finish_turn("Wrote out.csv for real."),
+            ],
+            move |req| {
+                if serde_json::to_string(&req.messages).unwrap().contains("Answer now with only the JSON") {
+                    MockTurn::text(not_met)
+                } else {
+                    MockTurn::text(&musing).with_delay(delay).with_usage(kodact_types::Usage::default())
+                }
+            },
+        );
+        (h, cfg())
+    };
+    // Seven events 340 ms apart: the text starts at 680 ms, inside the 800 ms wait, and ends at
+    // about 2.4 s, past the outer limit of 2 s. Cut there, and asked again.
+    let (h, c) = run(Duration::from_millis(340));
+    let mut e = h.engine_with(c, PermissionMode::BypassPermissions, Arc::new(DenyPrompter), json!({}));
+    let r = e.submit(prompt("Write out.csv.")).await;
+    assert_eq!(r.result.as_deref(), Some("Wrote out.csv for real."), "the re-ask's verdict sent the model back");
+    assert_eq!(check_requests(&h).len(), 2);
+    let events = finish_check_events(&h);
+    assert!(events[0]["output_tokens"].as_u64().unwrap() >= 1000, "what streamed is counted: {}", events[0]);
+    // Fast: the text is read whole, and its verdict stands.
+    let (h, c) = run(Duration::ZERO);
+    let mut e = h.engine_with(c, PermissionMode::BypassPermissions, Arc::new(DenyPrompter), json!({}));
+    assert_eq!(e.submit(prompt("Write out.csv.")).await.result.as_deref(), Some("Wrote out.csv."));
+    assert_eq!(check_requests(&h).len(), 1);
 }
 
 /// A check whose prompt is read slowly, or whose answer streams past the box, is not timed out:

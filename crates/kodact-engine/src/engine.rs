@@ -99,6 +99,10 @@ const TIME_BOX_FLOOR: Duration = Duration::from_secs(120);
 /// The time-box's limit, in usual replies: a reply may think this many times as long as this
 /// run's replies usually take.
 const TIME_BOX_FACTOR: u32 = 3;
+
+/// How many boxes of the finish check's reasoning box its answer may take after the box, within
+/// the outer limit of an attempt ([`Engine::finish_check_boxes`]).
+pub const CHECK_ANSWER_BOXES: u32 = 2;
 /// Replies stopped by the time-box in a row, with no answer or action between them; past it, a
 /// reply runs to its end.
 const MAX_TIME_BOXES: u32 = 2;
@@ -5351,7 +5355,10 @@ impl Engine {
         let check_model = self.cfg.check_model.clone().unwrap_or_else(|| model.to_string());
         let max_tokens = self.side_reply_cap(&check_model, crate::judge::EVALUATOR_PROMPT.len() + user.len());
         let boxes = self.finish_check_boxes();
+        let budget = self.finish_check_budget();
         let started = Instant::now();
+        // The first attempt timed out before any content streamed.
+        let mut nothing_streamed = false;
         let (mut attempts, mut output_tokens) = (0u32, 0u64);
         // The tail of the reasoning of an attempt that ran out of time or gave no verdict.
         let mut notes: Option<String> = None;
@@ -5379,8 +5386,13 @@ impl Engine {
                 carry_reasoning: false,
             };
             let t0 = Instant::now();
-            let (wait, think) = boxes[usize::from(again)];
-            let answer = kodact_api::complete_timed(self.shared.provider.as_ref(), req, cancel, wait, think).await;
+            let (wait, think, hard) = if again {
+                Self::finish_check_reask(boxes, nothing_streamed, budget, started.elapsed())
+            } else {
+                boxes[0]
+            };
+            let answer =
+                kodact_api::complete_timed(self.shared.provider.as_ref(), req, cancel, wait, think, hard).await;
             turn.api_ms += t0.elapsed().as_millis() as u64;
             let record = |verdict: &str, reason: String, extra: Value, secs: f64, tokens: u64| {
                 let mut v = json!({
@@ -5400,15 +5412,19 @@ impl Engine {
                     let seen = partial.as_ref().map(reasoning_tail_and_tokens).unwrap_or_default();
                     output_tokens += seen.1;
                     if let Some(p) = &partial {
-                        self.record_usage(&check_model, &p.usage, turn);
+                        self.record_usage(&check_model, &timed_out_usage(p), turn);
                     }
+                    nothing_streamed = partial.as_ref().is_none_or(|p| p.content.is_empty());
                     notes = seen.0;
                     if again || boxes[1].1.is_zero() {
                         let secs = started.elapsed().as_secs_f64();
                         let reason = format!(
-                            "the check passed its time box ({} s, then {} s of reasoning) without a verdict",
+                            "the check passed its time box ({} s, then {} s of reasoning; at most {} s and {} s \
+                             in all) without a verdict",
                             boxes[0].1.as_secs(),
-                            boxes[1].1.as_secs()
+                            boxes[1].1.as_secs(),
+                            boxes[0].2.as_secs(),
+                            boxes[1].2.as_secs()
                         );
                         self.system_event("verification", record("timeout", reason, json!({}), secs, output_tokens));
                         return None;
@@ -5460,36 +5476,66 @@ impl Engine {
         Some(crate::finish::check_note(&reason))
     }
 
-    /// The limits of the finish check's two attempts, each as (the wait for the first content,
-    /// the box for the reasoning after it). Both count what the model does, as the main loop's
-    /// time-box does: the check's prompt is the whole transcript, uncached, and reading it can take
-    /// minutes on a large window before anything streams, so that time is in the wait, never in
-    /// the box; and once the answer's text has started it runs to its end
-    /// ([`kodact_api::complete_timed`]).
+    /// The limits of the finish check's two attempts, each as (the wait for the first content, the
+    /// box for the reasoning after it, the outer limit on the whole attempt). The wait and the box
+    /// count what the model does, as the main loop's time-box does: the check's prompt is the whole
+    /// transcript, uncached, and reading it can take minutes on a large window before anything
+    /// streams, so that time is in the wait, never in the box. Once the answer's text has started
+    /// only the outer limit applies ([`kodact_api::complete_timed`]): it cuts even text, so an
+    /// endpoint that streams its reasoning as plain text is bounded too.
     ///
     /// The box is [`Self::thinking_limit`], the run's own pace for a reply (so a fast model gets a
-    /// short one and a slow one a long one, never under the floor); the wait is twice that. The
-    /// second attempt, which asks only for the JSON verdict, gets half the box and one box of wait.
-    /// A strong model on a big window reads its prompt in the wait and answers inside the box: the
-    /// limits stay out of its way, and cost nothing on a check that answers. At worst the attempts
-    /// take (2 + 1) + (1 + 0.5) = 4.5 boxes; with a time limit, never more than a quarter of what
-    /// is left of it: the first attempt may use two thirds of that (a third of it box, two thirds
-    /// wait), the second the rest in the same proportion; none when nothing is left for it.
-    pub(crate) fn finish_check_boxes(&self) -> [(Duration, Duration); 2] {
+    /// short one and a slow one a long one, never under the floor); the wait is twice that, and the
+    /// outer limit leaves the answer [`CHECK_ANSWER_BOXES`] boxes more: 2 + 1 + 2 = 5 boxes. The
+    /// second attempt, which asks only for the JSON verdict, has the same proportions on half the
+    /// box: 2.5 boxes; when the first timed out before anything streamed, it waits as long as the
+    /// first did ([`Self::finish_check_reask`]). A strong model on a big window reads its prompt in
+    /// the wait and answers inside the box: the limits stay out of its way, and cost nothing on a
+    /// check that answers. At worst the check takes 5 + 2.5 = 7.5 boxes, or 5 + 4.5 = 9.5 when the
+    /// re-ask keeps the first wait; with a time limit, never more than a quarter of what was left
+    /// of it when the check started ([`Self::finish_check_budget`]): the first attempt's outer
+    /// limit is two thirds of that at most, and the second's what is left of it.
+    pub(crate) fn finish_check_boxes(&self) -> [(Duration, Duration, Duration); 2] {
         let thinking = self.thinking_limit();
-        let mut attempts = [(thinking * 2, thinking), (thinking, thinking / 2)];
-        if let Some(t) = &self.cfg.time_limit {
-            let all = t.remaining() / 4;
+        let at = |think: Duration| (think * 2, think, think * (3 + CHECK_ANSWER_BOXES));
+        let mut attempts = [at(thinking), at(thinking / 2)];
+        if let Some(all) = self.finish_check_budget() {
             let budgets = [all * 2 / 3, all - all * 2 / 3];
-            for ((wait, think), budget) in attempts.iter_mut().zip(budgets) {
-                if *wait + *think > budget {
-                    // The same proportions: a third box, two thirds wait.
-                    *think = budget / 3;
-                    *wait = budget - *think;
+            for (attempt, budget) in attempts.iter_mut().zip(budgets) {
+                if attempt.2 > budget {
+                    // The same proportions within the budget.
+                    *attempt = at(budget / (3 + CHECK_ANSWER_BOXES));
+                    attempt.2 = budget;
                 }
             }
         }
         attempts
+    }
+
+    /// With a time limit, the most the finish check may take in all: a quarter of the time left.
+    fn finish_check_budget(&self) -> Option<Duration> {
+        self.cfg.time_limit.as_ref().map(|t| t.remaining() / 4)
+    }
+
+    /// The limits of the finish check's re-ask, `spent` into the check. A first attempt that timed
+    /// out before any content streamed was still reading its prompt, and the re-ask's prompt is
+    /// the same: it gets the first attempt's wait, not half, with the outer limit grown by the
+    /// difference. Always within what is left of the check's budget.
+    pub(crate) fn finish_check_reask(
+        boxes: [(Duration, Duration, Duration); 2],
+        nothing_streamed: bool,
+        budget: Option<Duration>,
+        spent: Duration,
+    ) -> (Duration, Duration, Duration) {
+        let (mut wait, think, mut hard) = boxes[1];
+        if nothing_streamed && boxes[0].0 > wait {
+            hard += boxes[0].0 - wait;
+            wait = boxes[0].0;
+        }
+        if let Some(budget) = budget {
+            hard = hard.min(budget.saturating_sub(spent));
+        }
+        (wait.min(hard), think.min(hard), hard)
     }
 
     /// The note for an unattended reply that ends in plain text after the turn did work: once a
@@ -5669,15 +5715,22 @@ const REASK_NOTES_CHARS: usize = 4_000;
 /// what streamed in tokens.
 fn reasoning_tail_and_tokens(m: &kodact_types::ApiMessage) -> (Option<String>, u64) {
     let thought = reasoning_of(&m.content);
-    let written: usize = m.content.iter().filter_map(|b| b.as_text()).map(str::len).sum();
-    let tokens = match m.usage.output_tokens {
-        0 => ((thought.len() + written) / kodact_compact::BYTES_PER_TOKEN) as u64,
-        n => n,
-    };
+    let tokens = timed_out_usage(m).output_tokens;
     let chars = thought.chars().count();
     let tail = (!thought.trim().is_empty())
         .then(|| thought.chars().skip(chars.saturating_sub(REASK_NOTES_CHARS)).collect::<String>());
     (tail, tokens)
+}
+
+/// The usage of a reply cut off before its end: the output is what the endpoint counted or an
+/// estimate from what streamed (reasoning and text), whichever is more, since most endpoints send
+/// the count only at the end. A check that timed out is not counted as free.
+pub fn timed_out_usage(m: &kodact_types::ApiMessage) -> Usage {
+    let mut usage = m.usage.clone();
+    let written: usize = m.content.iter().filter_map(|b| b.as_text()).map(str::len).sum();
+    let estimate = ((reasoning_of(&m.content).len() + written) / kodact_compact::BYTES_PER_TOKEN) as u64;
+    usage.output_tokens = usage.output_tokens.max(estimate);
+    usage
 }
 
 /// Two names for one model: equal, or the same once aliases resolve, or one

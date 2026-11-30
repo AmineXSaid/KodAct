@@ -452,21 +452,25 @@ pub enum Timed {
 /// [`complete`] under time limits that count only what the model does, as the agent loop's
 /// time-box does: `first_wait` for the first piece of content to arrive (a long prompt can take
 /// minutes to be read before anything streams), then `think_box` from that piece for the model to
-/// start its answer. Once an answer's text has started it runs to its end, whatever the time: only
-/// the reply cap ends it. A limit that runs out drops the stream and cancels a child of `cancel`
-/// only: the caller's own token, the turn's, is never cancelled by a timeout. The message so far
-/// comes back with it.
+/// start its answer. Once an answer's text has started, only `hard` still applies: a limit on the
+/// whole call, from its start, that cuts even text, so an endpoint that streams its reasoning as
+/// plain text is bounded too. A limit that runs out drops the stream and cancels a child of
+/// `cancel` only: the caller's own token, the turn's, is never cancelled by a timeout. The message
+/// so far comes back with it.
 pub async fn complete_timed(
     provider: &dyn Provider,
     request: MessagesRequest,
     cancel: &CancellationToken,
     first_wait: Duration,
     think_box: Duration,
+    hard: Duration,
 ) -> Result<Timed, ApiError> {
     use futures::StreamExt;
     use kodact_types::{ContentBlock, Delta};
-    // Until the first content arrives: `first_wait`; then `think_box`; then none.
-    let mut deadline = Some(tokio::time::Instant::now() + first_wait);
+    // Until the first content arrives: `first_wait`; then `think_box`; then only `hard`, which
+    // bounds every phase.
+    let hard = tokio::time::Instant::now() + hard;
+    let mut deadline = Some((tokio::time::Instant::now() + first_wait).min(hard));
     let (mut waiting, mut answering) = (true, false);
     let child = cancel.child_token();
     let timeout = |d: Option<tokio::time::Instant>| async move {
@@ -500,7 +504,7 @@ pub async fn complete_timed(
                     && matches!(ev, StreamEvent::ContentBlockStart { .. } | StreamEvent::ContentBlockDelta { .. })
                 {
                     waiting = false;
-                    deadline = Some(tokio::time::Instant::now() + think_box);
+                    deadline = Some((tokio::time::Instant::now() + think_box).min(hard));
                 }
                 let text_starts = match &ev {
                     StreamEvent::ContentBlockStart { content_block, .. } => {
@@ -511,7 +515,7 @@ pub async fn complete_timed(
                 };
                 if text_starts && !answering {
                     answering = true;
-                    deadline = None;
+                    deadline = Some(hard);
                 }
                 acc.push(&ev)?
             }
@@ -941,6 +945,9 @@ mod timed_tests {
         }
     }
 
+    /// An outer limit long enough to stay out of the way of the tests that don't test it.
+    const HARD: Duration = Duration::from_secs(30);
+
     /// A reply inside the box is the whole message; one that runs past it is dropped at the box,
     /// with what streamed, and the caller's token is not cancelled by it.
     #[tokio::test]
@@ -948,32 +955,33 @@ mod timed_tests {
         let cancel = CancellationToken::new();
         let (wait, think) = (Duration::from_secs(5), Duration::from_secs(5));
         let fast = MockProvider::new([MockTurn::text("done")]);
-        match complete_timed(&fast, request(), &cancel, wait, think).await.unwrap() {
+        match complete_timed(&fast, request(), &cancel, wait, think, HARD).await.unwrap() {
             Timed::Done(m) => assert_eq!(m.content[0].as_text(), Some("done")),
             Timed::TimedOut(_) => panic!("a reply with no delay ran out of its box"),
         }
         let slow = MockProvider::new([MockTurn::text("late").with_delay(Duration::from_secs(5))]);
         let t0 = std::time::Instant::now();
-        let out = complete_timed(&slow, request(), &cancel, Duration::from_millis(100), think).await.unwrap();
+        let out = complete_timed(&slow, request(), &cancel, Duration::from_millis(100), think, HARD).await.unwrap();
         assert!(matches!(out, Timed::TimedOut(_)), "{out:?}");
         assert!(t0.elapsed() < Duration::from_secs(2), "{:?}", t0.elapsed());
         assert!(!cancel.is_cancelled(), "a timeout never cancels the caller's token");
         // The caller's own cancellation still ends it as an error.
         cancel.cancel();
         let slow = MockProvider::new([MockTurn::text("late").with_delay(Duration::from_secs(5))]);
-        let out = complete_timed(&slow, request(), &cancel, wait, think).await;
+        let out = complete_timed(&slow, request(), &cancel, wait, think, HARD).await;
         assert!(matches!(out, Err(ApiError::Cancelled)), "{out:?}");
     }
 
-    /// An answer that has started is never cut: its text streams past the box and still comes
-    /// back whole. The box is for the reasoning before it.
+    /// An answer that has started is not cut by the box: its text streams past it and still comes
+    /// back whole, within the outer limit. The box is for the reasoning before it.
     #[tokio::test]
     async fn an_answer_streaming_past_the_box_is_not_cut() {
         let cancel = CancellationToken::new();
         // Six events, 60 ms apart: the text starts at the second and ends at about 360 ms,
         // past a box of 150 ms from the first content.
         let p = MockProvider::new([MockTurn::text("the verdict").with_delay(Duration::from_millis(60))]);
-        let out = complete_timed(&p, request(), &cancel, Duration::from_secs(5), Duration::from_millis(150)).await;
+        let out =
+            complete_timed(&p, request(), &cancel, Duration::from_secs(5), Duration::from_millis(150), HARD).await;
         match out.unwrap() {
             Timed::Done(m) => assert_eq!(m.content[0].as_text(), Some("the verdict")),
             Timed::TimedOut(_) => panic!("the answer was cut while it streamed"),
@@ -983,7 +991,8 @@ mod timed_tests {
         let p =
             MockProvider::new([MockTurn::blocks(vec![thinking], kodact_types::StopReason::EndTurn)
                 .with_delay(Duration::from_millis(60))]);
-        let out = complete_timed(&p, request(), &cancel, Duration::from_secs(5), Duration::from_millis(100)).await;
+        let out =
+            complete_timed(&p, request(), &cancel, Duration::from_secs(5), Duration::from_millis(100), HARD).await;
         assert!(matches!(out.unwrap(), Timed::TimedOut(Some(_))));
     }
 
@@ -1000,7 +1009,7 @@ mod timed_tests {
                 before_stream: Duration::from_millis(before_stream),
                 before_first: Duration::from_millis(before_first),
             };
-            let out = complete_timed(&p, request(), &cancel, Duration::from_secs(3), box_).await.unwrap();
+            let out = complete_timed(&p, request(), &cancel, Duration::from_secs(3), box_, HARD).await.unwrap();
             assert!(matches!(out, Timed::Done(_)), "{before_stream} + {before_first} ms of reading: {out:?}");
         }
         // Past the wait, nothing having arrived: timed out, and not by the box.
@@ -1010,8 +1019,61 @@ mod timed_tests {
             before_first: Duration::from_secs(5),
         };
         let t0 = std::time::Instant::now();
-        let out = complete_timed(&p, request(), &cancel, Duration::from_millis(300), box_).await.unwrap();
+        let out = complete_timed(&p, request(), &cancel, Duration::from_millis(300), box_, HARD).await.unwrap();
         assert!(matches!(out, Timed::TimedOut(None)), "{out:?}");
         assert!(t0.elapsed() >= Duration::from_millis(280) && t0.elapsed() < Duration::from_secs(2));
+    }
+
+    /// The outer limit cuts even text: an endpoint that streams its reasoning as plain answer text
+    /// would otherwise never be bounded once it starts.
+    #[tokio::test]
+    async fn text_streaming_past_the_outer_limit_is_cut() {
+        let cancel = CancellationToken::new();
+        // Six events, 60 ms apart: the text starts at once and ends at about 360 ms.
+        let p = MockProvider::new([MockTurn::text("thinking out loud").with_delay(Duration::from_millis(60))]);
+        let t0 = std::time::Instant::now();
+        let out = complete_timed(
+            &p,
+            request(),
+            &cancel,
+            Duration::from_secs(5),
+            Duration::from_secs(5),
+            Duration::from_millis(150),
+        )
+        .await
+        .unwrap();
+        assert!(matches!(out, Timed::TimedOut(Some(_))), "{out:?}");
+        assert!(t0.elapsed() < Duration::from_millis(330), "{:?}", t0.elapsed());
+        // The same reply inside the outer limit comes back whole.
+        let p = MockProvider::new([MockTurn::text("thinking out loud").with_delay(Duration::from_millis(60))]);
+        let out = complete_timed(&p, request(), &cancel, Duration::from_secs(5), Duration::from_secs(5), HARD).await;
+        assert!(matches!(out.unwrap(), Timed::Done(_)));
+        assert!(!cancel.is_cancelled());
+    }
+
+    /// A slow first event followed by a fast reply is not cut: the outer limit leaves the wait and
+    /// the reply room when they fit in it.
+    #[tokio::test]
+    async fn a_slow_first_event_then_a_fast_reply_is_not_cut() {
+        let cancel = CancellationToken::new();
+        let p = Slow {
+            inner: MockProvider::new([MockTurn::text("the verdict")]),
+            before_stream: Duration::ZERO,
+            before_first: Duration::from_millis(400),
+        };
+        let out = complete_timed(
+            &p,
+            request(),
+            &cancel,
+            Duration::from_secs(1),
+            Duration::from_millis(150),
+            Duration::from_millis(1500),
+        )
+        .await
+        .unwrap();
+        match out {
+            Timed::Done(m) => assert_eq!(m.content[0].as_text(), Some("the verdict")),
+            Timed::TimedOut(_) => panic!("a fast reply after a slow first event was cut"),
+        }
     }
 }

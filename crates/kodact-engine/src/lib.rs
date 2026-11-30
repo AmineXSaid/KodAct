@@ -31,6 +31,7 @@ mod stuck;
 mod textcall;
 pub mod verify;
 
+pub use engine::{timed_out_usage, CHECK_ANSWER_BOXES};
 pub use engine::{
     AgentRegistration, CompactInfo, Engine, EngineConfig, EngineError, EngineHandle, EngineParts, Pricing, PromptPoint,
     Runtime, Steer, TimeLimit, TurnResult, TurnState, FAST_MODE_BETA, STEER_REMINDER,

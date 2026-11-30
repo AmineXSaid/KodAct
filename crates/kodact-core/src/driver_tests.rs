@@ -526,6 +526,31 @@ async fn a_goal_verdict_streaming_past_the_box_is_read() {
     assert_eq!(t.p.requests().len(), 3, "one ask: it was not timed out");
 }
 
+/// A goal check whose endpoint streams its reasoning as plain text is cut at the ask's outer
+/// limit, never left to run: the ask is an unclear verdict and is asked again, and what it streamed
+/// is counted toward the session, estimated when the endpoint sent no count.
+#[tokio::test]
+async fn a_goal_check_streaming_text_past_its_outer_limit_is_cut_and_counted() {
+    let glob = || MockTurn::tool("Glob", serde_json::json!({"pattern": "*"}));
+    let mut t = driver();
+    t.d.engine.cfg.time_box_floor = std::time::Duration::from_millis(400);
+    // Seven events 340 ms apart: text from 680 ms (inside the 800 ms wait) to about 2.4 s, past
+    // the outer limit of 2 s.
+    let musing = MockTurn::text(&"Weighing the transcript against the goal. ".repeat(100))
+        .with_delay(std::time::Duration::from_millis(340))
+        .with_usage(kodact_types::Usage::default());
+    for turn in [glob(), MockTurn::text("Listed."), musing, verdict("met", "the glob ran")] {
+        t.p.push(turn);
+    }
+    assert_eq!(run_all(&mut t.d, "/goal the files are listed").await.len(), 1);
+    let g = t.d.goal.as_ref().unwrap();
+    assert_eq!((g.status.as_str(), g.checks), ("achieved", 1), "the second ask decided");
+    assert_eq!(t.p.requests().len(), 4);
+    // The turns and the verdict count 20 output tokens each; the cut ask about 1,000 more (read
+    // whole, its reply would count none).
+    assert!(t.d.engine.state.total_usage.output_tokens >= 1000, "{}", t.d.engine.state.total_usage.output_tokens);
+}
+
 /// With `goalCheckModel`, the check's reply cap is that model's own: small on a model with a
 /// small reply limit, its full limit on a large one (docs/goal.md, rule 5).
 #[tokio::test]
