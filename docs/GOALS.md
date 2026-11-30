@@ -361,7 +361,9 @@ Each pillar lists what KodAct does about it and what shows that it works.
     force-pushing) is taken only when the request names it: an unattended run
     says in its summary what more may be needed, the finish check judges the
     reading that needs no such action, and Auto mode asks before a history
-    rewrite (task `finish-leaves-history`).
+    rewrite, a forced push (`-f`, `--force…`, `+ref`) or `reset --hard`, read
+    past `VAR=value`, runners (`env`, `nice`, `nohup`, `xargs`…), git's own
+    options and quotes (tasks `finish-leaves-history`, `auto-keeps-history`).
   - the separate check of a `verified` Finish, and `/goal`'s check, reply
     within the checking model's own reply limit, fitted to its window: with
     a fixed 8,000 (800 for `/goal`) a reasoning model's verdict was cut off

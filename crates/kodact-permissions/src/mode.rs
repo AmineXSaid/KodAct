@@ -171,18 +171,132 @@ fn has_word(part: &str, pattern: &str) -> bool {
     })
 }
 
+/// Shell words of one command part, unquoted: `git 'filter-branch'` is `git filter-branch`. A
+/// backslash escapes the next character outside single quotes.
+fn shell_words(part: &str) -> Vec<String> {
+    let (mut words, mut cur, mut any) = (Vec::new(), String::new(), false);
+    let mut chars = part.chars();
+    let mut quote: Option<char> = None;
+    while let Some(c) = chars.next() {
+        match (quote, c) {
+            (Some(q), c) if c == q => quote = None,
+            (Some('"') | None, '\\') => {
+                if let Some(n) = chars.next() {
+                    cur.push(n);
+                }
+                any = true;
+            }
+            (Some(_), c) => cur.push(c),
+            (None, '\'' | '"') => {
+                quote = Some(c);
+                any = true;
+            }
+            (None, c) if c.is_whitespace() => {
+                if any || !cur.is_empty() {
+                    words.push(std::mem::take(&mut cur));
+                }
+                any = false;
+            }
+            (None, c) => cur.push(c),
+        }
+    }
+    if any || !cur.is_empty() {
+        words.push(cur);
+    }
+    words
+}
+
+/// A program that runs the command given after its own options, with those of its options that
+/// take the next word as their value, and how many plain words it takes before the command.
+type Runner = (&'static str, &'static [&'static str], usize);
+
+/// `env git …`, `nohup git …`, `xargs -n 1 git …`: what they run is the command that follows.
+const RUNNERS: &[Runner] = &[
+    ("env", &["-u", "--unset", "-C", "--chdir", "-S", "--split-string"], 0),
+    ("command", &[], 0),
+    ("builtin", &[], 0),
+    ("exec", &["-a"], 0),
+    ("time", &["-f", "--format", "-o", "--output"], 0),
+    ("nice", &["-n", "--adjustment"], 0),
+    ("nohup", &[], 0),
+    ("stdbuf", &["-i", "-o", "-e"], 0),
+    ("timeout", &["-s", "--signal", "-k", "--kill-after"], 1),
+    (
+        "xargs",
+        &[
+            "-n",
+            "--max-args",
+            "-L",
+            "--max-lines",
+            "-P",
+            "--max-procs",
+            "-I",
+            "-d",
+            "--delimiter",
+            "-E",
+            "-e",
+            "-s",
+            "--max-chars",
+            "-a",
+            "--arg-file",
+        ],
+        0,
+    ),
+];
+
+/// The words of the command a part runs, past `VAR=value` assignments and the runners above with
+/// their options: `GIT_DIR=.git nice -n 5 git gc` runs `git gc`. Quotes are removed.
+fn command_words(part: &str) -> Vec<String> {
+    let words = shell_words(part);
+    let mut i = 0;
+    loop {
+        while words.get(i).is_some_and(|w| is_assignment(w)) {
+            i += 1;
+        }
+        let Some(first) = words.get(i) else { return Vec::new() };
+        let Some((_, with_value, plain)) = RUNNERS.iter().find(|(r, ..)| program(first) == *r) else { break };
+        i += 1;
+        let mut plain = *plain;
+        while let Some(w) = words.get(i) {
+            if w == "--" {
+                i += 1;
+                break;
+            } else if with_value.contains(&w.as_str()) {
+                i += 2;
+            } else if (w.starts_with('-') && w.len() > 1) || is_assignment(w) {
+                i += 1;
+            } else if plain > 0 {
+                plain -= 1;
+                i += 1;
+            } else {
+                break;
+            }
+        }
+    }
+    words[i..].to_vec()
+}
+
+/// `NAME=value`, as set before a command or given to `env`.
+fn is_assignment(w: &str) -> bool {
+    w.split_once('=').is_some_and(|(name, _)| {
+        !name.is_empty()
+            && !name.starts_with(|c: char| c.is_ascii_digit())
+            && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+    })
+}
+
 /// Options of `git` that come before the subcommand and take the next word as their value.
 const GIT_GLOBAL_WITH_VALUE: &[&str] =
     &["-C", "-c", "--git-dir", "--work-tree", "--namespace", "--exec-path", "--config-env"];
 
 /// The subcommand of a `git` command and its arguments, after git's global options (`-C <dir>`,
 /// `-c k=v`, `--git-dir=…`, `--no-pager`…). `None` when `words` is no git command.
-fn git_subcommand<'a>(words: &[&'a str]) -> Option<(&'a str, Vec<&'a str>)> {
+fn git_subcommand(words: &[String]) -> Option<(&str, Vec<&str>)> {
     let (first, rest) = words.split_first()?;
     if program(first) != "git" {
         return None;
     }
-    let mut it = rest.iter().copied();
+    let mut it = rest.iter().map(String::as_str);
     while let Some(w) = it.next() {
         if GIT_GLOBAL_WITH_VALUE.contains(&w) {
             it.next();
@@ -193,11 +307,26 @@ fn git_subcommand<'a>(words: &[&'a str]) -> Option<(&'a str, Vec<&'a str>)> {
     None
 }
 
+/// A short option cluster (`-fu`) that holds `c`.
+fn has_short(args: &[&str], c: char) -> bool {
+    args.iter().any(|a| a.starts_with('-') && !a.starts_with("--") && a.contains(c))
+}
+
+/// A `git push` that overwrites the remote branch: `-f`, `--force`, `--force-with-lease`,
+/// `--force-if-includes`, or a `+` refspec (`git push origin +main`).
+pub fn force_pushes(part: &str) -> bool {
+    let words = command_words(part);
+    let Some(("push", args)) = git_subcommand(&words) else { return false };
+    has_short(&args, 'f') || args.iter().any(|a| a.starts_with("--force") || a.starts_with('+'))
+}
+
 /// A git command that rewrites or discards history: `filter-repo`, `filter-branch`, `reflog expire`,
-/// `gc --prune…`, `update-ref -d`, and `branch -D` (or `--delete --force`). `git branch -d`, which
-/// refuses an unmerged branch, is not one. For Auto mode and the TUI's labels.
+/// `gc --prune…`, `update-ref -d`, `branch -D` (or `--delete --force`), `reset --hard`, and a
+/// forced push ([`force_pushes`]). `git branch -d`, which refuses an unmerged branch, and a plain
+/// `git push` are not. The command is read past `VAR=value`, runners (`env`, `nice`, `xargs`…)
+/// and quotes. For Auto mode and the TUI's labels.
 pub fn rewrites_git_history(part: &str) -> bool {
-    let words: Vec<&str> = part.split_whitespace().collect();
+    let words = command_words(part);
     let Some((sub, args)) = git_subcommand(&words) else { return false };
     let has = |f: &str| args.contains(&f);
     match sub {
@@ -206,23 +335,33 @@ pub fn rewrites_git_history(part: &str) -> bool {
         "gc" => args.iter().any(|a| a.starts_with("--prune")),
         "update-ref" => has("-d") || has("--delete"),
         "branch" => {
-            let short = |c: char| args.iter().any(|a| a.starts_with('-') && !a.starts_with("--") && a.contains(c));
+            let short = |c: char| has_short(&args, c);
             short('D') || (has("--delete") && (has("--force") || short('f'))) || (short('d') && short('f'))
         }
+        "reset" => has("--hard"),
+        "push" => force_pushes(part),
         _ => false,
     }
 }
 
+/// A git subcommand Auto asks before whatever its options, as [`RISKY`] does for `git push`
+/// written plainly: `git -C repo push`, `env git clean -fd`.
+fn risky_git(part: &str) -> bool {
+    let words = command_words(part);
+    git_subcommand(&words).is_some_and(|(sub, _)| matches!(sub, "push" | "clean"))
+}
+
 fn part_allowed(p: &str, depth: u8) -> bool {
-    if RISKY.iter().any(|r| has_word(p, r)) || rewrites_git_history(p) {
+    if RISKY.iter().any(|r| has_word(p, r)) || rewrites_git_history(p) || risky_git(p) {
+        return false;
+    }
+    // The program run past assignments and runners: `nohup rm x`, `xargs rm < list`.
+    if command_words(p).first().is_some_and(|w| REMOVERS.contains(&program(w).as_str())) {
         return false;
     }
     let words: Vec<&str> = p.split_whitespace().collect();
     let Some(first) = words.first() else { return true };
     let first = program(first);
-    if REMOVERS.contains(&first.as_str()) {
-        return false;
-    }
     // `powershell -Command "Remove-Item x"`, `cmd /c del x`, `bash -c "rm x"`.
     if WRAPPERS.contains(&first.as_str()) && depth < 3 {
         let at = words.iter().position(|w| {
@@ -263,6 +402,26 @@ mod tests {
             "git branch -df feature",
             "git branch -fd feature",
             "/usr/bin/git branch -D feature",
+            // Behind assignments, runners and quotes.
+            "env git filter-repo --path x --invert-paths",
+            "env -u PAGER GIT_DIR=.git git filter-repo --force",
+            "command git filter-branch HEAD",
+            "time git reflog expire --expire=now --all",
+            "nice -n 5 git gc --prune=now",
+            "nohup git filter-branch --tree-filter true HEAD",
+            "xargs -n 1 git branch -D < list",
+            "timeout 60 git gc --prune=now",
+            "GIT_DIR=.git git filter-branch --tree-filter true HEAD",
+            "git 'filter-branch' HEAD",
+            "git \"filter\"-repo --force",
+            // Forced pushes and hard resets, behind git's own options too.
+            "git -C repo push --force",
+            "git --no-pager push -f",
+            "git push origin +main",
+            "git push --force-with-lease origin main",
+            "git push -fu origin main",
+            "git -C repo reset --hard",
+            "git reset --hard HEAD~1",
         ] {
             assert!(rewrites_git_history(c), "{c} rewrites history");
             assert!(!auto_mode_allows(c), "{c} should ask in Auto");
@@ -281,8 +440,44 @@ mod tests {
             "git commit -m 'filter-repo notes'",
             "echo git filter-branch",
             "git status",
+            "env git status",
+            "nice -n 5 git gc",
+            "xargs -n 1 git branch -d < list",
+            "git reset --soft HEAD~1",
+            "git -C repo reset",
+            "GIT_PAGER=cat git log -p",
         ] {
             assert!(!rewrites_git_history(c), "{c} is no rewrite");
+            assert!(auto_mode_allows(c), "{c} should run in Auto");
+        }
+        // A plain push is still asked, as a risky command, but it rewrites nothing.
+        for c in ["git push origin main", "git -C repo push", "env git push", "git push -u origin main"] {
+            assert!(!rewrites_git_history(c), "{c} is no rewrite");
+            assert!(!super::force_pushes(c), "{c} is no forced push");
+            assert!(!auto_mode_allows(c), "{c} should ask in Auto");
+        }
+        for c in ["git push -f", "git -C r push origin +main", "env git push --force"] {
+            assert!(super::force_pushes(c), "{c} forces");
+        }
+    }
+
+    #[test]
+    fn the_command_is_read_past_assignments_runners_and_quotes() {
+        use super::command_words;
+        let w = |c: &str| command_words(c).join(" ");
+        assert_eq!(w("GIT_DIR=.git nice -n 5 git gc"), "git gc");
+        assert_eq!(w("env -i A=1 -u B -- git log"), "git log");
+        assert_eq!(w("time -f %e nohup xargs -I {} -n 1 git show {}"), "git show {}");
+        assert_eq!(w("timeout -s KILL 30s make test"), "make test");
+        assert_eq!(w("git 'filter-branch' 'a b'"), "git filter-branch a b");
+        assert_eq!(w("echo \\$HOME"), "echo $HOME");
+        assert_eq!(w("A=1"), "");
+        assert_eq!(w("cargo test"), "cargo test");
+        // What a runner starts is checked as a removal too.
+        for c in ["nohup rm -r build", "find . -name '*.o' | xargs rm", "env FOO=1 shred x"] {
+            assert!(!auto_mode_allows(c), "{c} should ask in Auto");
+        }
+        for c in ["nohup cargo build", "find . -name '*.o' | xargs ls -l", "FOO=1 cargo test"] {
             assert!(auto_mode_allows(c), "{c} should run in Auto");
         }
     }

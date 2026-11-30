@@ -211,7 +211,9 @@ pub fn danger_of(tool: &str, input: &Value, cwd: &str) -> Option<String> {
         && (lower.contains("reset --hard") || lower.contains("clean -f") || lower.contains("checkout -- "))
     {
         "discards uncommitted changes"
-    } else if has("git") && lower.contains("push") && (lower.contains("--force") || has("-f")) {
+    } else if (has("git") && lower.contains("push") && (lower.contains("--force") || has("-f")))
+        || kodact_permissions::split_compound(cmd).iter().any(|p| kodact_permissions::force_pushes(p))
+    {
         "rewrites the remote branch"
     } else if kodact_permissions::split_compound(cmd).iter().any(|p| kodact_permissions::rewrites_git_history(p)) {
         "rewrites git history"

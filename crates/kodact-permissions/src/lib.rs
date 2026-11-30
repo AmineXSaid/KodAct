@@ -12,7 +12,7 @@ mod rule;
 mod shell;
 pub mod threat;
 
-pub use mode::{rewrites_git_history, PermissionMode};
+pub use mode::{force_pushes, rewrites_git_history, PermissionMode};
 pub use paths::{is_within, normalize};
 pub use rule::{Rule, RuleError, RuleSpec};
 pub use shell::{split_compound, split_with_separators, Separator};

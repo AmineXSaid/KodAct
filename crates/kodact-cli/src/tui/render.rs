@@ -1674,6 +1674,11 @@ mod tests {
         assert_eq!(d("psql -c 'DROP TABLE users'"), Some("deletes data".into()));
         assert_eq!(d("cargo test"), None);
         assert_eq!(d("git push origin main"), None);
+        assert_eq!(d("git push origin +main"), Some("rewrites the remote branch".into()));
+        assert_eq!(d("git -C repo push -fu origin main"), Some("rewrites the remote branch".into()));
+        assert_eq!(d("git -C repo reset --hard"), Some("discards uncommitted changes".into()));
+        assert_eq!(d("nice -n 5 git gc --prune=now"), Some("rewrites git history".into()));
+        assert_eq!(d("git 'filter-branch' HEAD"), Some("rewrites git history".into()));
         assert_eq!(danger_of("Read", &json!({"file_path": "/x"}), ""), None);
         // Outside the project, said so.
         let out = |c: &str| danger_of("Bash", &json!({ "command": c }), "/home/k/proj");
