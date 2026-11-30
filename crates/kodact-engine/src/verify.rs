@@ -246,35 +246,53 @@ fn runs_changed_script(prog: &str, args: &[String], changed: &[PathBuf]) -> bool
         })
 }
 
-/// The program a file under `/etc/<program>/` configures: `/etc/nginx/conf.d/x.conf` is nginx's.
+/// How a service's configuration under `/etc/<folder>/` is tested or loaded: the programs that
+/// test it with the arguments that do (`nginx -t`, `sshd -T`, `apachectl configtest`, `haproxy
+/// -c`), and the names its service unit has (`systemctl reload nginx`, `service ssh restart`).
+/// Only these: a flag like `-t` means other things elsewhere (`ssh -t`, `make -t`).
+/// A service's folder under `/etc`, the programs that test it, their test arguments, its units.
+type ConfigTest = (&'static str, &'static [&'static str], &'static [&'static str], &'static [&'static str]);
+
+const CONFIG_TESTS: &[ConfigTest] = &[
+    ("nginx", &["nginx"], &["-t", "-T"], &["nginx"]),
+    ("ssh", &["sshd"], &["-t", "-T"], &["ssh", "sshd"]),
+    ("apache2", &["apachectl", "apache2ctl", "apache2"], &["-t", "configtest"], &["apache2", "httpd"]),
+    ("haproxy", &["haproxy"], &["-c"], &["haproxy"]),
+];
+
+/// The folder under the real `/etc` a changed file is in: `/etc/nginx/conf.d/x.conf` is `nginx`. A
+/// copy of a configuration elsewhere in a project (`deploy/etc/nginx/site.conf`) isn't read by the
+/// service, and a file directly in `/etc` has no folder.
 fn etc_program(path: &Path) -> Option<&str> {
-    let mut parts = path.components().map(|c| c.as_os_str().to_str());
-    parts.by_ref().find(|c| *c == Some("etc"))?;
-    let program = parts.next()??;
-    // A file directly in /etc (`/etc/hosts`) has no program of its own.
+    let mut parts = path.components();
+    (parts.next()? == std::path::Component::RootDir).then_some(())?;
+    (parts.next()?.as_os_str() == "etc").then_some(())?;
+    let folder = parts.next()?.as_os_str().to_str()?;
     parts.next()?;
-    Some(program)
+    Some(folder)
 }
 
-/// Is this command part a run of the program a changed `/etc/<program>/…` file configures, in a
-/// form that reads its configuration: `nginx -t`, `nginx -s reload`, `systemctl reload nginx`,
-/// `service nginx restart`? The program only asked about itself (`nginx -v`) is no check.
+/// Is this command part a run of the program a changed `/etc/<folder>/…` file configures, in a
+/// form that reads its configuration ([`CONFIG_TESTS`]), or a reload or restart of its service
+/// (`nginx -s reload`, `systemctl reload nginx`, `service ssh restart`)?
 fn runs_configured_program(w: &[String], changed: &[PathBuf]) -> bool {
     let Some(first) = w.first() else { return false };
     let (prog, args) = (program(first), &w[1..]);
     let has = |a: &str| args.iter().any(|x| x == a);
-    changed.iter().filter_map(|c| etc_program(c)).any(|p| {
-        let named = |x: &String| x == p || *x == format!("{p}.service");
+    changed.iter().filter_map(|c| etc_program(c)).any(|folder| {
+        let Some((_, programs, tests, units)) = CONFIG_TESTS.iter().find(|(f, ..)| *f == folder) else {
+            return false;
+        };
+        let unit = |x: &String| units.iter().any(|u| x == u || *x == format!("{u}.service"));
         match prog {
             "systemctl" => {
                 ["reload", "restart", "reload-or-restart", "try-restart"].iter().any(|v| has(v))
-                    && args.iter().any(named)
+                    && args.iter().any(unit)
             }
-            "service" => {
-                args.first().is_some_and(named) && ["reload", "restart", "force-reload"].iter().any(|v| has(v))
-            }
-            _ if prog == p => {
-                has("-t") || has("-T") || args.windows(2).any(|a| a[0] == "-s" && matches!(a[1].as_str(), "reload"))
+            "service" => args.first().is_some_and(unit) && ["reload", "restart", "force-reload"].iter().any(|v| has(v)),
+            _ if programs.contains(&prog) => {
+                tests.iter().any(|t| has(t))
+                    || (prog == "nginx" && args.windows(2).any(|a| a[0] == "-s" && a[1] == "reload"))
             }
             _ => false,
         }
@@ -1269,10 +1287,12 @@ impl Built {
     }
 }
 
-/// Does `command`, run from `dir`, run a script (`./check.sh`, `python3 tools/compare.py`) whose
-/// text names a changed file ([`references_changed`])? A check that lives in a script is a check
-/// of what it names. Only a text file up to [`MAX_SCRIPT_BYTES`] is read, and only while there
-/// is a changed file to look for; the commands' own `cd`s are followed.
+/// Does `command`, run from `dir`, run a shell script (`./check.sh`, `sh tools/check.sh`) with a
+/// line that names a changed file and is a check as a command would be? A check that lives in a
+/// script is a check of what it names; a script that only copies, archives or shows the file is
+/// none. Scripts of other languages aren't read for lines. Only a text file up to
+/// [`MAX_SCRIPT_BYTES`] is read, and only while there is a changed file to look for; the commands'
+/// own `cd`s are followed.
 pub(crate) fn runs_script_naming(command: &str, dir: &Path, changed: &[PathBuf]) -> bool {
     if changed.is_empty() {
         return false;
@@ -1304,7 +1324,13 @@ pub(crate) fn runs_script_naming(command: &str, dir: &Path, changed: &[PathBuf])
         };
         let Some(path) = script.map(|s| resolve(here, s)) else { continue };
         let small = std::fs::metadata(&path).is_ok_and(|m| m.is_file() && m.len() <= MAX_SCRIPT_BYTES);
-        if small && std::fs::read_to_string(&path).is_ok_and(|text| references_changed(&text, changed)) {
+        let Some(text) = small.then(|| std::fs::read_to_string(&path).ok()).flatten() else { continue };
+        // A shell script counts by its lines: one that names a changed file and is a check as a
+        // command would be (`awk -f rows.awk data`, `./sim cfg.json`), not `cp rows.awk /opt/`.
+        let shebang = text.lines().next().and_then(|l| l.strip_prefix("#!")).and_then(|l| l.split_whitespace().last());
+        let shell =
+            shebang.map(program).is_some_and(is_shell) || is_shell(prog) || path.extension().is_some_and(|e| e == "sh");
+        if shell && text.lines().any(|l| references_changed(l, changed) && is_check(l, &[], changed)) {
             return true;
         }
     }
@@ -1819,46 +1845,56 @@ mod tests {
         }
     }
 
-    /// A script the command runs is a check of the changed file its text names.
+    /// A shell script the command runs is a check of the changed file when one of its lines is a
+    /// check of it, not when it only copies, archives or shows it.
     #[test]
-    fn a_script_naming_a_changed_file_is_a_check_of_it() {
+    fn a_shell_script_with_a_check_line_naming_a_changed_file_is_a_check_of_it() {
         let d = tempfile::tempdir().unwrap();
         let root = d.path();
         std::fs::create_dir(root.join("tools")).unwrap();
-        std::fs::write(root.join("tools/check.sh"), "#!/bin/sh\nawk -f ../rows.awk data.txt | diff - want.txt\n")
-            .unwrap();
-        std::fs::write(root.join("tools/compare.py"), "import subprocess\nsubprocess.run(['awk', '-f', 'rows.awk'])\n")
-            .unwrap();
-        std::fs::write(root.join("tools/unrelated.sh"), "echo hello\n").unwrap();
+        let script = |name: &str, body: &str| std::fs::write(root.join("tools").join(name), body).unwrap();
+        script("check.sh", "#!/bin/sh\nawk -f rows.awk data.txt | diff - want.txt\n");
+        script("plain", "#!/bin/sh\nset -e\n./sim rows.awk\n");
+        script("copy.sh", "#!/bin/sh\ncp rows.awk /opt/\ntar czf out.tgz rows.awk\ncat rows.awk\n");
+        script("show.sh", "#!/bin/sh\necho rows.awk\ngrep -n foo rows.awk\n");
+        script("compare.py", "import subprocess\nsubprocess.run(['awk', '-f', 'rows.awk'])\n");
+        script("unrelated.sh", "echo hello\n");
         let changed = [root.join("rows.awk")];
-        for yes in ["./tools/check.sh", "sh tools/check.sh", "python3 tools/compare.py", "cd tools && ./check.sh"] {
+        for yes in
+            ["./tools/check.sh", "sh tools/check.sh", "bash tools/check.sh", "cd tools && ./check.sh", "./tools/plain"]
+        {
             assert!(runs_script_naming(yes, root, &changed), "{yes}");
         }
         for no in [
+            "./tools/copy.sh",
+            "sh tools/show.sh",
             "./tools/unrelated.sh",
             "./tools/missing.sh",
             "python3 -c 'print(1)'",
             "cat tools/check.sh",
+            // Not a shell script: its lines aren't read.
             "python3 tools/compare.py",
         ] {
-            let changed: &[PathBuf] = if no.ends_with("compare.py") { &[] } else { &changed };
-            assert!(!runs_script_naming(no, root, changed), "{no}");
+            assert!(!runs_script_naming(no, root, &changed), "{no}");
         }
+        // Nothing changed to look for.
+        assert!(!runs_script_naming("./tools/check.sh", root, &[]));
         // A file that names it too large to be a script is not read.
-        std::fs::write(root.join("tools/big.sh"), format!("#rows.awk\n{}", "x".repeat(300 * 1024))).unwrap();
+        script("big.sh", &format!("awk -f rows.awk x\n{}", "x".repeat(300 * 1024)));
         assert!(!runs_script_naming("./tools/big.sh", root, &changed));
         // A script that names another file than the changed one.
         assert!(!runs_script_naming("./tools/check.sh", root, &[root.join("other.awk")]));
     }
 
-    /// A configuration under `/etc/<program>/` is checked by running that program to read it.
+    /// A configuration under the real `/etc/<service>/` is checked by running that service's own
+    /// test, or reloading it; a flag that means something else elsewhere is not one.
     #[test]
-    fn a_config_under_etc_is_checked_by_running_its_program() {
+    fn a_config_under_etc_is_checked_by_its_services_own_test() {
         let none: &[String] = &[];
-        let changed = [PathBuf::from("/etc/nginx/conf.d/site.conf"), PathBuf::from("/etc/hosts")];
+        let nginx = [PathBuf::from("/etc/nginx/conf.d/site.conf"), PathBuf::from("/etc/hosts")];
         for yes in [
             "nginx -t",
-            "sudo nginx -t",
+            "sudo nginx -T",
             "nginx -t && nginx -s reload",
             "nginx -s reload",
             "systemctl reload nginx",
@@ -1866,7 +1902,7 @@ mod tests {
             "service nginx reload",
             "service nginx restart",
         ] {
-            assert!(is_check(yes, none, &changed), "{yes}");
+            assert!(is_check(yes, none, &nginx), "{yes}");
         }
         for no in [
             "nginx -v",
@@ -1878,21 +1914,35 @@ mod tests {
             "service nginx status",
             "apachectl -t",
             "cat /etc/nginx/conf.d/site.conf",
+            "builder -t",
+            "ssh -t user@host ls",
         ] {
-            assert!(!is_check(no, none, &changed), "{no}");
+            assert!(!is_check(no, none, &nginx), "{no}");
         }
-        // Only a file under /etc/<program>/ names a program: not /etc/hosts, not another folder.
-        for no in ["resolver -t", "systemctl reload resolver", "nginx -t"] {
-            assert!(!is_check(no, none, &[PathBuf::from("/etc/hosts")]), "{no}");
+        let ssh = [PathBuf::from("/etc/ssh/sshd_config")];
+        assert!(is_check("sshd -t", none, &ssh));
+        assert!(is_check("sshd -T | grep port", none, &ssh));
+        assert!(is_check("systemctl reload ssh", none, &ssh));
+        assert!(!is_check("ssh -t user@host ls", none, &ssh), "-t means a terminal to ssh");
+        assert!(!is_check("nginx -t", none, &ssh), "another service's test");
+        let apache = [PathBuf::from("/etc/apache2/sites-enabled/a.conf")];
+        for yes in ["apachectl -t", "apache2ctl configtest", "service apache2 reload"] {
+            assert!(is_check(yes, none, &apache), "{yes}");
         }
-        assert!(!is_check("nginx -t", none, &[PathBuf::from("/srv/nginx/site.conf")]));
-        // A program run by its path, from a project's own `etc/<program>/` folder.
-        let own = [PathBuf::from("/work/etc/standin/app.conf")];
-        assert!(is_check("./standin -t", none, &own));
-        assert!(!is_check("./standin", none, &own));
+        assert!(is_check("haproxy -c -f /etc/haproxy/haproxy.cfg", none, &[PathBuf::from("/etc/haproxy/haproxy.cfg")]));
+        // A copy of the configuration elsewhere is not what the service reads, and a program that
+        // isn't in the table has no test here.
+        for other in
+            ["/work/deploy/etc/nginx/site.conf", "/work/etc/builder/rules.mk", "/etc/hosts", "/etc/builder/rules.mk"]
+        {
+            for cmd in ["nginx -t", "builder -t", "systemctl reload nginx"] {
+                assert!(!is_check(cmd, none, &[PathBuf::from(other)]), "{cmd} after {other}");
+            }
+        }
         assert_eq!(etc_program(Path::new("/etc/nginx/nginx.conf")), Some("nginx"));
         assert_eq!(etc_program(Path::new("/etc/hosts")), None);
-        assert_eq!(etc_program(Path::new("/app/etc/x/y.conf")), Some("x"));
+        assert_eq!(etc_program(Path::new("/app/etc/x/y.conf")), None);
+        assert_eq!(etc_program(Path::new("etc/x/y.conf")), None);
     }
 
     #[test]

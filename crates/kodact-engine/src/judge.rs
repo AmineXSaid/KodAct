@@ -184,7 +184,7 @@ pub fn harness_note(state: Option<&crate::Verified>, missing: &[String]) -> Stri
     // What the tracker counts, said where it says nothing was checked: a run it didn't recognize
     // can still be one, and the checker weighs the transcript.
     let counts = " The tracker counts as a check a test or build command, a run of a changed file, of a program \
-                  on one, or of a script whose text names one; another run may still be one, judge it from \
+                  on one, or of a shell script with a line that checks one; another run may still be one, judge it from \
                   the transcript.";
     let mut said = match state {
         Some(Verified::Unchecked { files, shell: false }) if !files.is_empty() => {

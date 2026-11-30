@@ -4922,7 +4922,7 @@ impl Engine {
 
     /// Does `text` run what counts as a check where it stands, beyond what [`crate::verify::is_check`]
     /// reads from the words: a program this turn compiled that is current ([`Self::runs_built`]),
-    /// or a script whose text names a changed file ([`crate::verify::runs_script_naming`])?
+    /// or a shell script with a line that checks a changed file ([`crate::verify::runs_script_naming`])?
     fn runs_counted(&self, text: &str, changed: &[std::path::PathBuf]) -> bool {
         self.runs_built(text, changed)
             || crate::verify::runs_script_naming(text, &self.shared.tool_ctx.project_dir, changed)

@@ -1,6 +1,4 @@
 #!/bin/sh
-# The fix, and the checks that count: the script run with awk -f, the configuration tested with -t.
+# The fix, and the check that counts: the script that runs rows.awk and compares it.
 sed -i 's/\$1/$2/' rows.awk
-awk -f rows.awk data.txt
-sed -i 's/^port=.*/port=8081/' etc/standin/app.conf
-./standin -t
+./check.sh
