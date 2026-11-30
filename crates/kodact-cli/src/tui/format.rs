@@ -529,12 +529,19 @@ pub struct RanOn {
     pub asked_for: Option<String>,
 }
 
+/// Whether two names are the same model: as written (case aside), or once each alias is
+/// resolved (`haiku` and `claude-haiku-4-5`), so a result that names the model by the alias
+/// it was asked by never reads as a switch.
+pub fn same_model(a: &str, b: &str) -> bool {
+    a.trim().eq_ignore_ascii_case(b.trim()) || kodact_api::resolve_model(a) == kodact_api::resolve_model(b)
+}
+
 impl RanOn {
     /// While it runs: the model its call asks for, when it isn't the session's own.
     pub fn asked(input: &Value, session_model: &str) -> Option<RanOn> {
         let asked = input.get("model").and_then(Value::as_str).map(str::trim).filter(|m| !m.is_empty())?;
         let model = kodact_api::resolve_model(asked);
-        (model != session_model).then_some(RanOn { model, endpoint: None, asked_for: None })
+        (!same_model(asked, session_model)).then_some(RanOn { model, endpoint: None, asked_for: None })
     }
 
     /// Once done: what its result says it ran on (`model`, `endpoint`). Shown when that isn't the
@@ -543,8 +550,8 @@ impl RanOn {
         let model = result.get("model").and_then(Value::as_str)?.to_string();
         let endpoint = result.get("endpoint").and_then(Value::as_str).map(str::to_string);
         let asked = input.get("model").and_then(Value::as_str).map(str::trim).filter(|m| !m.is_empty());
-        let asked_for = asked.filter(|a| kodact_api::resolve_model(a) != model).map(str::to_string);
-        (model != session_model || asked_for.is_some()).then_some(RanOn { model, endpoint, asked_for })
+        let asked_for = asked.filter(|a| !same_model(a, &model)).map(str::to_string);
+        (!same_model(&model, session_model) || asked_for.is_some()).then_some(RanOn { model, endpoint, asked_for })
     }
 }
 
@@ -725,6 +732,26 @@ pub(super) fn edit_preview(tool: &str, input: &Value) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::fit_words;
+    use super::{same_model, RanOn};
+    use serde_json::json;
+
+    /// A sub-agent asked for `haiku` whose result names it `haiku` (or its full id) ran where it
+    /// was asked: no `haiku → haiku`. One that ran elsewhere still says so.
+    #[test]
+    fn an_alias_and_its_model_are_the_same_model() {
+        assert!(same_model("haiku", "haiku") && same_model("haiku", "claude-haiku-4-5"));
+        assert!(same_model("Opus", "opus") && !same_model("sonnet", "deep-thinking"));
+        let asked = json!({"model": "haiku"});
+        let as_alias = RanOn::from_result(&asked, &json!({"model": "haiku"}), "deep-thinking").unwrap();
+        assert_eq!(as_alias.asked_for, None, "the badge names the model alone");
+        let as_id = RanOn::from_result(&asked, &json!({"model": "claude-haiku-4-5"}), "deep-thinking").unwrap();
+        assert_eq!(as_id.asked_for, None);
+        let elsewhere = RanOn::from_result(&asked, &json!({"model": "deep-thinking"}), "deep-thinking").unwrap();
+        assert_eq!(elsewhere.asked_for.as_deref(), Some("haiku"), "asked for haiku, ran on deep-thinking");
+        // The session's own model, named by its alias: no badge at all.
+        assert!(RanOn::from_result(&json!({}), &json!({"model": "opus"}), "claude-opus-5-5").is_none());
+        assert!(RanOn::asked(&json!({"model": "opus"}), "claude-opus-5-5").is_none());
+    }
 
     /// A long line is cut after its last whole word, with `…`; a word is cut only when keeping it
     /// whole would lose more than a fifth of the room.
