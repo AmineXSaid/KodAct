@@ -44,10 +44,15 @@ taken (see "Fix, don't fit" below and rule 7 in `docs/goal.md`).
 **Where KodAct stands (three TB2.1 runs on deep-thinking, deepseek-v4-flash
 with a 524,288-token window, one attempt each).** `3ee4c55` twice
 (2026-11-24): 70/89 each; `a4cb8795` (2026-11-27): 75/89. Mean pass@1 71.7/89
-(80.5%), pass@3 78/89. 64 tasks pass in all three runs, 11 fail in all
-three, and 14 vary: the 14 are where a change shows first (the probe set).
-These runs are on an endpoint no public comparison uses, so they place KodAct
-against itself, not yet against other harnesses.
+(80.5%), pass@3 78/89. The tasks whose result changed between the runs are
+where a change shows first: they are the probe set
+(`evals/harbor/probe-set.txt`). It lists 15: the 12 that differ between the
+two runs of `3ee4c55` kept in `jobs/jobs_latest_4.zip`, and 3 more that
+changed in the `a4cb8795` run, whose jobs are not in the repository. The
+count of 14 varying tasks given before is one short of these, so the split
+into tasks that always pass, always fail and vary is checked again once that
+run's jobs are added. These runs are on an endpoint no public comparison uses,
+so they place KodAct against itself, not yet against other harnesses.
 
 **What closes the gap, by failure class.**
 1. *Truthful finishes* (verification pillar): a claim of done is checked
@@ -194,7 +199,7 @@ Each pillar lists what KodAct does about it and what shows that it works.
     429 or an outage is waited out in every run. A spent quota is told from a
     throttle and not retried, and a `retry-after` longer than a retry sleeps
     is taken in full when it fits the run's time, or stated and the turn
-    ends: never shortened to a minute and tried again.
+    ends: never shortened to a minute and tried again;
   - Edit applies a near match instead of failing when one transformation maps
     `old_string` exactly onto one place in the file: trailing whitespace, a
     uniform indentation offset, spaces for the file's tabs (or tabs for its
@@ -203,7 +208,7 @@ Each pillar lists what KodAct does about it and what shows that it works.
     characters; the text it added is written as given, and the result says
     what differed and where (tasks `edit-curly-quotes`, `edit-tabs`). A match
     that is not unique, or a difference no single transformation explains, is
-    not guessed.
+    not guessed;
   - Edit's "not found" error gives the next step:
     - `new_string` already in the file: the edit has most likely been made
       already (a result lost to a crash, a retried call), and nothing is
@@ -211,7 +216,7 @@ Each pillar lists what KodAct does about it and what shows that it works.
     - text that matches except for whitespace, quoted with line numbers;
     - Read's line-number prefixes copied into `old_string`;
     - otherwise the closest window, scored.
-    Ambiguous matches name their lines.
+    Ambiguous matches name their lines;
   - Stuck-loop detection (a call is its tool and input, a Bash call's
     free-text `description` left out): the same failing call three times, the same result
     three times, edits that undo each other, or five failures in a row each
@@ -219,7 +224,7 @@ Each pillar lists what KodAct does about it and what shows that it works.
     repeat goes on. After the first reminder, the same
     failing call to a tool whose result depends only on the call and the
     files (file tools, an unknown tool name) is answered without being run,
-    until something changes; shell, web and MCP calls are only reminded.
+    until something changes; shell, web and MCP calls are only reminded;
   - Truncated output:
     - a tool call cut off by `max_tokens` is answered with an error, not
       sent as a failed turn;
@@ -227,13 +232,13 @@ Each pillar lists what KodAct does about it and what shows that it works.
     - the output cap is raised to 64k for the rest of the turn;
     - no request asks for more reply than the model's window has left after
       its prompt, so endpoints that count the reply against the window don't
-      refuse it; on a large window the cap goes out unchanged.
+      refuse it; on a large window the cap goes out unchanged;
   - A turn the process died in is told on resume: the transcript records
     where each turn starts and ends, so resuming a session whose last turn
     never ended (a kill, a crash, a closed terminal) tells the model which
     tool calls returned nothing and to look at the real state before
     continuing, instead of trusting or repeating them (`system/turn_recovered`).
-    A turn that ended, an interrupt included, says nothing.
+    A turn that ended, an interrupt included, says nothing;
   - A stop doesn't break the machine where a gentler one avoids it: an install
     or removal KodAct stops (KillShell, `/tasks stop`, an interrupt,
     `--max-time`, the end of a sub-agent or of the session) is sent SIGINT and
@@ -271,13 +276,13 @@ Each pillar lists what KodAct does about it and what shows that it works.
   - one reminder per set of changes, and an answer or data file read back
     after its last change counts as checked (task `answer-file`);
   - a program a passing check built (`gcc -o app app.c`) and nothing ran
-    since is asked to run once before the turn ends.
+    since is asked to run once before the turn ends;
   - `"reminders": false` or `KODACT_REMINDERS=0` turns all of KodAct's
     reminders off (this one, the loop guard, the act, attempt, next-step and
     todo reminders, the budget and time wrap-up), for A/B runs against the
-    model alone.
+    model alone;
   - It is on by default; `KODACT_VERIFY=0` turns this one off, and
-    `kodact-eval` records `verify_reminders` per run.
+    `kodact-eval` records `verify_reminders` per run;
   - how the last check ended is not part of the result: `verification.status`
     was removed after recorded runs showed `passed` on work that was wrong
     (a check piped into `tail` ends 0 whatever it did; a check that passes may
@@ -327,7 +332,7 @@ Each pillar lists what KodAct does about it and what shows that it works.
     `verify-built-program`);
   - a file an edit leaves unparseable is said with the edit's result, by the
     language's own parser when installed (`verification.syntaxCheck`;
-    `edit_diagnostics` per run, task `syntax-after-edit`).
+    `edit_diagnostics` per run, task `syntax-after-edit`);
   - language-server diagnostics after edits (`verification.languageServer`,
     off by default until measured): the errors a server reports for the new
     text, in that file and others, within a share of the model's window (task
@@ -367,7 +372,7 @@ Each pillar lists what KodAct does about it and what shows that it works.
     reading that needs no such action, and Auto mode asks before a history
     rewrite, a forced push (`-f`, `--force…`, `+ref`) or `reset --hard`, read
     past `VAR=value`, runners (`env`, `nice`, `nohup`, `xargs`…), git's own
-    options and quotes (tasks `finish-leaves-history`, `auto-keeps-history`).
+    options and quotes (tasks `finish-leaves-history`, `auto-keeps-history`);
   - the separate check of a `verified` Finish, and `/goal`'s check, reply
     within the checking model's own reply limit, fitted to its window: with
     a fixed 8,000 (800 for `/goal`) a reasoning model's verdict was cut off
@@ -444,8 +449,10 @@ Each pillar lists what KodAct does about it and what shows that it works.
   folder's. A name that looks missing is looked for under the folders the
   request names and among the files the turn wrote first, and the note says
   where it was looked for. Replayed on the 89 requests of two runs
-  (`KODACT_REPLAY_JOBS`, the `replay_jobs` test): the false names went and no
-  real deliverable did (task `named-not-files`).
+  (`KODACT_REPLAY_JOBS`, the `replay_jobs` test): the false names went. That
+  real deliverables stay asked is checked for the everyday cases the unit
+  tests and the task `named-not-files` cover (a suggested name, a file the
+  tests read or run, a file to save a value in), not across the replay.
 - **Measured by:** turns per task and invalid-call rate, and false
   missing-file notes.
 
@@ -514,13 +521,13 @@ Each pillar lists what KodAct does about it and what shows that it works.
   - a `-p` run with its prompt given up front ends with its turn: about to
     end with todo items open, it is sent back once (not in a session with a
     person or a host, where stopping to ask is right);
-  - resumable sessions, and unattended headless runs.
+  - resumable sessions, and unattended headless runs;
   - isolated sub-agents: `isolation: "worktree"` on a Task call runs the
     agent in its own git worktree (a copy of HEAD on a new branch under
     `.kodact/worktrees/`), so agents changing files in parallel can't
     overwrite each other or the session's tree. The result names the branch
     and directory when the agent changed something; an untouched copy is
-    removed (task `parallel-plugins`).
+    removed (task `parallel-plugins`);
   - both tools below are opt-in (`tools.notes`, `tools.checkpoint`): they add
     about 1,900 characters to every request, and in the first 79 measured
     runs models called Notes never and Checkpoint twice (docs/goal.md, point 9);
