@@ -286,10 +286,17 @@ with `{"text", "cwd"}`:
     shadow); twice the size only on a first run in a folder (no earlier
     conversation there) from 110 columns, normal size after that, so the
     input leads (without colour the letters alone; under 57 columns the
-    name in one row). "From code to impact, with any model.", the
-    input (at least as wide as the name above it), then, in the panel's
-    text column, one `/resume` line for the last conversation, or on a
-    first run `Try "explain this project" · /init writes KODACT.md for it`.
+    name in one row). "From code to impact, with any model.", under it a
+    legend of what the session can call on, a coloured square and a count
+    each (`■ 5 agents   ■ 14 skills   ■ 2 MCP · 34 tools`: agents orange,
+    skills yellow, servers blue; the model and the branch are left to the
+    panel and the status line), the input (at least as wide as the name
+    above it), then three suggestion cards, each edged in its own colour
+    (blue, orange, lavender) with its title bold, the one with the keyboard
+    in the rose with a wine tint; then the last conversations as a log in a
+    box named `recent` with `[ /resume ]` on its edge, each how long ago and
+    `↺` what it was, the newest marked `›`
+    (`docs/screens/upgrade/08-front.png`).
     An MCP server that failed to start adds one line (`● figma didn't
     start · /mcp`). The status line shows the folder and branch and the
     keys that help now, on the front page too; the version is in

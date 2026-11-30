@@ -1092,6 +1092,8 @@ pub async fn run(prompt: Option<String>, o: Opts) -> Result<i32, Fail> {
         branch: branch.clone(),
         mcp: driver.info.init.mcp_servers.iter().map(|s| (s.name.clone(), s.status.clone())).collect(),
         tools: driver.info.init.tools.len(),
+        agents: driver.info.init.agents.len(),
+        skills: driver.info.init.skills.len(),
         recent: recent.clone(),
         card: None,
     };
@@ -2484,6 +2486,10 @@ mod snapshots {
             endpoint: "gpt.technica-engineering.net".into(),
             folder: "~/KodAct".into(),
             branch: Some("main".into()),
+            mcp: vec![("jira".into(), "connected".into()), ("github".into(), "connected".into())],
+            tools: 34,
+            agents: 5,
+            skills: 14,
             recent: if recent { vec![("fix the token meter".into(), "1m ago".into())] } else { vec![] },
             ..Default::default()
         }
