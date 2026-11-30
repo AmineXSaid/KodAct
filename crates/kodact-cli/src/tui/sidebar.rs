@@ -7,7 +7,7 @@ use ratatui::text::{Line, Span};
 
 use super::app::{AgentState, App};
 use super::palette;
-use super::render::{fit, gauge, is_agent, keep_end, room_left, tokens};
+use super::render::{fit, gauge, keep_end, room_left, tokens};
 use super::text::{self, width as text_width};
 
 /// The sidebar's narrowest width, columns.
@@ -100,16 +100,6 @@ pub fn fill_bar(t: &text::Theme, pct: u8, cells: usize, tone: Style) -> Vec<Span
     vec![Span::styled(lit, tone), Span::styled(track, t.hairline())]
 }
 
-/// How long something has run, for a glance: `41s`, `2m 05s`, `1h 02m`.
-pub(super) fn ran_for(d: Duration) -> String {
-    let s = d.as_secs();
-    match s {
-        0..=59 => format!("{s}s"),
-        60..=3599 => format!("{}m {:02}s", s / 60, s % 60),
-        _ => format!("{}h {:02}m", s / 3600, s % 3600 / 60),
-    }
-}
-
 /// When the UI started: the phase of marks whose work has no start of its own.
 pub(super) fn epoch() -> Instant {
     static AT: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
@@ -164,59 +154,9 @@ impl Edge {
     }
 }
 
-/// One sub-agent as the sidebar shows it, from its record or, before it has one, its call.
-struct Instance {
-    kind: String,
-    asked: String,
-    state: AgentState,
-    since: Instant,
-    steps: usize,
-    step: Option<String>,
-    trail: Vec<String>,
-}
-
-/// The sub-agents the sidebar shows: the latest turn's, and any started before it that still run
-/// (a background subtask), in the order they started.
-fn instances(app: &App) -> Vec<Instance> {
-    let from = app.agents_from.min(app.agent_log.len());
-    let mut out = vec![];
-    for (i, a) in app.agent_log.iter().enumerate() {
-        if i < from && a.state != AgentState::Running {
-            continue;
-        }
-        let run = app.running.iter().find(|r| r.id == a.id);
-        out.push(Instance {
-            kind: a.agent_type.clone(),
-            asked: a.description.clone(),
-            state: a.state,
-            since: run.map(|r| r.since).unwrap_or(a.started),
-            steps: super::manager::steps(app, a),
-            step: run.and_then(|r| r.step.clone()),
-            trail: match run {
-                Some(r) if r.trail.len() >= a.trail.len() => r.trail.clone(),
-                _ => a.trail.clone(),
-            },
-        });
-    }
-    // A call the log hasn't recorded (yet): drawn from the call itself.
-    for r in app.running.iter().filter(|r| is_agent(&r.name) && !app.agent_log.iter().any(|a| a.id == r.id)) {
-        let s = |k: &str| r.input.get(k).and_then(|v| v.as_str()).map(str::trim).filter(|v| !v.is_empty());
-        out.push(Instance {
-            kind: s("subagent_type").unwrap_or("general-purpose").to_string(),
-            asked: s("description").unwrap_or("(no description)").to_string(),
-            state: AgentState::Running,
-            since: r.since,
-            steps: r.steps,
-            step: r.step.clone(),
-            trail: r.trail.clone(),
-        });
-    }
-    out
-}
-
 /// The state of the Agents pane: in flight while any runs, else failed if any failed, else
 /// done; idle when every one was stopped.
-fn agents_state(all: &[Instance]) -> PaneState {
+fn agents_state(all: &[super::board::Instance]) -> PaneState {
     if all.iter().any(|i| i.state == AgentState::Running) {
         PaneState::Working
     } else if all.iter().any(|i| i.state == AgentState::Failed) {
@@ -365,14 +305,14 @@ pub fn sidebar(app: &App, w: usize, h: usize, now: Instant) -> Vec<Line<'static>
         skills
     };
 
-    // The sub-agents of the latest turn as lanes, one a kind, so a dozen agents fit in a few
-    // rows and stay in view after the conversation has scrolled past them, and how they ended
-    // stays in view until the next turn. A lane is headed by its kind in the kind's colour;
-    // under it a cell an agent (filling while it works, ✓ done, ✗ failed, ■ stopped) and a bar
-    // of how many have finished. With room, the agents at work follow, each with what it was
-    // asked (the last one when none works), and a lone agent at work its latest steps as a
-    // tree; short of room, a lane keeps one row for its latest step.
-    let all = instances(app);
+    // The sub-agents of the latest turn, a row a kind, so they stay in view after the
+    // conversation has scrolled past them, and how they ended stays until the next turn (the
+    // board shows them at length while they work). A kind's row: its name in its colour, a
+    // mark an agent (filling while it works, ✓ done, ✗ failed, ■ stopped) and how many
+    // finished. With room, the agents at work follow, each with what it was asked (the last
+    // one when none works), and a lone agent at work its latest steps as a tree; short of
+    // room, a kind keeps one row for its latest step.
+    let all = super::board::instances(app);
     let agent_rows = |full: bool| -> Vec<Line<'static>> {
         let mut rows = vec![];
         if all.is_empty() {
@@ -388,27 +328,11 @@ pub fn sidebar(app: &App, w: usize, h: usize, now: Instant) -> Vec<Line<'static>
             Span::styled(format!("{}/{} done ✓", count(AgentState::Done), all.len()), t.subtle())
         };
         rows.push(heading("Agents", vec![note]));
-        let mut kinds: Vec<&str> = vec![];
-        for i in &all {
-            if !kinds.contains(&i.kind.as_str()) {
-                kinds.push(&i.kind);
-            }
-        }
-        for kind in kinds {
-            let lane: Vec<&Instance> = all.iter().filter(|i| i.kind == kind).collect();
+        for (kind, lane) in super::board::lanes(&all) {
             let hue = t.role(app.agent_hue(kind));
-            let at_work: Vec<&Instance> = lane.iter().copied().filter(|i| i.state == AgentState::Running).collect();
-            let of = |s: AgentState| lane.iter().filter(|i| i.state == s).count();
-            // Its head: the kind, and how long its oldest agent at work has run, or how it ended.
-            let lane_note = match at_work.iter().map(|i| i.since).min() {
-                Some(since) => Span::styled(ran_for(now.saturating_duration_since(since)), t.subtle()),
-                None if of(AgentState::Failed) > 0 => {
-                    Span::styled(format!("{} failed", of(AgentState::Failed)), t.error())
-                }
-                None => Span::styled(format!("{} done", of(AgentState::Done)), t.subtle()),
-            };
-            // A mark an agent, as the lane's agents and their states.
-            let mark = |i: &Instance| -> (&'static str, Style) {
+            let at_work: Vec<&super::board::Instance> =
+                lane.iter().copied().filter(|i| i.state == AgentState::Running).collect();
+            let mark = |i: &super::board::Instance| -> (&'static str, Style) {
                 let ran = now.saturating_duration_since(i.since);
                 match i.state {
                     AgentState::Running => (filling(ran), breathing(&t, hue, ran)),
@@ -417,45 +341,25 @@ pub fn sidebar(app: &App, w: usize, h: usize, now: Instant) -> Vec<Line<'static>
                     AgentState::Stopped => ("■", t.subtle()),
                 }
             };
-            // The cells in `room` columns: a mark an agent, and how many more when they don't fit.
-            let cells = |room: usize| -> Vec<Span<'static>> {
-                let fit_cells = (room / 2).max(1);
-                let mut v = vec![];
-                for i in lane.iter().take(fit_cells) {
-                    let (m, st) = mark(i);
-                    v.push(Span::styled(m, st));
-                    v.push(Span::raw(" "));
-                }
-                if lane.len() > fit_cells {
-                    v.push(Span::styled(format!("+{} ", lane.len() - fit_cells), t.subtle()));
-                }
-                v
-            };
             let (finished, total) = (lane.len() - at_work.len(), lane.len());
             let counted = format!(" {finished}/{total}");
-            let name = Span::styled(kind.to_string(), hue.add_modifier(Modifier::BOLD));
-            if !full {
-                // Short of room, one row: the kind, its cells and how many finished.
-                let head = 2 + text_width(kind) + 1;
-                let mut spans = vec![Span::styled("◆ ", hue), name];
+            let mut spans =
+                vec![Span::styled("◆ ", hue), Span::styled(kind.to_string(), hue.add_modifier(Modifier::BOLD))];
+            spans.push(Span::raw(" "));
+            let fit_cells = (inner.saturating_sub(width_of(&spans) + text_width(&counted) + 3) / 2).max(1);
+            let shown = if total > fit_cells { fit_cells.saturating_sub(1).max(1) } else { total };
+            for i in lane.iter().take(shown) {
+                let (m, st) = mark(i);
+                spans.push(Span::styled(m, st));
                 spans.push(Span::raw(" "));
-                spans.extend(cells(inner.saturating_sub(head + text_width(&counted) + 3)));
-                let gap = inner.saturating_sub(width_of(&spans) + text_width(&counted));
-                spans.push(Span::raw(" ".repeat(gap)));
-                spans.push(Span::styled(counted, t.subtle()));
-                rows.push(Line::from(spans));
-            } else {
-                rows.push(row(Span::styled("◆", hue), kind, hue.add_modifier(Modifier::BOLD), lane_note));
-                // The cells, then a bar of how many have finished and the count, room allowing.
-                let mut spans = vec![Span::raw("  ")];
-                spans.extend(cells(inner.saturating_sub(2 + 6 + text_width(&counted))));
-                let bar = inner.saturating_sub(width_of(&spans) + text_width(&counted));
-                if bar >= 4 {
-                    spans.extend(fill_bar(&t, (finished * 100 / total) as u8, bar, hue));
-                    spans.push(Span::styled(counted, t.subtle()));
-                }
-                rows.push(Line::from(spans));
             }
+            if total > shown {
+                spans.push(Span::styled(format!("+{}", total - shown), t.subtle()));
+            }
+            let gap = inner.saturating_sub(width_of(&spans) + text_width(&counted));
+            spans.push(Span::raw(" ".repeat(gap)));
+            spans.push(Span::styled(counted, t.subtle()));
+            rows.push(Line::from(spans));
             if !full {
                 // One row: the newest agent at work's latest step, else what the last was asked.
                 let latest = match at_work.last() {
@@ -465,7 +369,7 @@ pub fn sidebar(app: &App, w: usize, h: usize, now: Instant) -> Vec<Line<'static>
                 rows.push(Line::from(Span::styled(fit(&format!("  {latest}"), inner), t.subtle())));
                 continue;
             }
-            let listed: Vec<&Instance> =
+            let listed: Vec<&super::board::Instance> =
                 if at_work.is_empty() { lane.last().copied().into_iter().collect() } else { at_work };
             for i in listed.iter().take(LANE_AGENTS) {
                 let (m, st) = mark(i);

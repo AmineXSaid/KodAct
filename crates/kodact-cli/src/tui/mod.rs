@@ -16,6 +16,7 @@
 //! - this module: the terminal, the event loop and prompt history.
 
 pub mod app;
+pub mod board;
 pub mod brand;
 pub mod clipboard;
 pub mod diff;

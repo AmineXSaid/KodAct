@@ -493,20 +493,18 @@ with `{"text", "cwd"}`:
     `▸ verify  ×2`; a skill counts as used when the model or a sub-agent calls
     it, or when you type it as `/name`;
   - **Agents** (`2 running`, `1 failed`, `4/4 done ✓`): the latest turn's
-    sub-agents (and any older one still running, a `/subtask`) as **lanes**,
-    one per kind (`explore`, `fixer`, `general-purpose`…), in the order the
-    kinds first ran. A lane is headed `◆ explore` in the kind's colour with
-    how long its oldest agent at work has run (or `3 done`, `1 failed`); under
-    it a cell per agent (filling while it works, `✓` done, `✗` failed, `■`
-    stopped, `+N` when they don't fit) and a bar of how many finished,
-    `6/8`. Then the agents at work, up to 3 a lane, each with what it was
+    sub-agents (and any older one still running, a `/subtask`), a row per
+    kind in the order the kinds first ran: `◆ explore ✓ ✓ ⣤ ⣀   2/4`, the
+    kind in its colour, a mark an agent (filling while it works, `✓` done,
+    `✗` failed, `■` stopped, `+N` when they don't fit) and how many
+    finished. Then the agents at work, up to 3 a kind, each with what it was
     asked and its steps (the last agent when none works), and a lone agent at
-    work its last 3 steps as a tree. The lanes stay, with how they ended,
-    until the next turn starts. **Each kind keeps one colour for the session**
+    work its last 3 steps as a tree. They stay, with how they ended, until the
+    next turn starts. **Each kind keeps one colour for the session**
     (`palette::AGENT_HUES`: sky, moss, plum, sea-glass, orchid, then round
-    again), the same in `/manager`; the colours sit apart from the brand and
-    from the state colours, and every state keeps its own mark, so the colour
-    only names the kind;
+    again), the same on the board and in `/manager`; the colours sit apart
+    from the brand and the state colours, and every state keeps its own mark,
+    so the colour only names the kind;
   - the folder and the branch in the session pane under its title.
 
   Work in flight has a mark that fills: a braille cell that fills from the
@@ -535,6 +533,32 @@ with `{"text", "cwd"}`:
   long plan step two rows), then give way, lowest first: agents, skills,
   MCP, context. The plan never gives way. Never on the welcome page,
   inline, or on a narrower window.
+- **The agents board** (`tui/board.rs`): while a turn runs that sent work to
+  two or more sub-agents, the live region shows them above the spinner as
+  lanes, one boxed lane per kind (`docs/screens/tui-agents-board.png`):
+  ```
+             » 12 agents · 3 kinds · each in its own context «
+  ╭──────────────────────────────────────────────────────────────────────╮
+  │ explore     [✓] [✓] [✓] [✓] [✓] [✓] [⠋] [⠋]   ████████████████░░░░  75% │
+  │ haiku                                         ● 6/8 agents · scan area 7 │
+  ╰──────────────────────────────────────────────────────────────────────╯
+  ```
+  On the left the kind (bold) and the model its agents run on (in the kind's
+  colour; `model +1` when they differ); then a block per agent, three columns,
+  filled in the kind's colour with `✓` when done, a spinner on a raised
+  surface while it works, vermilion `✗` when it failed, `■` when stopped
+  (`+N` when they don't fit); on the right a solid bar of how far the lane has
+  got (a finished agent counts whole, one at work by its task list) and the
+  percentage, and under it `● 6/8 agents · <the latest step>` while they work,
+  `✓ 8 done · <the first line of the last report>` once done, `✗ 1 failed ·
+  2 done · <why>` when one failed. The lane's edge is the kind's colour while
+  its agents work, sage when all are done, vermilion when one failed. Below 64
+  columns inside a lane the bar and the status go under the blocks. The board
+  takes at most half the window's height: short of room the lanes lose their
+  boxes, then the last kinds are counted (`… 2 more kinds of agent ·
+  /manager`). While it shows, the agents' own running rows stand aside; a turn
+  with one agent keeps that agent's row. Without colour the blocks read
+  `[✓]`, `[⠋]`, `[✗]`, and the bar is `█` on `░`.
 - **Approvals**: a box titled `◆ Approve <tool>?`. A command shows its lines
   and description, an edit its change, and any other tool every argument it
   will be sent (each line of each value). Choices: `Allow once` (y), the

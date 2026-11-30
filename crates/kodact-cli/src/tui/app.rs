@@ -3806,9 +3806,9 @@ mod tests {
         };
         // One lane a kind, in the order they first ran, each with a cell an agent.
         assert!(at(&rows, "◆ explore") < at(&rows, "◆ fixer"), "{all}");
-        let cells = &rows[at(&rows, "◆ explore") + 1];
+        let cells = &rows[at(&rows, "◆ explore")];
         assert!(cells.contains("✓ ✓ ") && cells.contains("2/3"), "{cells}\n{all}");
-        assert!(rows[at(&rows, "◆ fixer") + 1].contains("0/1"), "{all}");
+        assert!(rows[at(&rows, "◆ fixer")].contains("0/1"), "{all}");
         // Only the agents at work are listed by name, with their steps.
         assert!(all.contains("look e3") && !all.contains("look e1"), "{all}");
         assert!(rows[at(&rows, "Agents")].contains("2 running"), "{all}");
@@ -3829,8 +3829,8 @@ mod tests {
         let rows = side(&a);
         let all = rows.join("\n");
         assert!(rows[at(&rows, "Agents")].contains("1 failed"), "{all}");
-        assert!(rows[at(&rows, "◆ fixer")].contains("1 failed") && all.contains("✗ patch it"), "{all}");
-        assert!(rows[at(&rows, "◆ explore") + 1].contains("3/3"), "{all}");
+        assert!(rows[at(&rows, "◆ fixer")].contains("✗") && all.contains("✗ patch it"), "{all}");
+        assert!(rows[at(&rows, "◆ explore")].contains("3/3"), "{all}");
         assert!(!rows[at(&rows, "Agents")].contains('╌'), "the edge is solid once they end\n{all}");
 
         // The next turn starts with none; a kind keeps its colour when it runs again.

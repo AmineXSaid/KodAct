@@ -722,8 +722,14 @@ fn live_view_inner(app: &App, width: u16, max_height: u16, now: Instant, front_b
         let keep = rows.len().saturating_sub(THOUGHT_ROWS);
         live.extend(rows.into_iter().skip(keep));
     }
-    // 2. Tool calls still running, each with its dot turning; then the spinner.
+    // 2. Tool calls still running, each with its dot turning; then the spinner. A turn
+    // that fanned out to two or more agents shows them on the board instead, as lanes.
     let mut spinner = vec![];
+    let board = super::board::shown(app);
+    if board {
+        spinner.push(Line::default());
+        spinner.extend(super::board::draw(app, tw, (max_height as usize) / 2, now));
+    }
     for r in &app.running {
         let ran = now.duration_since(r.since);
         // Asked about and not yet allowed: the dialog shows the command, so no row here.
@@ -731,7 +737,7 @@ fn live_view_inner(app: &App, width: u16, max_height: u16, now: Instant, front_b
             continue;
         }
         // The manager is open: it shows the agents, live; they aren't drawn twice.
-        if is_agent(&r.name) && app.manager().is_some() {
+        if is_agent(&r.name) && (board || app.manager().is_some()) {
             continue;
         }
         let mut spans = if is_agent(&r.name) {
@@ -1436,13 +1442,26 @@ mod tests {
         a.running.push(agent("t2", "Find the config", serde_json::json!({})));
         let (rows, _) = draw(&live_view_at(&a, 100, 20, start + Duration::from_secs(4)), 100);
         let text = rows.join("\n");
+        // Two agents: the board, the lane naming both models, the session's first.
+        let lane = rows.iter().position(|r| r.contains("general-purpose")).unwrap_or_else(|| panic!("{text}"));
+        assert!(
+            rows[lane + 1].contains("kgpt-reasoning-text") || rows[lane + 1].contains("deep-thinking +1"),
+            "{text}"
+        );
+        // One agent alone keeps its row, with the model badge before its time.
+        a.running.remove(1);
+        let (rows, _) = draw(&live_view_at(&a, 100, 20, start + Duration::from_secs(4)), 100);
+        let text = rows.join("\n");
         let row = |what: &str| rows.iter().find(|r| r.contains(what)).cloned().unwrap_or_default();
         assert!(row("Summarize the logs").contains("◆ kgpt-reasoning-text"), "{text}");
-        assert!(!row("Find the config").contains('◆'), "{text}");
         assert!(
             row("Summarize the logs").find('◆') < row("Summarize the logs").find("4s"),
             "badge before the time: {text}"
         );
+        a.running.push(agent("t2", "Find the config", serde_json::json!({})));
+        a.running.remove(0);
+        let (rows, _) = draw(&live_view_at(&a, 100, 20, start + Duration::from_secs(4)), 100);
+        assert!(!rows.iter().find(|r| r.contains("Find the config")).unwrap().contains('◆'));
     }
 
     /// The spinner says the plan's task in progress, as the reference CLI's does: its activeForm,
@@ -2422,16 +2441,16 @@ mod tests {
         let start = a.running[0].since;
         let v = live_view_at(&a, 100, 40, start + Duration::from_millis(250));
         let (rows, _) = draw(&v, 100);
-        let agents: Vec<&String> = rows.iter().filter(|r| r.contains(" running  ")).collect();
-        assert_eq!(agents.len(), 5, "{rows:#?}");
-        assert!(agents.iter().all(|r| !r.contains("Delegating")), "the line below says they're agents: {agents:#?}");
-        assert!(agents[0].ends_with("1 step"), "how many steps: {}", agents[0]);
-        let first = rows.iter().position(|r| r.contains(" running  ")).unwrap();
-        assert_eq!(
-            rows[first + 1].trim(),
-            "└ Reading src/lib.rs",
-            "its latest step under it, from the folder: {rows:#?}"
-        );
+        // Five agents: the board, one lane for their kind, a block an agent, and what the
+        // latest step is, from the folder; no row of its own for each.
+        let all = rows.join("\n");
+        assert!(rows.iter().any(|r| r.contains("» 5 agents · each in its own context «")), "{all}");
+        let lane = rows.iter().find(|r| r.contains("Explore")).expect("the lane");
+        assert_eq!(lane.matches('[').count(), 5, "a block an agent: {lane}");
+        assert!(lane.trim_end_matches(" │").ends_with("0%"), "{lane}");
+        assert!(all.contains("● 0/5 agents · Reading src/lib.rs"), "{all}");
+        assert!(!rows.iter().any(|r| r.contains(" running  ")), "{all}");
+        assert!(!all.contains("Delegating"), "{all}");
         assert!(rows.iter().any(|r| r.contains("Waiting for 5 agents…")), "{rows:#?}");
         assert!(!rows.iter().any(|r| r.contains("Running Task")), "{rows:#?}");
         // The scanner: one row of five blocks, a bright turquoise head sweeping back and forth
@@ -2694,8 +2713,7 @@ mod tests {
         // run, and with room to spare its latest steps as a tree.
         assert!(rows[at("find the parser")].ends_with("6 steps"), "{all}");
         let lane = &rows[at("◆ Explore")];
-        assert!(lane.ends_with("0s"), "the lane says how long it has run: {lane}\n{all}");
-        assert!(rows[at("◆ Explore") + 1].ends_with("0/1"), "its cells, a bar and how many finished\n{all}");
+        assert!(lane.ends_with("0/1"), "a kind's row: its marks and how many finished: {lane}\n{all}");
         assert!(at("├ Searching for \"parse\"") < at("└ Reading src/parse.rs"), "{all}");
         // Short of room, the sections tighten before any gives way: the agent keeps one row
         // for its latest step instead of the tree.
