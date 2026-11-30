@@ -444,8 +444,9 @@ Each pillar lists what KodAct does about it and what shows that it works.
   costs a false "names files that don't exist" note, or files made where
   nobody wanted them. Named, not asked: a path of one part at the root (a
   route, `/health`), a name introduced as an example (`e.g.`, `for example`,
-  `such as`), a name inside an archive the sentence names, and what the
-  person says they can or will do or the tests will do; `~/…` is the home
+  `such as`), a name inside an archive the sentence names or in a git branch
+  ("an index.html file from the main branch"), and what the person says they
+  can or will do or the tests will do; `~/…` is the home
   folder's. A name that looks missing is looked for under the folders the
   request names and among the files the turn wrote first, and the note says
   where it was looked for. Replayed on the 89 requests of two runs

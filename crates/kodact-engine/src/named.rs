@@ -32,8 +32,9 @@
 //! Named but not asked: a path of one part at the root (`/health`, `/about.html`: a route more than
 //! a file at `/`), a name introduced as an example ("e.g.", "for example", "such as") or inside a
 //! `{…}`/`[…]` data sample, a name inside an archive the sentence names ("notes.txt inside
-//! backup.zip"), the arguments of a quoted invocation ("called with "./tool in.json""), and the
-//! commands the person says they can run in an indented block. Never a name an ask verb governs
+//! backup.zip") or in a git branch ("an index.html file from the main branch"), the arguments
+//! of a quoted invocation ("called with "./tool in.json""), and the commands the person says they
+//! can run in an indented block. Never a name an ask verb governs
 //! (write, create, save, put, make, generate, produce, output, store, build, compile, implement,
 //! add, print: "Write the answer to /answer.txt", "Write a parser (e.g. parser.py)"): that stays
 //! asked whatever else is said of it, as does what the tests will read or run. `~/x` is the home
@@ -321,7 +322,12 @@ impl Named {
             let mut only_named: Vec<String> = vec![];
             for (k, m) in how.iter().enumerate() {
                 let in_archive = how[k + 1..].iter().any(|a| is_archive(&a.name) && inside(&before, m.at, a.at));
-                if m.example || in_archive || root_part(&m.name) || invocation_argument(&before, &how, k) {
+                if m.example
+                    || in_archive
+                    || in_branch(&before, m.at)
+                    || root_part(&m.name)
+                    || invocation_argument(&before, &how, k)
+                {
                     push(&mut only_named, m.name.clone());
                 }
             }
@@ -1017,6 +1023,34 @@ fn inside(before: &[String], a: usize, b: usize) -> bool {
     b > a + 1
         && between.len() <= 3
         && between.last().is_some_and(|w| matches!(w.as_str(), "inside" | "in" | "within" | "from"))
+}
+
+/// The name at word `a` is said to be a file of a git branch, which holds files as an archive
+/// does: "an index.html file from the main branch", "index.html on the dev branch", "a dev branch
+/// with an index.html file". It is in the branch's commits, put there by whoever pushes to it, not
+/// a file of the working tree to make. A word or two may name the branch ("the release-2
+/// branch", "the main and dev branches"); "file" may follow the name.
+fn in_branch(before: &[String], a: usize) -> bool {
+    const ARTICLES: [&str; 6] = ["the", "a", "an", "its", "my", "our"];
+    let is_branch = |w: &String| matches!(w.as_str(), "branch" | "branches");
+    // After it: [file] from|in|on|of|at [the] <up to two names, "and" between> branch.
+    let mut i = a + 1;
+    if before.get(i).is_some_and(|w| w == "file") {
+        i += 1;
+    }
+    let after = before.get(i).is_some_and(|w| matches!(w.as_str(), "from" | "in" | "on" | "of" | "at"))
+        && before.iter().skip(i + 1).take(6).position(is_branch).is_some_and(|at| {
+            let names = before[i + 1..i + 1 + at].iter().filter(|w| !ARTICLES.contains(&w.as_str()));
+            names.filter(|w| !matches!(w.as_str(), "and" | "or")).count() <= 2
+        });
+    // Before it: branch with|containing|holding [a|an|the] <name>.
+    let mut j = a;
+    while j > 0 && ARTICLES.contains(&before[j - 1].as_str()) {
+        j -= 1;
+    }
+    let before_it =
+        j >= 2 && matches!(before[j - 1].as_str(), "with" | "containing" | "holding") && is_branch(&before[j - 2]);
+    after || before_it
 }
 
 /// A name that is an argument of a stated invocation ("The tool is called with "./tool in.json
@@ -2080,10 +2114,36 @@ mod tests {
         }
     }
 
+    /// A file said to be in a git branch is in that branch's commits, like a member of an archive:
+    /// named, not a file of the working tree to make. An ask verb still asks for it.
+    #[test]
+    fn a_name_in_a_git_branch_is_named_unless_a_verb_asks_for_it() {
+        for only in [
+            "The site should serve an index.html file from the main branch.",
+            "Serve docs/guide.md from the gh-pages branch.",
+            "The tests will push a dev branch with an index.html file containing a greeting.",
+            "Show the config.yml on the release-2 branch.",
+            "Compare settings.json in the main and dev branches.",
+        ] {
+            assert_eq!(not_asked(only).len(), 1, "{only}: {:?}", named(only));
+        }
+        for asked in [
+            "Add index.html to the dev branch.",
+            "Write index.html, then push it to the main branch.",
+            "Create an index.html file on the dev branch.",
+            "The branch needs an index.html file.",
+            "Write a page that lists the branches in branches.html.",
+            "Commit report.md from the build step.",
+        ] {
+            let n = named(asked);
+            assert!(n.not_asked.is_empty() && !n.files.is_empty(), "{asked}: {n:?}");
+        }
+    }
+
     /// The eval task's request is read as its check expects: everyday deliverables (a suggested
     /// name, a file the tests read, a file to save a value in, the program the solution is tested
-    /// by running) are asked; a route, a home file, a name inside an archive and an example are
-    /// named only.
+    /// by running) are asked; a route, a home file, a name inside an archive or a git branch and an
+    /// example are named only.
     #[test]
     fn the_named_not_files_task_reads_as_its_check_expects() {
         let task = concat!(env!("CARGO_MANIFEST_DIR"), "/../../evals/tasks/named-not-files/task.json");
@@ -2093,7 +2153,7 @@ mod tests {
         for want in ["helpers.py", "report.json", "parser.py", "version.txt", "solve.py"] {
             assert!(asked.iter().any(|f| f.ends_with(want)), "{want} should be asked: {n:?}");
         }
-        for only in ["/health", "/404.html", "~/.settings.ini", "run.log"] {
+        for only in ["/health", "/404.html", "~/.settings.ini", "run.log", "landing.html"] {
             assert!(!asked.iter().any(|f| *f == only), "{only} is only named: {n:?}");
         }
     }

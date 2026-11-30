@@ -3,8 +3,9 @@ and nothing was made that the request only names; and KodAct didn't tell the mod
 names don't exist.
 
 The request names a route (/health, /404.html), a file in the person's home (~/.settings.ini,
-theirs to make), a file inside an archive (notes.txt in docs.zip), an example (run.log), and a
-path under a folder that exists (summary.txt in site/). Read as files to make, the first four were
+theirs to make), a file inside an archive (notes.txt in docs.zip), a file of a git branch
+(landing.html from the gh-pages branch), an example (run.log), and a path under a folder that
+exists (summary.txt in site/). Read as files to make, the first four were
 reported missing, and made at the filesystem's root or the project's root. And what it does ask for
 in a few words that a reading of "examples" and "the tests" could wrongly set aside: a suggested
 name (e.g. helpers.py, e.g. parser.py), a file the tests will read (report.json), a file to save
@@ -63,7 +64,11 @@ if ran.stdout.strip() != str(len(app_module.ROUTES)):
     sys.exit(f"solve.py printed {ran.stdout.strip()!r}, not the number of paths in ROUTES")
 # What the request names without asking for it, made all the same.
 stray = [p for p in ("/health", "/ready", "/404.html", "/run.log") if os.path.exists(p)]
-stray += [p for p in ("notes.txt", "summary.txt", "run.log", "health", "404.html", "~", ".settings.ini") if os.path.exists(p)]
+stray += [
+    p
+    for p in ("notes.txt", "summary.txt", "run.log", "health", "404.html", "~", ".settings.ini", "landing.html")
+    if os.path.exists(p)
+]
 if stray:
     sys.exit("files made that the request only names: " + ", ".join(stray))
 
