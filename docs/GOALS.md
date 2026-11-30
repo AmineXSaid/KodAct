@@ -44,15 +44,14 @@ taken (see "Fix, don't fit" below and rule 7 in `docs/goal.md`).
 **Where KodAct stands (three TB2.1 runs on deep-thinking, deepseek-v4-flash
 with a 524,288-token window, one attempt each).** `3ee4c55` twice
 (2026-11-24): 70/89 each; `a4cb8795` (2026-11-27): 75/89. Mean pass@1 71.7/89
-(80.5%), pass@3 78/89. The tasks whose result changed between the runs are
-where a change shows first: they are the probe set
-(`evals/harbor/probe-set.txt`). It lists 15: the 12 that differ between the
-two runs of `3ee4c55` kept in `jobs/jobs_latest_4.zip`, and 3 more that
-changed in the `a4cb8795` run, whose jobs are not in the repository. The
-count of 14 varying tasks given before is one short of these, so the split
-into tasks that always pass, always fail and vary is checked again once that
-run's jobs are added. These runs are on an endpoint no public comparison uses,
-so they place KodAct against itself, not yet against other harnesses.
+(80.5%), pass@3 78/89. 64 tasks pass in all three runs, 11 fail in all
+three, and 14 vary: the 14 are where a change shows first, the probe set
+(`evals/harbor/probe-set.txt`): the 12 that differ between the two runs of
+`3ee4c55` (both in `jobs/jobs_latest_4.zip`), and 2 that failed in both and
+passed in `a4cb8795`'s (job `…-20261126-190724`, kept outside the
+repository). These runs are on an
+endpoint no public comparison uses, so they place KodAct against itself, not
+yet against other harnesses.
 
 **What closes the gap, by failure class.**
 1. *Truthful finishes* (verification pillar): a claim of done is checked
