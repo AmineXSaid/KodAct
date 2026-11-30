@@ -308,6 +308,12 @@ pub struct App {
     ran_on: std::collections::HashMap<String, RanOn>,
     /// Every sub-agent of the session, in the order started, for `/manager`.
     pub agent_log: Vec<AgentRecord>,
+    /// Where the latest turn's agents start in [`agent_log`](Self::agent_log): the sidebar's
+    /// lanes show them (and any still running) until the next turn begins.
+    pub agents_from: usize,
+    /// What happened in the session, a line an event, for the board's session log: the person's
+    /// prompts, the plan, the agents sent, their steps and how each ended (the latest [`LOG_KEPT`]).
+    pub log: Vec<LogEntry>,
     /// The open screen is an action command's answer, to read: typing goes on in the input.
     answer_panel: bool,
     /// Tool calls still running, in call order: their header waits in the live
@@ -474,6 +480,8 @@ impl App {
             calls: Default::default(),
             ran_on: Default::default(),
             agent_log: Vec::new(),
+            agents_from: 0,
+            log: Vec::new(),
             answer_panel: false,
             running: vec![],
             theme,
@@ -848,28 +856,26 @@ impl App {
                 };
                 let mut spans = vec![Span::styled(format!("{mark} "), st)];
                 spans.extend(self.header(&r.name, &r.input, true));
-                match end {
-                    ToolEnd::Failed => spans.push(Span::styled(" · failed", t.error())),
-                    ToolEnd::Stopped => spans.push(Span::styled(" · stopped", t.dim())),
-                    ToolEnd::Done => {}
-                }
                 Line::from(spans)
             }
         };
         let mut line = line;
-        // A sub-agent on another model says which, and where: before how it ended.
+        // A sub-agent on another model says which, and where: `[ ◆ haiku ]`.
         if let Some(ran) = self.ran_on.remove(&r.id) {
-            let at = line.spans.iter().rposition(|s| s.content.starts_with(" · ")).unwrap_or(line.spans.len());
-            for (i, s) in model_badge(&t, &ran).into_iter().enumerate() {
-                line.spans.insert(at + i, s);
-            }
+            line.spans.extend(model_badge(&t, &ran));
         }
-        // A command keeps how long it ran; its box below holds the command itself.
+        // A command keeps how long it ran, in brackets; its box below holds the command itself.
         let boxed = shell_box(self.look, &r.name, &r.input).is_some();
         if boxed {
-            // Before the word for how it ended: `✗ Run the tests  6.2s · failed`.
-            let at = line.spans.iter().rposition(|s| s.content.starts_with(" · ")).unwrap_or(line.spans.len());
-            line.spans.insert(at, Span::styled(format!("  {}", seconds(r.since.elapsed())), t.subtle()));
+            line.spans.push(Span::styled(format!("  [ {} ]", seconds(r.since.elapsed())), t.subtle()));
+        }
+        // Then how it ended, unless it went well: `[ failed ]`, `[ stopped ]`, never colour alone.
+        if !self.look.plain_steps() && self.look != Look::Glow {
+            match end {
+                ToolEnd::Failed => line.spans.push(Span::styled("  [ failed ]", t.error())),
+                ToolEnd::Stopped => line.spans.push(Span::styled("  [ stopped ]", t.dim())),
+                ToolEnd::Done => {}
+            }
         }
         self.pending.push(line);
         if let Some(rec) = self.agent_log.iter_mut().find(|a| a.id == r.id) {
@@ -961,6 +967,7 @@ impl App {
                     self.busy_since = Some(Instant::now());
                     self.activity = "Running a scheduled task".into();
                     self.first_line = true;
+                    self.agents_from = self.agent_log.len();
                 }
             }
             UiEvent::Idle => {
@@ -1070,6 +1077,9 @@ impl App {
         self.busy_since = Some(Instant::now());
         self.activity = "Working".into();
         self.first_line = true;
+        self.agents_from = self.agent_log.len();
+        let first = text.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or("").to_string();
+        self.logged(LogEntry::new("you", None, &first, "", LogTone::You));
         self.agents_done = 0;
         self.turn_requests = 0;
         self.turn_tokens_from = self.status.session_tokens;
@@ -1101,6 +1111,9 @@ impl App {
             EngineEvent::Assistant { message, parent_tool_use_id: Some(parent), .. } => {
                 // Its task list, for its progress bar in /manager.
                 if let Some(rec) = self.agent_log.iter_mut().find(|a| a.id == parent) {
+                    let u = &message.usage;
+                    rec.read_tokens +=
+                        u.input_tokens + u.output_tokens + u.cache_read_input_tokens + u.cache_creation_input_tokens;
                     if let Some(t) = message.content.iter().rev().find_map(|b| match b {
                         ContentBlock::ToolUse { name, input, .. } if name == "TodoWrite" => todo_counts(input),
                         _ => None,
@@ -1108,6 +1121,8 @@ impl App {
                         rec.todos = Some(t);
                     }
                 }
+                // Its steps, for the session log once its row has them.
+                let mut steps: Vec<(String, &'static str)> = vec![];
                 if let Some(r) = self.running.iter_mut().find(|r| r.id == parent) {
                     for b in &message.content {
                         if let ContentBlock::ToolUse { name, input, .. } = b {
@@ -1115,9 +1130,19 @@ impl App {
                             let words: String = header.iter().map(|s| s.content.as_ref()).collect();
                             r.step = Some(words.clone());
                             r.steps += 1;
-                            r.trail.push(words);
+                            r.trail.push(words.clone());
+                            steps.push((words, tool_tag(name)));
                         }
                     }
+                }
+                let kind = self
+                    .agent_log
+                    .iter()
+                    .find(|a| a.id == parent)
+                    .map(|a| a.agent_type.clone())
+                    .unwrap_or_else(|| "agent".into());
+                for (words, tag) in steps {
+                    self.logged(LogEntry::new(&kind, Some(&kind), &words, tag, LogTone::Quiet));
                 }
                 // A skill a sub-agent used is used in this session too.
                 for b in &message.content {
@@ -1207,6 +1232,13 @@ impl App {
                         if name == "TodoWrite" {
                             self.todos = todo_items(input);
                             self.todo_active = active_task(input);
+                            let done = self.todos.iter().filter(|(st, _)| st == "completed").count();
+                            let what = match &self.todo_active {
+                                Some(a) => format!("plan {done}/{} · {a}", self.todos.len()),
+                                None => format!("plan {done}/{}", self.todos.len()),
+                            };
+                            let who = self.main_name();
+                            self.logged(LogEntry::new(&who, None, &what, "plan", LogTone::Plan));
                         }
                         if let Some(skill) = skill_of(name, input) {
                             self.used_skill(&skill);
@@ -1223,8 +1255,22 @@ impl App {
                         ContentBlock::ToolUse { name, .. } if self.focus => self.activity = format!("Running {name}"),
                         ContentBlock::ToolUse { id, name, input, .. } => {
                             self.calls.insert(id.clone(), (name.clone(), input.clone()));
+                            let who = self.main_name();
                             if is_agent_tool(name) {
-                                self.agent_log.push(AgentRecord::started(id, input));
+                                let mut rec = AgentRecord::started(id, input);
+                                rec.plan_step =
+                                    self.todos.iter().find(|(st, _)| st == "in_progress").map(|(_, c)| c.clone());
+                                let what = format!("Task({}) · {}", rec.agent_type, rec.description);
+                                let kind = rec.agent_type.clone();
+                                self.agent_log.push(rec);
+                                self.logged(LogEntry::new(&who, Some(&kind), &what, "spawn", LogTone::Spawn));
+                            } else if name != "TodoWrite" {
+                                let words: String =
+                                    relative_spans(tool_header(&self.theme, name, input, false), &self.status.cwd)
+                                        .iter()
+                                        .map(|s| s.content.as_ref())
+                                        .collect();
+                                self.logged(LogEntry::new(&who, None, &words, tool_tag(name), LogTone::Quiet));
                             }
                             let header = self.header(name, input, false);
                             self.running.push(Running {
@@ -1260,6 +1306,15 @@ impl App {
                             self.agents_done += 1;
                             if let Some(rec) = self.agent_log.iter_mut().find(|a| a.id == *tool_use_id) {
                                 rec.finished(&content.to_text(), failed, tool_use_result.as_ref());
+                                let (tag, tone) = match rec.state {
+                                    AgentState::Failed => ("failed", LogTone::Failed),
+                                    AgentState::Stopped => ("stopped", LogTone::Quiet),
+                                    _ => ("done", LogTone::Done),
+                                };
+                                let first =
+                                    rec.report.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or("").to_string();
+                                let kind = rec.agent_type.clone();
+                                self.logged(LogEntry::new(&kind, Some(&kind), &first, tag, tone));
                             }
                             // The model it really ran on, from its result.
                             if let Some(ran) =
@@ -1583,10 +1638,20 @@ impl App {
         if let Some(cmd) = shell_box(self.look, name, input).filter(|_| shell_description(name, input).is_none()) {
             let program = cmd.split_whitespace().find(|w| !w.contains('=')).unwrap_or("").to_string();
             return vec![
-                Span::styled(tool_verb(name, done).to_string(), self.theme.bold()),
+                Span::styled(tool_verb(name, done).to_string(), verb_tone(&self.theme, name)),
                 Span::raw(" "),
-                Span::styled(program, self.theme.role(super::palette::SUCCESS)),
+                Span::raw(program),
             ];
+        }
+        // A sub-agent: its kind in the kind's colour, then what it was asked: `explore · map it`.
+        if is_agent_tool(name) {
+            let t = self.theme;
+            let s = |k: &str| input.get(k).and_then(Value::as_str).map(str::trim).filter(|v| !v.is_empty());
+            let kind = s("subagent_type").unwrap_or("general-purpose").to_string();
+            let hue = t.role(self.agent_hue(&kind)).add_modifier(Modifier::BOLD);
+            let mut v = vec![Span::styled(kind, if t.color { hue } else { t.bold() }), Span::styled(" · ", t.subtle())];
+            v.push(Span::raw(s("description").unwrap_or("(no description)").to_string()));
+            return v;
         }
         relative_spans(tool_header(&self.theme, name, input, done), &self.status.cwd)
     }
@@ -3055,6 +3120,66 @@ pub enum AgentState {
     Stopped,
 }
 
+/// The session log keeps this many lines.
+pub const LOG_KEPT: usize = 200;
+
+/// How a line of the session log is drawn: its tag's colour.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LogTone {
+    /// The person's own prompt.
+    You,
+    /// The plan changed.
+    Plan,
+    /// An agent was sent.
+    Spawn,
+    /// An agent finished its work.
+    Done,
+    /// An agent failed.
+    Failed,
+    /// Any other step.
+    Quiet,
+}
+
+/// One line of the session log: when (the wall clock), who (the person, the main session's
+/// model or a kind of agent), what, and a one-word tag (`spawn`, `read`, `done`…).
+#[derive(Debug, Clone)]
+pub struct LogEntry {
+    pub at: String,
+    pub who: String,
+    /// The kind of agent it concerns, for its colour.
+    pub kind: Option<String>,
+    pub what: String,
+    pub tag: String,
+    pub tone: LogTone,
+}
+
+impl LogEntry {
+    pub fn new(who: &str, kind: Option<&str>, what: &str, tag: &str, tone: LogTone) -> Self {
+        LogEntry {
+            at: chrono::Local::now().format("%H:%M:%S").to_string(),
+            who: who.to_string(),
+            kind: kind.map(str::to_string),
+            what: what.to_string(),
+            tag: tag.to_string(),
+            tone,
+        }
+    }
+}
+
+/// A tool call's tag in the session log: what kind of step it is, in one word.
+fn tool_tag(name: &str) -> &'static str {
+    match name {
+        "Read" | "NotebookRead" => "read",
+        "Grep" | "Glob" | "LS" | "WebSearch" => "search",
+        "Edit" | "MultiEdit" | "Write" | "NotebookEdit" => "edit",
+        "Bash" | "BashOutput" => "run",
+        "WebFetch" => "fetch",
+        "TodoWrite" => "plan",
+        "Skill" => "skill",
+        _ => "tool",
+    }
+}
+
 /// One sub-agent of the session, as the UI saw it: its call, its steps and its result.
 #[derive(Debug, Clone)]
 pub struct AgentRecord {
@@ -3081,9 +3206,20 @@ pub struct AgentRecord {
     pub branch: Option<String>,
     pub worktree: Option<String>,
     pub kept: bool,
+    /// The tokens it has read (its requests' input, cached or not, and its output): counted from
+    /// its messages while it runs, then from its result's `subagentUsage`.
+    pub read_tokens: u64,
+    /// The plan's step in progress when it was sent, if the main session kept a plan.
+    pub plan_step: Option<String>,
 }
 
 impl AgentRecord {
+    /// A record for tests: an agent of `kind` that has just started.
+    #[cfg(test)]
+    pub fn for_tests(id: &str, kind: &str) -> Self {
+        Self::started(id, &json!({"subagent_type": kind, "description": format!("job {id}"), "prompt": "p"}))
+    }
+
     fn started(id: &str, input: &Value) -> Self {
         let s = |k: &str| input.get(k).and_then(Value::as_str).map(str::trim).filter(|v| !v.is_empty());
         AgentRecord {
@@ -3104,6 +3240,8 @@ impl AgentRecord {
             branch: None,
             worktree: None,
             kept: false,
+            read_tokens: 0,
+            plan_step: None,
         }
     }
 
@@ -3116,6 +3254,17 @@ impl AgentRecord {
             _ => AgentState::Done,
         };
         if let Some(r) = result {
+            // What it read in all, as its run counted it.
+            if let Some(u) = r.pointer("/subagentUsage/usage") {
+                let n = |k: &str| u.get(k).and_then(Value::as_u64).unwrap_or(0);
+                let all = n("input_tokens")
+                    + n("output_tokens")
+                    + n("cache_read_input_tokens")
+                    + n("cache_creation_input_tokens");
+                if all > 0 {
+                    self.read_tokens = all;
+                }
+            }
             self.model = r.get("model").and_then(Value::as_str).map(str::to_string);
             self.endpoint = r.get("endpoint").and_then(Value::as_str).map(str::to_string);
             self.duration_ms = r.get("totalDurationMs").and_then(Value::as_u64);
@@ -3160,6 +3309,36 @@ impl App {
     /// times move.
     pub fn manager_live(&self) -> bool {
         self.manager().is_some() && self.agent_log.iter().any(|a| a.state == AgentState::Running)
+    }
+
+    /// Add a line to the session log, keeping the latest [`LOG_KEPT`].
+    fn logged(&mut self, e: LogEntry) {
+        self.log.push(e);
+        if self.log.len() > LOG_KEPT {
+            self.log.drain(..self.log.len() - LOG_KEPT);
+        }
+    }
+
+    /// How the session log names the main session: its model, short.
+    fn main_name(&self) -> String {
+        let m = self.status.model.rsplit('/').next().unwrap_or("").trim();
+        if m.is_empty() {
+            "main".into()
+        } else {
+            m.to_string()
+        }
+    }
+
+    /// The colour of a kind of agent: the next of [`super::palette::AGENT_HUES`] as each kind first
+    /// runs in the session, kept for the rest of it. A kind not seen yet takes the next one.
+    pub fn agent_hue(&self, kind: &str) -> super::palette::Role {
+        let mut seen: Vec<&str> = vec![];
+        for a in &self.agent_log {
+            if !seen.contains(&a.agent_type.as_str()) {
+                seen.push(&a.agent_type);
+            }
+        }
+        super::palette::agent_hue(seen.iter().position(|k| *k == kind).unwrap_or(seen.len()))
     }
 
     /// The open manager: where the highlighted agent is in `manager::ordered`'s order now, and
@@ -3757,6 +3936,110 @@ mod tests {
         }));
     }
 
+    /// The sidebar's agents come as lanes, one a kind, each kind in its own colour for the whole
+    /// session; the pane's edge is dashed while any works and solid once they end, how they ended
+    /// stays until the next turn, and the next turn starts with none.
+    #[test]
+    fn the_sidebar_shows_agents_as_lanes_by_kind() {
+        let side = |a: &App| -> Vec<String> {
+            super::super::sidebar::sidebar(a, 40, 70, Instant::now())
+                .iter()
+                .map(|l| l.spans.iter().map(|s| s.content.as_ref()).collect::<String>())
+                .collect()
+        };
+        let mut a = app();
+        a.front = false;
+        a.submit("split the work".into());
+        for id in ["e1", "e2", "e3"] {
+            task_call(
+                &mut a,
+                id,
+                json!({"subagent_type": "explore", "description": format!("look {id}"), "prompt": "p"}),
+            );
+        }
+        task_call(&mut a, "f1", json!({"subagent_type": "fixer", "description": "patch it", "prompt": "p"}));
+        task_done(&mut a, "e1", "found", false, json!({"status": "completed"}));
+        task_done(&mut a, "e2", "found", false, json!({"status": "completed"}));
+        let rows = side(&a);
+        let all = rows.join("\n");
+        let at = |rows: &[String], want: &str| {
+            rows.iter().position(|r| r.contains(want)).unwrap_or_else(|| panic!("{want}"))
+        };
+        // One lane a kind, in the order they first ran, each with a cell an agent.
+        assert!(at(&rows, "◆ explore") < at(&rows, "◆ fixer"), "{all}");
+        let cells = &rows[at(&rows, "◆ explore")];
+        assert!(cells.contains("✓ ✓ ") && cells.contains("2/3"), "{cells}\n{all}");
+        assert!(rows[at(&rows, "◆ fixer")].contains("0/1"), "{all}");
+        // Only the agents at work are listed by name, with their steps.
+        assert!(all.contains("look e3") && !all.contains("look e1"), "{all}");
+        assert!(rows[at(&rows, "Agents")].contains("2 running"), "{all}");
+        // At work: the Agents pane's edge is dashed.
+        let top = &rows[at(&rows, "Agents")];
+        assert!(top.contains('╌') && rows[at(&rows, "◆ explore")].starts_with('┆'), "{top}");
+        // Each kind keeps its colour, and the kinds differ.
+        let (explore, fixer) = (a.agent_hue("explore"), a.agent_hue("fixer"));
+        assert_ne!(explore, fixer);
+        let colour = a.theme.role(explore).fg;
+        let lane = &super::super::sidebar::sidebar(&a, 40, 70, Instant::now())[at(&rows, "◆ explore")];
+        assert!(lane.spans.iter().any(|s| s.content.as_ref() == "explore" && s.style.fg == colour));
+
+        // They end, one failed: the lanes stay with how they ended, the edge solid.
+        task_done(&mut a, "e3", "found", false, json!({"status": "completed"}));
+        task_done(&mut a, "f1", "FAILED: no file", true, json!({"status": "failed"}));
+        a.on_event(UiEvent::Idle);
+        let rows = side(&a);
+        let all = rows.join("\n");
+        assert!(rows[at(&rows, "Agents")].contains("1 failed"), "{all}");
+        assert!(rows[at(&rows, "◆ fixer")].contains("✗") && all.contains("✗ patch it"), "{all}");
+        assert!(rows[at(&rows, "◆ explore")].contains("3/3"), "{all}");
+        assert!(!rows[at(&rows, "Agents")].contains('╌'), "the edge is solid once they end\n{all}");
+
+        // The next turn starts with none; a kind keeps its colour when it runs again.
+        a.submit("and now the docs".into());
+        assert!(!side(&a).join("\n").contains("Agents"));
+        task_call(&mut a, "f2", json!({"subagent_type": "fixer", "description": "patch docs", "prompt": "p"}));
+        assert_eq!(a.agent_hue("fixer"), fixer);
+        assert!(side(&a).join("\n").contains("◆ fixer"));
+    }
+
+    /// `/manager` heads its list with the session's agents as lanes, one a kind, every agent of
+    /// the session (not only the latest turn's); short of room the lanes go and the list stays.
+    #[test]
+    fn the_manager_shows_lanes_by_kind() {
+        let mut a = app();
+        a.status.model = "deep-thinking".into();
+        a.submit("first".into());
+        task_call(&mut a, "e1", json!({"subagent_type": "explore", "description": "map it", "prompt": "p"}));
+        task_done(&mut a, "e1", "found it", false, json!({"status": "completed"}));
+        a.on_event(UiEvent::Idle);
+        a.submit("second".into());
+        task_call(&mut a, "f1", json!({"subagent_type": "fixer", "description": "patch it", "prompt": "p"}));
+        task_call(&mut a, "f2", json!({"subagent_type": "fixer", "description": "test it", "prompt": "p"}));
+        a.take_pending();
+        a.submit("/manager".into());
+        let rows = manager_rows(&a, 130);
+        let all = rows.join("\n");
+        let lane =
+            |k: &str| rows.iter().position(|r| r.contains(&format!("│ {k} "))).unwrap_or_else(|| panic!("{k}\n{all}"));
+        // Both kinds, the earlier turn's too, before the list.
+        assert!(lane("explore") < lane("fixer"), "{all}");
+        assert!(rows[lane("explore") + 1].contains("✓ 1 done"), "{all}");
+        assert!(rows[lane("fixer") + 1].contains("0/2 agents"), "{all}");
+        let list = rows.iter().position(|r| r.contains("patch it")).unwrap();
+        assert!(list > lane("fixer"), "{all}");
+        for r in &rows {
+            assert_eq!(super::super::text::width(r), 130, "{r:?}\n{all}");
+        }
+        // Short of room: no lanes, the list and the details as before.
+        let (sel, confirm) = a.manager().unwrap();
+        let short: Vec<String> = super::super::manager::draw(&a, sel, confirm, 130, 16, Instant::now())
+            .iter()
+            .map(|l| l.spans.iter().map(|s| s.content.as_ref()).collect::<String>())
+            .collect();
+        let short = short.join("\n");
+        assert!(!short.contains("0/2 agents") && short.contains("patch it"), "{short}");
+    }
+
     /// `/manager` shows every agent, running first, the highlighted one's details beside the
     /// list; its keys stop a running agent and merge a kept branch after a yes, show a branch's
     /// changes, and read a whole report. It writes nothing into the conversation.
@@ -4230,7 +4513,7 @@ mod tests {
         }));
         // The header goes out with its result: the command and its output in a box.
         let out = texts(&lay_out(a.take_pending(), 40));
-        assert!(out[1].starts_with("✓ Ran cargo  0."), "{out:#?}");
+        assert!(out[1].starts_with("✓ Ran cargo  [ 0."), "{out:#?}");
         assert_eq!(
             out[2..].iter().map(|r| r.trim_end()).collect::<Vec<_>>(),
             [
@@ -4285,8 +4568,8 @@ mod tests {
         assert_eq!(step_for(Look::Bare), "  ran cargo test");
         assert_eq!(step_for(Look::Ledger), "  ran cargo test");
         // Boxed styles: the program and how long it ran; the box holds the command.
-        assert!(step_for(Look::Glow).starts_with("✓ Ran cargo  0."), "{}", step_for(Look::Glow));
-        assert!(step_for(Look::Frame).starts_with("✓ Ran cargo  0."), "{}", step_for(Look::Frame));
+        assert!(step_for(Look::Glow).starts_with("✓ Ran cargo  [ 0."), "{}", step_for(Look::Glow));
+        assert!(step_for(Look::Frame).starts_with("✓ Ran cargo  [ 0."), "{}", step_for(Look::Frame));
         // A finished sub-agent keeps a short tree: its first step, how many more, its last two.
         let mut a = app();
         a.look = Look::Frame;
@@ -4304,7 +4587,7 @@ mod tests {
         let rows = texts(&a.take_pending());
         assert_eq!(
             rows[rows.len() - 4..],
-            ["  ├ Read f1.rs", "  ├ … 3 more", "  ├ Read f5.rs", "  └ Read f6.rs"],
+            ["  ├─ Read f1.rs", "  ├─ … 3 more", "  ├─ Read f5.rs", "  └─ Read f6.rs"],
             "{rows:?}"
         );
         assert_eq!(agent_tree(&a.theme, &["a".into(), "b".into()], true).len(), 2, "a short trail is shown whole");
@@ -4324,7 +4607,7 @@ mod tests {
         a.commit_tool(r, ToolEnd::Failed);
         let rows = texts(&a.take_pending());
         let last = rows.last().unwrap();
-        assert!(last.starts_with("✗ Run the cart tests  0.") && last.ends_with("s · failed"), "{rows:?}");
+        assert!(last.starts_with("✗ Run the cart tests  [ 0.") && last.ends_with("s ]  [ failed ]"), "{rows:?}");
         // The plain styles keep the command on its own line under the purpose.
         let mut a = app();
         a.look = Look::Bare;

@@ -478,23 +478,35 @@ with `{"text", "cwd"}`:
   `toggleSidebar` action). Its sections keep one order, so the eye learns
   where things are; each heading counts what it holds, flush right:
   - the session's title (its first prompt);
-  - **Context**: the room left, the tokens used and the model;
-  - **Plan** (`1/4`): the plan from TodoWrite, done steps quiet with `✓`, the
-    active one in lime with a ring of eight dots over two columns (`⢎⡱`)
-    whose two-dot gap goes round its edge, clockwise, a dot every 100 ms,
-    while the turn runs: the edge turns, the inside stays empty. While the
-    session waits the ring is whole and still. The rest are open `○`; every
-    mark takes the ring's two columns, so the steps' text lines up;
+  - **Context**: `main context  8.7k tok` (the tokens the main session holds,
+    in green; a share of the window when the endpoint gives no count), a
+    solid lavender bar of how full it is, the room left, the tokens used and
+    the model;
+  - **Plan** (`[ 1/4 ]`): the plan from TodoWrite as a checklist: `[✓]`
+    done in green, `[/]` the step in progress in lavender, its bar turning
+    `/ - \ |` every 120 ms while the turn runs (`[•]` while the session
+    waits), `[ ]` the rest, quiet. Every mark takes four columns, so the
+    steps' text lines up;
   - **MCP** (`2/3 up`, or `1 failed` in red): each server and what it
     brings, `● jira  12 tools` in green, a failed one `× figma  failed` in
     red, one still connecting `connecting`, a disabled one `○ … off`;
   - **Skills** (`14 · /skills`): how many there are and the command that
     lists them, then only the skills this session used, the latest first,
-    `▸ verify  ×2`; a skill counts as used when the model or a sub-agent calls
+    `├─ verify  ×2`; a skill counts as used when the model or a sub-agent calls
     it, or when you type it as `/name`;
-  - **Agents** (`2 running`), only while sub-agents run: each with what it
-    was asked and its step count, then its kind and how long it has run, and
-    its last 3 steps as a tree;
+  - **Agents** (`2 running`, `1 failed`, `4/4 done ✓`): the latest turn's
+    sub-agents (and any older one still running, a `/subtask`), a row per
+    kind in the order the kinds first ran: `◆ explore ✓ ✓ ⣤ ⣀   2/4`, the
+    kind in its colour, a mark an agent (filling while it works, `✓` done,
+    `✗` failed, `■` stopped, `+N` when they don't fit) and how many
+    finished. Then the agents at work, up to 3 a kind, each with what it was
+    asked and its steps (the last agent when none works), and a lone agent at
+    work its last 3 steps as a tree. They stay, with how they ended, until the
+    next turn starts. **Each kind keeps one colour for the session**
+    (`palette::AGENT_HUES`: sky, moss, plum, sea-glass, orchid, then round
+    again), the same on the board and in `/manager`; the colours sit apart
+    from the brand and the state colours, and every state keeps its own mark,
+    so the colour only names the kind;
   - the folder and the branch in the session pane under its title.
 
   Work in flight has a mark that fills: a braille cell that fills from the
@@ -505,18 +517,87 @@ with `{"text", "cwd"}`:
   context gauge uses the same cell, filled to how much is used, and the
   sidebar adds a bar under it that fills left to right, dot by dot. A finished state
   is still: `●` connected, `✓` done. Every state has a word or a shape as
-  well as a colour. Each section is a pane: a rounded hairline box on the
-  window's own background, its name and count set into the top border
-  (`╭─ Plan ──── 1/4 ─╮`), the session's title in a pane named `session`; a
+  well as a colour. Each section is a pane: a rounded box on the window's own
+  background, its name and count set into the top border
+  (`╭─ Plan ──── [ 1/4 ] ─╮`), each pane's name bold in its own colour
+  (Context green, Plan lavender, MCP blue, Skills yellow, Agents blue, the
+  session's title in a pane named `session` in the brand's rose).
+  **A pane's edge tells what its work is doing** (`PaneState`): a hairline at
+  rest; dashed in the accent (`╭╌ Agents ╌╌╮`, `┆`) while its work is in flight
+  (the plan while the turn runs a step, the agents while any runs); sage when
+  done (the plan all `✓`, heading `3/3 ✓`; every agent done); vermilion when
+  an agent failed (heading `1 failed`). The dashes are a shape as well as a
+  colour, and done or failed is also said in the heading. A
   pane with nothing under its heading says `none used yet`. The sidebar is a
   quarter of the window, 34 to 46 columns, and its panes are drawn at that
   width each frame, so resizing redraws them whole. A pane shows whole or not
   at all: short of room, the blank rows between panes go first. The sidebar fills the window: with room to spare every
   section shows in full; short of room the lowest sections tighten first
-  (a sub-agent keeps only its latest step, the skills their five latest, a
+  (an agents lane takes one row, `◆ explore ✓ ✓ ⣤ 2/3`, and one for its latest step, the skills their five latest, a
   long plan step two rows), then give way, lowest first: agents, skills,
   MCP, context. The plan never gives way. Never on the welcome page,
   inline, or on a narrower window.
+- **Tool lines in the conversation**, as a dashboard's log reads: the verb
+  bold in the colour of its kind of step (reading and searching blue,
+  changing files green, commands yellow, the plan lavender), then what it
+  works on in the text's colour; a sub-agent as its kind in the kind's
+  colour and what it was asked (`✓ explore · map area 4`); values in
+  brackets after it: the model it ran on (`[ ◆ haiku ]`), how long a
+  command ran (`[ 6.2s ]`), and how it ended unless it went well
+  (`[ failed ]`, `[ stopped ]`). A sub-agent's steps hang under it as a
+  tree (`├─`, `└─`) (`docs/screens/tui-tool-lines.png`).
+- **The status bar while a turn runs**: in place of the folder, readouts in
+  brackets: `quick-thinking [ orchestrating ]  agents [ 3 live ]  ctx [ 8.7k ]`
+  (the model and what it is doing in lavender, the agents at work in blue,
+  the context held in green); the keys stay on the right.
+- **Colours**: burgundy stays the brand (the prompt, selections, what needs
+  you). Its companions are the bright ones of a subagent dashboard: blue
+  (`#52a8fb`) for links and information, lavender (`#a99efb`) for the main
+  session and keywords, green (`#63ea81`) for done and added, yellow
+  (`#f2c75c`) for warnings; vermilion still means failed. On a light
+  background each deepens so it reads on paper.
+- **The agents board** (`tui/board.rs`): while a turn runs that sent work to
+  two or more sub-agents, the live region shows them above the spinner as
+  lanes, one boxed lane per kind (`docs/screens/tui-agents-board.png`):
+  ```
+             » 12 agents · 3 kinds · each in its own context «
+  ╭──────────────────────────────────────────────────────────────────────╮
+  │ explore     [✓] [✓] [✓] [✓] [✓] [✓] [⠋] [⠋]   ████████████████░░░░  75% │
+  │ haiku                                         ● 6/8 agents · scan area 7 │
+  ╰──────────────────────────────────────────────────────────────────────╯
+  ```
+  On the left the kind (bold) and the model its agents run on (in the kind's
+  colour; `model +1` when they differ); then a block per agent, three columns,
+  filled in the kind's colour with `✓` when done, a spinner on a raised
+  surface while it works, vermilion `✗` when it failed, `■` when stopped
+  (`+N` when they don't fit); on the right a solid bar of how far the lane has
+  got (a finished agent counts whole, one at work by its task list) and the
+  percentage, and under it `● 6/8 agents · <the latest step>` while they work,
+  `✓ 8 done · <the first line of the last report>` once done, `✗ 1 failed ·
+  2 done · <why>` when one failed. The lane's edge is the kind's colour while
+  its agents work, sage when all are done, vermilion when one failed. Below 64
+  columns inside a lane the bar and the status go under the blocks. The board
+  takes at most half the window's height: short of room the lanes lose their
+  boxes, then the last kinds are counted (`… 2 more kinds of agent ·
+  /manager`). While it shows, the agents' own running rows stand aside; a turn
+  with one agent keeps that agent's row. Without colour the blocks read
+  `[✓]`, `[⠋]`, `[✗]`, and the bar is `█` on `░`.
+  Around the lanes: above them, beside each other on a wide board (one over
+  the other under 90 columns), **the main session's box**
+  (`<model> · main session  [ orchestrating ]`, dashed while the turn runs,
+  green `signed off ✓` when every step is done): its plan with the agents
+  each step sent while it was in progress (`[✓] map the bug  → explore ×8`)
+  and its own context used; and **the reports' box** (`back to main ·
+  reports only  [ filtering ]`): the tokens the agents read (counted live
+  from their messages, then from their result's `subagentUsage`) against
+  what came back into the main context (their reports, about four
+  characters a token), as two bars and `≈ 212× less in the main context
+  than the agents read`. Under the lanes, **the session log**: the latest
+  lines, each its wall-clock time, who (you, the main model in lavender, a
+  kind of agent in its colour), what, and a tag flush right (`plan`,
+  `spawn`, `read`, `edit`, `run`, `done`, `failed`), the latest marked `›`.
+  The lanes come first: short of room the log shortens, then goes, then the
+  two boxes go. The board may take two thirds of the window.
 - **Approvals**: a box titled `◆ Approve <tool>?`. A command shows its lines
   and description, an edit its change, and any other tool every argument it
   will be sent (each line of each value). Choices: `Allow once` (y), the
@@ -704,16 +785,24 @@ The screens:
   the UI saw, every frame, so it is always current (`tui/manager.rs`). A
   rounded box in the accent: the header carries the totals of the states some
   agent is in (● running, ✓ done, ✗ failed, ■ stopped) and, on the right, the
-  agents' time and tool calls in all. On a wide terminal (96 columns inside
+  agents' time and tool calls in all. Under the header, the session's agents
+  as **lanes, one a kind**, as on the agents board (`tui/board.rs`): every
+  agent of the session, the earlier turns' too, the kind and its model, a
+  block an agent, the bar and its percentage, and what the kind did or is
+  doing (`docs/screens/tui-manager-lanes.png`). They take what the list and
+  the details leave (those keep at least ten rows): short of room they lose
+  their boxes, then the last kinds are counted, then they go. On a wide terminal (96 columns inside
   the box) the agents are on the left and the highlighted one's details on
   the right; narrower, the details go under the list. Each agent takes two
   rows: its state (a spinner while it runs), `bg` for a background one
   (`/subtask`), its description and time; then its progress bar, what it
-  counts, and `◆ model`. The highlighted one sits on the wine tint with an
+  counts, its kind in the kind's colour (as in the sidebar's lanes) and
+  `◆ model`. The box's edge follows the agents: the accent while any runs,
+  vermilion when one failed, sage when all are done. The highlighted one sits on the wine tint with an
   accent edge, and the highlight stays on that agent when the list reorders
   (one that finishes moves below the running ones). The details: its name and
   a filled state pill; model and endpoint (and the model asked for when no
-  endpoint served it), the kind of agent, time and tool calls; a wide bar;
+  endpoint served it), the kind of agent in its colour, time and tool calls; a wide bar;
   its steps as they come (the latest with the spinner while it runs); its
   report, or why it failed, in red; its branch. **Bars** are a heavy line
   `━` for what is done on a light track `─`, so an agent with nothing done

@@ -16,6 +16,7 @@
 //! - this module: the terminal, the event loop and prompt history.
 
 pub mod app;
+pub mod board;
 pub mod brand;
 pub mod clipboard;
 pub mod diff;
@@ -2089,9 +2090,9 @@ mod tests {
             "× figma",
             "failed",
             "Plan",
-            "✓ Read the form",
+            "[✓] Read the form",
             "Add the field",
-            "○ Run the tests",
+            "[ ] Run the tests",
         ] {
             assert!(all.contains(want), "{want}\n{all}");
         }
@@ -2849,9 +2850,92 @@ mod snapshots {
         for f in 0..render::FILL.len() as u32 {
             shot(&format!("sidebar-{f:02}"), &mut sidebar_scene(render::FILL_STEP * f, false), 170, 40);
         }
-        // The plan's task in progress, its ring's gap going round, for an animation of the Plan pane.
+        // The plan's task in progress, its bar turning, for an animation of the Plan pane.
         for f in 0..render::RING.len() as u32 {
             shot(&format!("15-sidebar-ring-{f}"), &mut sidebar_scene(render::RING_STEP * f, false), 170, 40);
+        }
+
+        // 17. A fan-out with the sidebar open: the board (the plan, what came back, a lane per
+        // kind of agent, the session log), the sidebar's panes and the status bar's readouts.
+        for (name, light) in [("17-board", false), ("17-board-light", true)] {
+            let mut a = app();
+            a.theme.light = light;
+            a.submit("fix the token expiry bug".into());
+            a.front = false;
+            a.sidebar = true;
+            a.status.context_tokens = 8_700;
+            a.status.session_tokens = 41_000;
+            a.mcp = vec![("jira".into(), "connected".into()), ("github".into(), "connected".into())];
+            a.mcp_tools = [("jira", 12), ("github", 8)].into_iter().map(|(n, c)| (n.to_string(), c)).collect();
+            let plan = |active: usize| {
+                let steps =
+                    ["map the bug", "patch in isolation", "verify and run the tests", "read the reports, sign off"];
+                let todos: Vec<serde_json::Value> = steps
+                    .iter()
+                    .enumerate()
+                    .map(|(i, c)| {
+                        let st = if i < active {
+                            "completed"
+                        } else if i == active {
+                            "in_progress"
+                        } else {
+                            "pending"
+                        };
+                        json!({"content": c, "status": st, "activeForm": c})
+                    })
+                    .collect();
+                json!({ "todos": todos })
+            };
+            a.on_event(msg(vec![call("p0", "TodoWrite", plan(0))], StopReason::ToolUse, None));
+            done(&mut a, "p0", "ok", false, None);
+            let task = |id: &str, kind: &str, what: &str, model: &str| {
+                call(id, "Task", json!({"subagent_type": kind, "description": what, "prompt": "p", "model": model}))
+            };
+            a.on_event(msg(
+                (0..8).map(|i| task(&format!("e{i}"), "explore", &format!("map area {i}"), "haiku")).collect(),
+                StopReason::ToolUse,
+                None,
+            ));
+            let usage = |n: u64| json!({"status": "completed", "model": "haiku", "subagentUsage": {"usage": {"input_tokens": n}}});
+            for i in 0..8 {
+                done(&mut a, &format!("e{i}"), "found: expiry compared in ms vs seconds", false, Some(usage(180_000)));
+            }
+            a.on_event(msg(vec![call("p1", "TodoWrite", plan(1))], StopReason::ToolUse, None));
+            done(&mut a, "p1", "ok", false, None);
+            a.on_event(msg(
+                vec![
+                    task("f0", "fixer", "patch session.ts", "sonnet"),
+                    task("f1", "fixer", "patch refresh.ts", "sonnet"),
+                    task("f2", "fixer", "add a test", "sonnet"),
+                ],
+                StopReason::ToolUse,
+                None,
+            ));
+            a.on_event(msg(vec![call("s1", "Edit", json!({"file_path": "/home/kryptonite/KodAct/src/auth/session.ts", "old_string": "a", "new_string": "b"}))], StopReason::ToolUse, Some("f0")));
+            done(
+                &mut a,
+                "f0",
+                "normalised expiry to ms",
+                false,
+                Some(
+                    json!({"status": "completed", "model": "sonnet", "subagentUsage": {"usage": {"input_tokens": 90_000}}}),
+                ),
+            );
+            a.on_event(msg(
+                vec![call("s2", "Read", json!({"file_path": "/home/kryptonite/KodAct/src/auth/refresh.ts"}))],
+                StopReason::ToolUse,
+                Some("f1"),
+            ));
+            a.on_event(msg(
+                vec![task("c0", "checker", "cross-check the patches", "deep-thinking")],
+                StopReason::ToolUse,
+                None,
+            ));
+            shot(name, &mut a, 190, 64);
+            // 18. The same session in /manager: the lanes over the list and the details.
+            a.take_pending();
+            a.submit("/manager".into());
+            shot(&name.replace("17-board", "18-manager"), &mut a, 190, 64);
         }
 
         // 16. The plan in the transcript, then its progress, with the spinner saying the task in
