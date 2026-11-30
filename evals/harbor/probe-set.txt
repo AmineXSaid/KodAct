@@ -4,7 +4,7 @@
 # The 14 tasks whose result changed across three TB2.1 runs on deep-thinking, one attempt each:
 # 3ee4c55 twice (2026-11-24, 70/89 each; both jobs in jobs/jobs_latest_4.zip) and a4cb8795
 # (2026-11-26, 75/89; job kodact-full-tb2.1-deep-thinking-a4cb8795-…-20261126-190724, not in the
-# repository: its report holds a credential).
+# repository: GitHub's push protection blocks the token sanitize-git-repo plants in its report).
 # 64 tasks passed in all three runs and 11 failed in all three. These are the flaky ones, where a
 # change shows first.
 
