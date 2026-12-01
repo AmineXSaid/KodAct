@@ -547,7 +547,7 @@ pub fn full_view_at(
                 base_mid_len += page.below.len();
                 if page.header.len() + mid.len() + note_rows + page.below.len() <= room {
                     mid.extend(page.below.iter().cloned());
-                    app.cards_drawn.set(app.look.has_cards());
+                    app.cards_drawn.set(app.look == super::look::Look::Frame);
                 }
             }
             if !notes.is_empty() {
