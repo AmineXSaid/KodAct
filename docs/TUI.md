@@ -610,7 +610,11 @@ with `{"text", "cwd"}`:
   kind of agent in its colour), what, and a tag flush right (`plan`,
   `spawn`, `read`, `edit`, `run`, `done`, `failed`), the latest marked `›`.
   The lanes come first: short of room the log shortens, then goes, then the
-  two boxes go. The board may take two thirds of the window.
+  two boxes go. The board takes at most half the window, so the
+  conversation keeps the rest. **Scrolled up** to read back the
+  conversation, the board folds to one line (`» 3 agents · 0/3 done · End
+  to see the board`) and the history gets the window, down to its first
+  message; End, or scrolling back to the bottom, unfolds it.
 - **Approvals**: a box titled `◆ Approve <tool>?`. A command shows its lines
   and description, an edit its change, and any other tool every argument it
   will be sent (each line of each value). Choices: `Allow once` (y), the

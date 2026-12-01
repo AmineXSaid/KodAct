@@ -763,8 +763,14 @@ fn live_view_inner(app: &App, width: u16, max_height: u16, now: Instant, front_b
     let board = super::board::shown(app);
     if board {
         spinner.push(Line::default());
-        // The board may take two thirds of the window: the input and the status line keep the rest.
-        spinner.extend(super::board::draw(app, tw, (max_height as usize) * 2 / 3, now));
+        if app.scrolled_up.get() {
+            // Reading back up the conversation: the board folds to one line, so the history
+            // gets the window; End (or scrolling down) brings it back.
+            spinner.push(super::board::folded(app, tw));
+        } else {
+            // The board takes at most half the window: the conversation keeps the rest.
+            spinner.extend(super::board::draw(app, tw, (max_height as usize) / 2, now));
+        }
     }
     for r in &app.running {
         let ran = now.duration_since(r.since);

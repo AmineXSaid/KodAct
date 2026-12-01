@@ -428,6 +428,9 @@ pub struct App {
     /// The last full-screen draw showed the suggestion cards (a short window, an inline
     /// screen or a long note leave them out, and then they must not take keys).
     pub cards_drawn: std::cell::Cell<bool>,
+    /// The full screen's transcript is scrolled up from its end: the agents board folds to one
+    /// line so the conversation gets the window (set by the full screen before each draw).
+    pub scrolled_up: std::cell::Cell<bool>,
     /// No earlier conversation in this folder: the welcome shows an example request.
     pub first_run: bool,
     /// The sidebar is open (Ctrl+B, full screen from [`SIDEBAR_MIN_COLS`] columns).
@@ -545,6 +548,7 @@ impl App {
             front: false,
             card: None,
             cards_drawn: std::cell::Cell::new(false),
+            scrolled_up: std::cell::Cell::new(false),
             first_run: false,
             sidebar: false,
             title: String::new(),

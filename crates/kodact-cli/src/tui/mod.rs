@@ -761,6 +761,8 @@ impl<B: Backend> Full<B> {
         } else {
             &self.wrapped
         };
+        // Scrolled up, the board folds to one line so the conversation gets the window.
+        app.scrolled_up.set(self.scroll > 0);
         let (view, max) = render::full_view(app, width, size.height, rows, &page, self.scroll);
         self.max_scroll = max;
         self.in_view = if max > 0 { self.wrapped.len() - max } else { 0 };
@@ -1963,6 +1965,51 @@ mod tests {
         s.draw(&LiveView { lines: vec![Line::from("> ")], cursor: Some((2, 0)) }).unwrap();
         assert_eq!(asked.get(), 1, "only the first viewport asked");
         assert_eq!(s.height(), 2);
+    }
+
+    /// While agents run the board fills much of the window; scrolled up, it folds to one line so
+    /// the whole conversation can be read back, down to its first message, and End brings it back.
+    #[test]
+    fn scrolled_up_the_board_folds_and_the_first_messages_can_be_read() {
+        let theme = text::Theme { color: false, light: false, accent: None, depth: Default::default() };
+        let mut a = app::App::new(theme, vec![]);
+        a.status.model = "deep-thinking".into();
+        let mut f = Full::new(TestBackend::new(140, 40), front::FrontInfo::default()).unwrap();
+        a.submit("the very first question".into());
+        a.front = false;
+        f.commit(a.take_pending());
+        f.commit((0..80).map(|i| Line::from(format!("answer line {i}"))).collect());
+        a.on_event(app::UiEvent::Idle);
+        a.submit("now fan out".into());
+        f.commit(a.take_pending());
+        for i in 0..3 {
+            a.running.push(app::Running {
+                id: format!("t{i}"),
+                header: vec![],
+                name: "Task".into(),
+                input: serde_json::json!({"subagent_type": "general-purpose", "description": format!("look {i}"), "prompt": "p"}),
+                since: std::time::Instant::now(),
+                step: Some("Fetching https://example.com".into()),
+                steps: 1,
+                trail: vec![],
+            });
+        }
+        f.draw(&a).unwrap();
+        let bottom = rows(f.terminal.backend()).join("\n");
+        assert!(bottom.contains("» 3 agents · each in its own context «"), "the board at the bottom:\n{bottom}");
+        // Scroll all the way up: the board folds, and the first message shows.
+        for _ in 0..4 {
+            f.scroll_by(10_000);
+            f.draw(&a).unwrap();
+        }
+        let top = rows(f.terminal.backend()).join("\n");
+        assert!(top.contains("the very first question"), "the first message can be read:\n{top}");
+        assert!(top.contains("» 3 agents · 0/3 done · End to see the board"), "{top}");
+        assert!(!top.contains("each in its own context «"), "the board is folded:\n{top}");
+        // Back to the end: the board again.
+        f.scroll_by(-10_000);
+        f.draw(&a).unwrap();
+        assert!(rows(f.terminal.backend()).join("\n").contains("each in its own context «"));
     }
 
     #[test]
