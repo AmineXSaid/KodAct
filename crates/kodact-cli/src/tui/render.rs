@@ -1642,6 +1642,37 @@ mod tests {
         let lines: Vec<String> = a.take_pending().iter().map(crate::tui::text::plain).collect();
         // The mode, the model, the time and the tokens; no money.
         assert_eq!(lines.last().unwrap(), "  Manual · deep-thinking · 0s · 1.2k tokens", "{lines:?}");
+        // The next turns name the mode and the model only when they change: the panel shows them.
+        let turn = |a: &mut App, start: &kodact_types::ApiMessage| {
+            typed(a, "again");
+            a.on_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+            a.take_pending();
+            a.on_event(UiEvent::Engine(EngineEvent::Stream {
+                event: kodact_types::StreamEvent::MessageStart { message: start.clone() },
+                parent_tool_use_id: None,
+            }));
+            a.on_event(UiEvent::Idle);
+            a.take_pending().iter().map(crate::tui::text::plain).collect::<Vec<String>>().last().unwrap().clone()
+        };
+        let start = kodact_types::ApiMessage {
+            id: "m".into(),
+            kind: "message".into(),
+            role: kodact_types::Role::Assistant,
+            model: "m".into(),
+            content: vec![],
+            stop_reason: None,
+            stop_sequence: None,
+            usage: Default::default(),
+        };
+        assert_eq!(turn(&mut a, &start), "  0s", "same mode, same model: the time alone");
+        let mut s = a.status.clone();
+        s.model = "quick-thinking".into();
+        a.on_event(UiEvent::Status(s));
+        assert_eq!(turn(&mut a, &start), "  quick-thinking · 0s", "a new model, without the mode");
+        let mut s = a.status.clone();
+        s.mode = "acceptEdits".into();
+        a.on_event(UiEvent::Status(s));
+        assert_eq!(turn(&mut a, &start), "  Accept edits · 0s", "a new mode, without the model");
         // Sub-agents: the word, and how many are done.
         let mut b = app(false);
         b.look = crate::tui::look::Look::Frame;

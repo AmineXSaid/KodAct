@@ -553,6 +553,12 @@ with `{"text", "cwd"}`:
   command ran (`[ 6.2s ]`), and how it ended unless it went well
   (`[ failed ]`, `[ stopped ]`). A sub-agent's steps hang under it as a
   tree (`├─`, `└─`) (`docs/screens/tui-tool-lines.png`).
+- **The line after each answer** says what the turn took: `0s · 9.5k tokens`.
+  It names the permission mode and the model on the first turn, and after
+  that only when one changed (`quick-thinking · 2s`, `■ Accept edits · 3s`):
+  the input's panel shows both all the time, so repeating `Manual ·
+  deep-thinking` on every turn said nothing. A conversation started over
+  (`/clear`, `/resume`) names them again on its first turn.
 - **The status bar while a turn runs**: in place of the folder, readouts in
   brackets: `quick-thinking [ orchestrating ]  agents [ 3 live ]  ctx [ 8.7k ]`
   (the model and what it is doing in lavender, the agents at work in blue,
