@@ -495,7 +495,7 @@ pub(super) fn hints(app: &App, room: usize) -> Vec<Span<'static>> {
         }
         keys.push(("?", "keys"));
     } else if app.editor.is_empty() {
-        if app.front && app.look == super::look::Look::Frame && app.cards_drawn.get() {
+        if app.front && app.look.has_cards() && app.cards_drawn.get() {
             keys.push(("tab", "suggestions"));
         }
         keys.extend([("/", "commands"), ("@", "files"), ("shift+tab", "mode")]);

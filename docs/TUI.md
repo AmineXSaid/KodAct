@@ -297,6 +297,18 @@ with `{"text", "cwd"}`:
     box named `recent` with `[ /resume ]` on its edge, each how long ago and
     `↺` what it was, the newest marked `›`
     (`docs/screens/upgrade/08-front.png`).
+    The other styles carry the same touches in their own way: `glow` puts
+    the legend under its tagline and the cards and the `recent` box under
+    its input; `card` sets a coloured square before each readout key, adds
+    an `agents` row (`5 kinds · 14 skills`), and puts the cards and the
+    `recent` box under its input; `status` edges and titles its three tiles
+    in their colours (Model lavender, Tools blue, Folder green; the Tools
+    tile reads `34 tools · 5 agents` over `14 skills · 2 MCP`) over the
+    cards and the `recent` box; `ledger` lists its past work as log rows
+    (`› 2h ago   ↺ …`) and the legend down its right-hand column; `bare`
+    puts the legend under its one question and its past work as log rows,
+    without a box. The cards (Tab picks one) are on the styles with a page
+    around the input: `frame`, `glow`, `card` and `status`.
     An MCP server that failed to start adds one line (`● figma didn't
     start · /mcp`). The status line shows the folder and branch and the
     keys that help now, on the front page too; the version is in

@@ -2680,7 +2680,7 @@ impl App {
     /// card's prompt; Esc or ↑ hands the keyboard back to the prompt, and so does typing,
     /// with the key typed. `None` when the cards don't take the key.
     fn card_key(&mut self, key: KeyEvent, modified: bool) -> Option<Vec<Action>> {
-        let cards_shown = self.front && self.look == super::look::Look::Frame && !self.busy && self.cards_drawn.get();
+        let cards_shown = self.front && self.look.has_cards() && !self.busy && self.cards_drawn.get();
         if !cards_shown || !self.editor.is_empty() {
             self.card = None;
             return None;

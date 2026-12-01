@@ -143,23 +143,7 @@ fn cards(t: &Theme, focus: Option<usize>, left: usize, w: usize) -> Vec<Line<'st
 /// `x`: how long ago, flush with each other, then what it was; `/resume` on the box's edge.
 fn recent(t: &Theme, recent: &[(String, String)], x: usize, w: usize) -> Vec<Line<'static>> {
     let inner = w.saturating_sub(4);
-    let ago_w = recent.iter().take(3).map(|(_, a)| width(a)).max().unwrap_or(0);
-    let rows: Vec<Line<'static>> = recent
-        .iter()
-        .take(3)
-        .enumerate()
-        .map(|(i, (what, ago))| {
-            let lead = if i == 0 { "› " } else { "  " };
-            let what = fit(what, inner.saturating_sub(2 + ago_w + 3 + 2).max(8));
-            Line::from(vec![
-                Span::styled(lead, t.accent()),
-                Span::styled(format!("{ago:>ago_w$}"), t.subtle()),
-                Span::raw("   "),
-                Span::styled("↺ ", t.accent()),
-                Span::styled(what, if i == 0 { t.strong() } else { t.dim() }),
-            ])
-        })
-        .collect();
+    let rows = recent_rows(t, recent, inner);
     let edge = t.hairline();
     let name = "recent";
     let note = "[ /resume ]";
@@ -180,10 +164,51 @@ fn recent(t: &Theme, recent: &[(String, String)], x: usize, w: usize) -> Vec<Lin
     out
 }
 
+/// The last conversations as log rows `inner` columns wide: how long ago, flush with each other,
+/// then `↺` what it was; the newest marked `›` and bright.
+fn recent_rows(t: &Theme, recent: &[(String, String)], inner: usize) -> Vec<Line<'static>> {
+    let ago_w = recent.iter().take(3).map(|(_, a)| width(a)).max().unwrap_or(0);
+    recent
+        .iter()
+        .take(3)
+        .enumerate()
+        .map(|(i, (what, ago))| {
+            let lead = if i == 0 { "› " } else { "  " };
+            let what = fit(what, inner.saturating_sub(2 + ago_w + 3 + 2).max(8));
+            Line::from(vec![
+                Span::styled(lead, t.accent()),
+                Span::styled(format!("{ago:>ago_w$}"), t.subtle()),
+                Span::raw("   "),
+                Span::styled("↺ ", t.accent()),
+                Span::styled(what, if i == 0 { t.strong() } else { t.dim() }),
+            ])
+        })
+        .collect()
+}
+
 /// What the session can call on, as a dashboard's legend: a coloured square and a count each
 /// (the agents in orange, the skills in yellow, the servers and their tools in blue). The model
 /// and the branch are left to the panel and the status line, which say them already.
 fn legend(t: &Theme, info: &FrontInfo, room: usize) -> Line<'static> {
+    let mut spans = vec![];
+    let mut used = 0;
+    for (st, words) in legend_items(t, info) {
+        let w = 2 + width(&words) + if spans.is_empty() { 0 } else { 3 };
+        if used + w > room {
+            break;
+        }
+        if !spans.is_empty() {
+            spans.push(Span::raw("   "));
+        }
+        spans.push(Span::styled("■ ", st));
+        spans.push(Span::styled(words, t.dim()));
+        used += w;
+    }
+    Line::from(spans)
+}
+
+/// The legend's items: each one's colour and its words (`5 agents`, `14 skills`, `2 MCP · 34 tools`).
+fn legend_items(t: &Theme, info: &FrontInfo) -> Vec<(Style, String)> {
     let plural = |n: usize, one: &str| if n == 1 { format!("1 {one}") } else { format!("{n} {one}s") };
     let mut items: Vec<(Style, String)> = vec![];
     if info.agents > 0 {
@@ -197,21 +222,7 @@ fn legend(t: &Theme, info: &FrontInfo, room: usize) -> Line<'static> {
         let tools = if info.tools > 0 { format!(" · {} tools", info.tools) } else { String::new() };
         items.push((t.role(super::palette::AGENT_HUES[0]), format!("{up} MCP{tools}")));
     }
-    let mut spans = vec![];
-    let mut used = 0;
-    for (st, words) in items {
-        let w = 2 + width(&words) + if spans.is_empty() { 0 } else { 3 };
-        if used + w > room {
-            break;
-        }
-        if !spans.is_empty() {
-            spans.push(Span::raw("   "));
-        }
-        spans.push(Span::styled("■ ", st));
-        spans.push(Span::styled(words, t.dim()));
-        used += w;
-    }
-    Line::from(spans)
+    items
 }
 
 /// A front page for `full_view`: rows pinned to the top, rows above and below
@@ -423,16 +434,6 @@ fn mcp_text(info: &FrontInfo) -> Option<String> {
     (!on.is_empty()).then(|| on.join(", "))
 }
 
-fn resume_spans(t: &Theme, what: &str, ago: &str, room: usize) -> Vec<Span<'static>> {
-    vec![
-        Span::styled("/resume", t.accent()),
-        Span::raw("  "),
-        Span::styled(fit(what, room.saturating_sub(width(ago) + 14).max(8)), t.dim()),
-        Span::styled("  ·  ", t.subtle()),
-        Span::styled(ago.to_string(), t.subtle()),
-    ]
-}
-
 /// `l` cut to `w` columns.
 fn clip(l: Line<'static>, w: usize) -> Line<'static> {
     let mut used = 0;
@@ -624,20 +625,29 @@ fn glow(t: &Theme, info: &FrontInfo, cols: usize) -> FrontPage {
     above.extend(
         super::text::wrap(vec![tagline], cols.saturating_sub(4).max(8) as u16).into_iter().map(|l| centred(l, cols)),
     );
-    above.push(Line::default());
-    above.push(Line::default());
-    let bw = cols.saturating_sub(8).min(72);
-    let mut below = vec![];
-    if let Some((what, ago)) = info.recent.first() {
-        below.push(Line::default());
-        below.push(centred(Line::from(resume_spans(t, what, ago, bw)), cols));
+    // Wide enough for the three cards side by side.
+    let bw = cols.saturating_sub(8).min(90);
+    // What the session can call on, under the tagline.
+    let key = legend(t, info, bw);
+    if !key.spans.is_empty() {
+        above.push(centred(key, cols));
     }
-    FrontPage { above, below, box_left: (cols - bw) / 2, box_w: bw, under: true, ..Default::default() }
+    above.push(Line::default());
+    above.push(Line::default());
+    let x = (cols - bw) / 2;
+    // The cards in their colours, then the last conversations as a log.
+    let mut below = vec![Line::default()];
+    below.extend(cards(t, info.card, x, bw));
+    if !info.recent.is_empty() {
+        below.push(Line::default());
+        below.extend(recent(t, &info.recent, x, bw));
+    }
+    FrontPage { above, below, box_left: x, box_w: bw, under: true, ..Default::default() }
 }
 
 /// 3 · A card: the mark beside the name and the session's readouts; the input under it.
 fn mark_card(t: &Theme, info: &FrontInfo, cols: usize) -> FrontPage {
-    let cw = cols.saturating_sub(8).min(86);
+    let cw = cols.saturating_sub(8).min(90);
     let x = (cols - cw) / 2;
     let border = t.hairline();
     let inner = cw - 4;
@@ -656,21 +666,34 @@ fn mark_card(t: &Theme, info: &FrontInfo, cols: usize) -> FrontPage {
     right.push(Line::from(Span::styled(tag, t.dim())));
     rows.extend(beside(1, mark_art(t), MARK_W + 5, right));
     rows.push(Line::default());
-    let kv = |k: &str, v: String, d: String| {
-        Line::from(vec![Span::styled(format!(" {k:<8}"), t.subtle()), Span::raw(v), Span::styled(d, t.subtle())])
+    // The readouts, each key after a square in its colour, as a dashboard's legend.
+    let kv = |sq: Style, k: &str, v: String, d: String| {
+        Line::from(vec![
+            Span::styled(" ■ ", sq),
+            Span::styled(format!("{k:<8}"), t.subtle()),
+            Span::raw(v),
+            Span::styled(d, t.subtle()),
+        ])
     };
-    rows.push(kv("model", info.model.clone(), format!("  on {}", info.endpoint)));
+    let role = |r| t.role(r);
+    rows.push(kv(role(super::palette::MAIN), "model", info.model.clone(), format!("  on {}", info.endpoint)));
     let tools = match mcp_text(info) {
         Some(n) => format!("  ·  {n}"),
         None => String::new(),
     };
-    rows.push(kv("tools", format!("{} built in", info.tools), tools));
+    rows.push(kv(role(super::palette::AGENT_HUES[0]), "tools", format!("{} built in", info.tools), tools));
+    if info.agents > 0 || info.skills > 0 {
+        let skills = if info.skills > 0 { format!("  ·  {} skills", info.skills) } else { String::new() };
+        rows.push(kv(role(super::palette::AGENT_HUES[1]), "agents", format!("{} kinds", info.agents), skills));
+    }
     let branch = info.branch.as_ref().map(|b| format!("  ·  {b}")).unwrap_or_default();
-    rows.push(kv("folder", keep_end(&info.folder, inner.saturating_sub(30)), branch));
-    let mut below = vec![];
-    if let Some((what, ago)) = info.recent.first() {
+    rows.push(kv(role(super::palette::RETURN), "folder", keep_end(&info.folder, inner.saturating_sub(30)), branch));
+    // Under the input: the cards in their colours, then the last conversations as a log.
+    let mut below = vec![Line::default()];
+    below.extend(cards(t, info.card, x, cw));
+    if !info.recent.is_empty() {
         below.push(Line::default());
-        below.push(centred(Line::from(resume_spans(t, what, ago, cw)), cols));
+        below.extend(recent(t, &info.recent, x, cw));
     }
     FrontPage { above: boxed(x, cw, rows, border), below, box_left: x, box_w: cw, ..Default::default() }
 }
@@ -697,13 +720,8 @@ fn ledger(t: &Theme, info: &FrontInfo, cols: usize) -> FrontPage {
     if info.recent.is_empty() {
         left.push(Line::from(Span::styled("Nothing yet in this folder.", t.dim())));
     }
-    for (i, (what, ago)) in info.recent.iter().take(3).enumerate() {
-        left.push(Line::from(vec![
-            Span::styled(format!("{:<4}", i + 1), t.accent()),
-            Span::raw(fit(what, half.saturating_sub(m + 20))),
-            Span::styled(format!("  {ago}"), t.subtle()),
-        ]));
-    }
+    // The last conversations as a log: how long ago, then ↺ what it was.
+    left.extend(recent_rows(t, &info.recent, half.saturating_sub(m + 4)));
     let mut right = vec![
         Line::from(Span::styled("This folder", t.subtle())),
         Line::default(),
@@ -714,6 +732,14 @@ fn ledger(t: &Theme, info: &FrontInfo, cols: usize) -> FrontPage {
     }
     if let Some(n) = mcp_text(info) {
         right.push(Line::from(vec![Span::styled("● ", t.success()), Span::styled(n, t.dim())]));
+    }
+    // What the session can call on, a square and a count a line.
+    let items = legend_items(t, info);
+    if !items.is_empty() {
+        right.push(Line::default());
+        for (st, words) in items {
+            right.push(Line::from(vec![Span::styled("■ ", st), Span::styled(words, t.dim())]));
+        }
     }
     header.extend(beside(m, left, half, right));
     // The page sits centred down the screen, above the docked input.
@@ -728,26 +754,48 @@ fn status_board(t: &Theme, info: &FrontInfo, cols: usize) -> FrontPage {
     above.push(Line::default());
     above.push(Line::default());
     let tw = (total - 4) / 3;
-    let tile = |k: &str, v: String, d: String| -> Vec<Line<'static>> {
+    // Three tiles, each edged and titled in its colour: the model lavender, the tools blue,
+    // the folder green.
+    let tile = |tone: Style, k: &str, v: String, d: String| -> Vec<Line<'static>> {
+        let edge = if t.color { tone } else { t.hairline() };
         boxed(
             0,
             tw,
             vec![
-                Line::from(Span::styled(k.to_string(), t.accent())),
+                Line::from(Span::styled(k.to_string(), tone.add_modifier(ratatui::style::Modifier::BOLD))),
                 Line::from(fit(&v, tw - 4)),
                 Line::from(Span::styled(fit(&d, tw - 4), t.subtle())),
             ],
-            t.hairline(),
+            edge,
         )
     };
+    // The tools and the agents on the value row; the skills and the MCP servers under them.
+    let mut value = format!("{} tools", info.tools);
+    if info.agents > 0 {
+        value.push_str(&format!(" · {} agents", info.agents));
+    }
+    let mut kit = vec![];
+    if info.skills > 0 {
+        kit.push(format!("{} skills", info.skills));
+    }
+    let up = info.mcp.iter().filter(|(_, s)| s == "connected").count();
+    if up > 0 {
+        kit.push(format!("{up} MCP"));
+    }
     let tiles = [
-        tile("Model", info.model.clone(), info.endpoint.clone()),
+        tile(t.role(super::palette::MAIN), "Model", info.model.clone(), info.endpoint.clone()),
         tile(
+            t.role(super::palette::AGENT_HUES[0]),
             "Tools",
-            format!("{} built in", info.tools),
-            mcp_text(info).map(|n| format!("{n} over MCP")).unwrap_or_else(|| "no MCP servers".into()),
+            value,
+            if kit.is_empty() { "no MCP servers".into() } else { kit.join(" · ") },
         ),
-        tile("Folder", keep_end(&info.folder, tw - 4), info.branch.clone().unwrap_or_default()),
+        tile(
+            t.role(super::palette::RETURN),
+            "Folder",
+            keep_end(&info.folder, tw - 4),
+            info.branch.clone().unwrap_or_default(),
+        ),
     ];
     for r in 0..tiles[0].len() {
         let mut spans = vec![Span::raw(" ".repeat(x))];
@@ -760,10 +808,12 @@ fn status_board(t: &Theme, info: &FrontInfo, cols: usize) -> FrontPage {
         above.push(Line::from(spans));
     }
     above.push(Line::default());
-    let mut below = vec![];
-    if let Some((what, ago)) = info.recent.first() {
+    // Under the input: the cards in their colours, then the last conversations as a log.
+    let mut below = vec![Line::default()];
+    below.extend(cards(t, info.card, x, total));
+    if !info.recent.is_empty() {
         below.push(Line::default());
-        below.push(centred(Line::from(resume_spans(t, what, ago, total)), cols));
+        below.extend(recent(t, &info.recent, x, total));
     }
     FrontPage { above, below, box_left: x, box_w: total, ..Default::default() }
 }
@@ -794,18 +844,18 @@ fn bare(t: &Theme, info: &FrontInfo, cols: usize) -> FrontPage {
     ];
     let bw = cols.saturating_sub(4).min(72);
     let x = (cols - bw) / 2;
-    let above = vec![centred(Line::from(Span::styled("What shall we build today?", t.bold())), cols), Line::default()];
+    let mut above = vec![centred(Line::from(Span::styled("What shall we build today?", t.bold())), cols)];
+    // What the session can call on, quietly under the question.
+    let key = legend(t, info, bw);
+    if !key.spans.is_empty() {
+        above.push(centred(key, cols));
+    }
+    above.push(Line::default());
     let mut below = vec![];
     if !info.recent.is_empty() {
         below.push(Line::default());
-        for (what, ago) in info.recent.iter().take(3) {
-            below.push(spread(
-                x + 2,
-                vec![Span::styled(fit(what, bw.saturating_sub(20)), t.dim())],
-                x + bw - 2,
-                vec![Span::styled(ago.clone(), t.subtle())],
-            ));
-        }
+        // The last conversations as a log, without a box: how long ago, then ↺ what it was.
+        below.extend(recent_rows(t, &info.recent, bw.saturating_sub(4)).into_iter().map(|l| at(x + 2, l)));
     }
     FrontPage { header, above, below, box_left: x, box_w: bw, under, ..Default::default() }
 }
@@ -923,10 +973,31 @@ mod tests {
                 "lines under the panel align with its text: {l:?}"
             );
         }
+        // Every style carries the touches: the legend, the coloured cards where the input has a
+        // page around it, and the last conversations as a log (`2h ago   ↺ checkout rounding`).
         let ledger = front_page(&DARK, Look::Ledger, &info(), 120);
-        assert!(ledger.dock && plain(&ledger.above).join("\n").contains("1   checkout rounding"));
-        let board = plain(&front_page(&DARK, Look::Status, &info(), 120).above).join("\n");
+        let ledger_text = plain(&ledger.above).join("\n");
+        assert!(ledger.dock && ledger_text.contains("2h ago   ↺ checkout rounding"), "{ledger_text}");
+        assert!(ledger_text.contains("■ 4 agents") && ledger_text.contains("■ 12 skills"), "{ledger_text}");
+        let status = front_page(&DARK, Look::Status, &info(), 120);
+        let board = plain(&status.above).join("\n");
         assert!(board.contains("Model") && board.contains("Tools") && board.contains("Folder"));
+        assert!(board.contains("18 tools · 4 agents") && board.contains("12 skills · 1 MCP"), "{board}");
+        for look in [Look::Glow, Look::Card, Look::Status] {
+            let page = front_page(&DARK, look, &info(), 120);
+            let below = plain(&page.below).join("\n");
+            assert!(below.contains("Explain this project") && below.contains("[ /resume ]"), "{look:?}\n{below}");
+            assert!(below.contains("2h ago   ↺ checkout rounding"), "{look:?}\n{below}");
+            assert!(look.has_cards());
+        }
+        let glow = plain(&front_page(&DARK, Look::Glow, &info(), 120).above).join("\n");
+        assert!(glow.contains("■ 4 agents   ■ 12 skills   ■ 1 MCP · 18 tools"), "{glow}");
+        let card = plain(&front_page(&DARK, Look::Card, &info(), 120).above).join("\n");
+        assert!(card.contains("■ agents  4 kinds  ·  12 skills"), "{card}");
+        let bare = front_page(&DARK, Look::Bare, &info(), 120);
+        let (bare_above, bare_below) = (plain(&bare.above).join("\n"), plain(&bare.below).join("\n"));
+        assert!(bare_above.contains("■ 4 agents") && bare_below.contains("2h ago   ↺ checkout rounding"));
+        assert!(!Look::Bare.has_cards() && !Look::Ledger.has_cards() && Look::Frame.has_cards());
         // Too narrow for a style's layout: the bare page.
         let narrow = front_page(&DARK, Look::Card, &info(), 60);
         assert!(plain(&narrow.header).join("").contains("KodAct"));

@@ -2576,6 +2576,12 @@ mod snapshots {
         // 2. Coming back: one conversation to resume.
         let mut a = app();
         shot("02-front-returning", &mut a, 140, 40);
+        // 02b. The other styles' front pages, with the same session.
+        for look in [look::Look::Glow, look::Look::Card, look::Look::Ledger, look::Look::Status, look::Look::Bare] {
+            let mut b = app();
+            b.look = look;
+            shot(&format!("02-front-{}", look.name()), &mut b, 140, 44);
+        }
 
         // 3. A formatted answer: heading, list, code and a table.
         let mut a = app();

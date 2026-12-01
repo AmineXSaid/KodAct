@@ -12,7 +12,7 @@ pub enum Look {
     Glow,
     /// A card with the mark and the session; turns headed `you` and `kodact`.
     Card,
-    /// Aligned left, past work numbered; times and voices down the side.
+    /// Aligned left, past work as a log; times and voices down the side.
     Ledger,
     /// Readouts of the session and a header bar; approvals over the thread.
     Status,
@@ -45,6 +45,13 @@ impl Look {
             Look::Status => "status",
             Look::Bare => "bare",
         }
+    }
+
+    /// The front page offers the three suggestion cards under the input (Tab picks one): the
+    /// styles with a page around the input. Ledger docks its input and Bare keeps to one
+    /// question, so they have none.
+    pub fn has_cards(self) -> bool {
+        matches!(self, Look::Frame | Look::Glow | Look::Card | Look::Status)
     }
 
     /// Steps are written as plain, quiet lines (`read src/a.rs`) rather than with a dot and a bold verb.
