@@ -311,6 +311,31 @@ fn lane_rows(
     (rows, edge)
 }
 
+/// The board folded to one line, while the conversation is scrolled up: how many agents, how
+/// many done, and how to get the board back.
+pub fn folded(app: &App, w: usize) -> Line<'static> {
+    let t = app.theme;
+    let all = instances(app);
+    let done = all.iter().filter(|i| i.state != AgentState::Running).count();
+    let failed = all.iter().filter(|i| i.state == AgentState::Failed).count();
+    let mut spans = vec![
+        Span::styled("» ", t.subtle()),
+        Span::styled(format!("{} agents", all.len()), t.strong()),
+        Span::styled(format!(" · {done}/{} done", all.len()), t.dim()),
+    ];
+    if failed > 0 {
+        spans.push(Span::styled(format!(" · {failed} failed"), t.error()));
+    }
+    spans.push(Span::styled(" · End to see the board", t.subtle()));
+    let line = Line::from(spans);
+    let used: usize = line.spans.iter().map(|s| text_width(&s.content)).sum();
+    if used <= w {
+        line
+    } else {
+        Line::from(Span::styled(fit(&format!("» {} agents · {done}/{} done", all.len(), all.len()), w), t.dim()))
+    }
+}
+
 /// The lanes, `w` columns wide and at most `room` rows: a boxed lane per kind. Short of room the
 /// lanes lose their boxes, then the last kinds are counted.
 pub(super) fn lane_block(app: &App, all: &[Instance], w: usize, room: usize, now: Instant) -> Vec<Line<'static>> {

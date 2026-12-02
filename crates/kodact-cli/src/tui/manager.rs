@@ -280,7 +280,7 @@ fn details(app: &App, a: &AgentRecord, w: usize, now: Instant) -> Vec<Vec<Span<'
     }
     rows.push(m);
     if let Some(asked) = &a.asked_model {
-        if a.model.as_ref().is_some_and(|m| *m != kodact_api::resolve_model(asked)) {
+        if a.model.as_ref().is_some_and(|m| !super::format::same_model(m, asked)) {
             rows.push(vec![label(""), Span::styled(format!("asked for {asked}: no endpoint serves it"), t.warning())]);
         }
     }

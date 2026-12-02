@@ -38,6 +38,9 @@ pub struct FrontInfo {
     /// MCP servers: (name, status).
     pub mcp: Vec<(String, String)>,
     pub tools: usize,
+    /// How many kinds of sub-agent and how many skills the session can call on.
+    pub agents: usize,
+    pub skills: usize,
     /// The newest other conversations here: (what, how long ago).
     pub recent: Vec<(String, String)>,
     /// The suggestion card that has the keyboard, if one does.
@@ -56,13 +59,14 @@ pub const CARDS: [(&str, &str, &str, &str); 3] = [
     ("¶", "Write KODACT.md", "/init · project notes", "/init"),
 ];
 
-/// A card's icon colour: sea-glass, ochre, plum.
+/// A card's colour, its icon's and its edge's: the dashboard's blue, orange and lavender.
 fn card_ink(t: &Theme, i: usize) -> Style {
-    match i {
-        0 => t.teal(),
-        1 => t.warning(),
-        _ => t.violet(),
-    }
+    let role = match i {
+        0 => super::palette::AGENT_HUES[0],
+        1 => super::palette::AGENT_HUES[1],
+        _ => super::palette::MAIN,
+    };
+    t.role(role)
 }
 
 /// The suggestion cards across the panel's width `w` from column `left`: three small rounded
@@ -82,7 +86,14 @@ fn cards(t: &Theme, focus: Option<usize>, left: usize, w: usize) -> Vec<Line<'st
             let cw = if i + 1 == CARDS.len() { w - 2 * (card_w + GAP_W) } else { card_w };
             let inner = cw - 4;
             let on = focus == Some(i);
-            let edge = if on { t.accent() } else { t.hairline() };
+            // Each card's edge in its colour; the one with the keyboard in the brand's rose.
+            let edge = if on {
+                t.accent()
+            } else if t.color {
+                card_ink(t, i)
+            } else {
+                t.hairline()
+            };
             let fill = tint(on, Style::default());
             if i > 0 {
                 for r in rows.iter_mut() {
@@ -91,7 +102,7 @@ fn cards(t: &Theme, focus: Option<usize>, left: usize, w: usize) -> Vec<Line<'st
             }
             let title = fit(title, inner.saturating_sub(2));
             let hint = fit(hint, inner);
-            let title_st = if on { t.strong() } else { Style::default() };
+            let title_st = t.strong();
             rows[0].push(Span::styled(format!("╭{}╮", "─".repeat(cw - 2)), edge));
             rows[1].push(Span::styled("│", edge));
             rows[1].push(Span::styled(" ", fill));
@@ -128,28 +139,79 @@ fn cards(t: &Theme, focus: Option<usize>, left: usize, w: usize) -> Vec<Line<'st
         .collect()
 }
 
-/// Up to three past conversations here, newest first, each with how long ago, under a
-/// quiet heading, then how to pick one up.
-fn recent(t: &Theme, recent: &[(String, String)], col: usize, room: usize) -> Vec<Line<'static>> {
-    let mut out = vec![at(col, Line::from(Span::styled("Recent", t.subtle())))];
-    for (what, ago) in recent.iter().take(3) {
-        let what = fit(what, room.saturating_sub(width(ago) + 6).max(8));
-        let dots = room.saturating_sub(2 + width(&what) + 2 + width(ago));
-        out.push(at(
-            col,
+/// Up to three past conversations here, newest first, as a log in a box `w` wide at column
+/// `x`: how long ago, flush with each other, then what it was; `/resume` on the box's edge.
+fn recent(t: &Theme, recent: &[(String, String)], x: usize, w: usize) -> Vec<Line<'static>> {
+    let inner = w.saturating_sub(4);
+    let ago_w = recent.iter().take(3).map(|(_, a)| width(a)).max().unwrap_or(0);
+    let rows: Vec<Line<'static>> = recent
+        .iter()
+        .take(3)
+        .enumerate()
+        .map(|(i, (what, ago))| {
+            let lead = if i == 0 { "› " } else { "  " };
+            let what = fit(what, inner.saturating_sub(2 + ago_w + 3 + 2).max(8));
             Line::from(vec![
+                Span::styled(lead, t.accent()),
+                Span::styled(format!("{ago:>ago_w$}"), t.subtle()),
+                Span::raw("   "),
                 Span::styled("↺ ", t.accent()),
-                Span::styled(what, t.dim()),
-                Span::styled(format!(" {} ", "·".repeat(dots)), t.hairline()),
-                Span::styled(ago.clone(), t.subtle()),
-            ]),
-        ));
-    }
-    out.push(at(
-        col,
-        Line::from(vec![Span::styled("/resume", t.accent()), Span::styled(" to pick one up", t.subtle())]),
-    ));
+                Span::styled(what, if i == 0 { t.strong() } else { t.dim() }),
+            ])
+        })
+        .collect();
+    let edge = t.hairline();
+    let name = "recent";
+    let note = "[ /resume ]";
+    let fill = w.saturating_sub(3 + width(name) + 2 + width(note) + 3);
+    let mut out = vec![at(
+        x,
+        Line::from(vec![
+            Span::styled("╭─ ", edge),
+            Span::styled(name, t.subtle()),
+            Span::raw(" "),
+            Span::styled("─".repeat(fill), edge),
+            Span::raw(" "),
+            Span::styled(note, t.accent()),
+            Span::styled(" ─╮", edge),
+        ]),
+    )];
+    out.extend(boxed(x, w, rows, edge).into_iter().skip(1));
     out
+}
+
+/// What the session can call on, as a dashboard's legend: a coloured square and a count each
+/// (the agents in orange, the skills in yellow, the servers and their tools in blue). The model
+/// and the branch are left to the panel and the status line, which say them already.
+fn legend(t: &Theme, info: &FrontInfo, room: usize) -> Line<'static> {
+    let plural = |n: usize, one: &str| if n == 1 { format!("1 {one}") } else { format!("{n} {one}s") };
+    let mut items: Vec<(Style, String)> = vec![];
+    if info.agents > 0 {
+        items.push((t.role(super::palette::AGENT_HUES[1]), plural(info.agents, "agent")));
+    }
+    if info.skills > 0 {
+        items.push((t.role(super::palette::WARNING), plural(info.skills, "skill")));
+    }
+    let up = info.mcp.iter().filter(|(_, s)| s == "connected").count();
+    if up > 0 {
+        let tools = if info.tools > 0 { format!(" · {} tools", info.tools) } else { String::new() };
+        items.push((t.role(super::palette::AGENT_HUES[0]), format!("{up} MCP{tools}")));
+    }
+    let mut spans = vec![];
+    let mut used = 0;
+    for (st, words) in items {
+        let w = 2 + width(&words) + if spans.is_empty() { 0 } else { 3 };
+        if used + w > room {
+            break;
+        }
+        if !spans.is_empty() {
+            spans.push(Span::raw("   "));
+        }
+        spans.push(Span::styled("■ ", st));
+        spans.push(Span::styled(words, t.dim()));
+        used += w;
+    }
+    Line::from(spans)
 }
 
 /// A front page for `full_view`: rows pinned to the top, rows above and below
@@ -471,13 +533,18 @@ fn frame(t: &Theme, info: &FrontInfo, cols: usize) -> FrontPage {
     let room = fw.saturating_sub(4);
     above.push(Line::default());
     above.push(centred(Line::from(Span::styled(SHORT_TAGLINE, t.dim())), cols));
+    // What the session has, as a legend under the tagline.
+    let key = legend(t, info, room);
+    if !key.spans.is_empty() {
+        above.push(centred(key, cols));
+    }
     // One row of air over the box, as under it: the name, the box and the cards read as one block.
     above.push(Line::default());
     let mut below = vec![Line::default()];
     below.extend(cards(t, info.card, m, fw));
     if !info.recent.is_empty() {
         below.push(Line::default());
-        below.extend(recent(t, &info.recent, col, room));
+        below.extend(recent(t, &info.recent, m, fw));
     }
     let failed: Vec<&str> = info.mcp.iter().filter(|(_, s)| s == "failed").map(|(n, _)| n.as_str()).collect();
     if !failed.is_empty() {
@@ -763,6 +830,8 @@ mod tests {
             branch: Some("fix/cart-rounding".into()),
             mcp: vec![("jira".into(), "connected".into()), ("figma".into(), "failed".into())],
             tools: 18,
+            agents: 4,
+            skills: 12,
             recent: vec![("checkout rounding".into(), "2h ago".into())],
             card: None,
         }
@@ -836,6 +905,8 @@ mod tests {
         let p = front_page(&DARK, Look::Frame, &first, 140);
         assert!(p.box_w >= compact_w(), "{}", p.box_w);
         assert!(frame.contains(SHORT_TAGLINE));
+        // The legend says what the session can call on, never the model or the branch again.
+        assert!(frame.contains("■ 4 agents   ■ 12 skills   ■ 1 MCP · 18 tools"), "{frame}");
         // Essentials: what the panel or the status line already says is not repeated.
         for gone in ["Version", "tools ready", "KodAct reads", "~/acme/shop", "jira"] {
             assert!(!frame.contains(gone), "{gone}\n{frame}");

@@ -314,6 +314,9 @@ pub struct App {
     /// What happened in the session, a line an event, for the board's session log: the person's
     /// prompts, the plan, the agents sent, their steps and how each ended (the latest [`LOG_KEPT`]).
     pub log: Vec<LogEntry>,
+    /// The mode and the model the last turn's summary named: the next names them again only
+    /// when they change, since the input's panel always shows them.
+    summary_named: Option<(String, String)>,
     /// The open screen is an action command's answer, to read: typing goes on in the input.
     answer_panel: bool,
     /// Tool calls still running, in call order: their header waits in the live
@@ -425,6 +428,9 @@ pub struct App {
     /// The last full-screen draw showed the suggestion cards (a short window, an inline
     /// screen or a long note leave them out, and then they must not take keys).
     pub cards_drawn: std::cell::Cell<bool>,
+    /// The full screen's transcript is scrolled up from its end: the agents board folds to one
+    /// line so the conversation gets the window (set by the full screen before each draw).
+    pub scrolled_up: std::cell::Cell<bool>,
     /// No earlier conversation in this folder: the welcome shows an example request.
     pub first_run: bool,
     /// The sidebar is open (Ctrl+B, full screen from [`SIDEBAR_MIN_COLS`] columns).
@@ -482,6 +488,7 @@ impl App {
             agent_log: Vec::new(),
             agents_from: 0,
             log: Vec::new(),
+            summary_named: None,
             answer_panel: false,
             running: vec![],
             theme,
@@ -541,6 +548,7 @@ impl App {
             front: false,
             card: None,
             cards_drawn: std::cell::Cell::new(false),
+            scrolled_up: std::cell::Cell::new(false),
             first_run: false,
             sidebar: false,
             title: String::new(),
@@ -992,6 +1000,8 @@ impl App {
     /// written before stays, and an empty conversation goes back to the front page.
     fn reset_to(&mut self, replay: Vec<kodact_types::Message>, recent: Vec<(String, String)>, echo: Option<String>) {
         self.pending.clear();
+        // A conversation started over names its mode and model again on its first summary.
+        self.summary_named = None;
         self.printed_blank = true;
         self.running.clear();
         self.calls.clear();
@@ -1572,15 +1582,28 @@ impl App {
         let secs = since.elapsed().as_secs();
         let mode = t.mode(&self.status.mode);
         let sep = || Span::styled(" · ", t.subtle());
-        let mut spans = vec![
-            Span::raw("  "),
-            Span::styled(if t.color { "■ " } else { "" }, mode),
-            Span::styled(super::render::mode_name(&self.status.mode), mode),
-        ];
-        if !self.status.model.is_empty() {
-            spans.extend([sep(), Span::styled(self.status.model.clone(), t.dim())]);
+        // The mode and the model only on the first summary and when they change: the input's
+        // panel shows them all the time, so every turn repeating "Manual · model" said nothing.
+        let (last_mode, last_model) = self.summary_named.clone().unwrap_or_default();
+        let first = self.summary_named.is_none();
+        let name_mode = first || last_mode != self.status.mode;
+        let name_model = !self.status.model.is_empty() && (first || last_model != self.status.model);
+        self.summary_named = Some((self.status.mode.clone(), self.status.model.clone()));
+        let mut spans = vec![Span::raw("  ")];
+        if name_mode {
+            spans.push(Span::styled(if t.color { "■ " } else { "" }, mode));
+            spans.push(Span::styled(super::render::mode_name(&self.status.mode), mode));
         }
-        spans.extend([sep(), Span::styled(format!("{secs}s"), t.subtle())]);
+        if name_model {
+            if spans.len() > 1 {
+                spans.push(sep());
+            }
+            spans.push(Span::styled(self.status.model.clone(), t.dim()));
+        }
+        if spans.len() > 1 {
+            spans.push(sep());
+        }
+        spans.push(Span::styled(format!("{secs}s"), t.subtle()));
         let n = self.status.session_tokens.saturating_sub(self.turn_tokens_from);
         if n > 0 {
             spans.extend([sep(), Span::styled(format!("{} tokens", short_count(n)), t.subtle())]);

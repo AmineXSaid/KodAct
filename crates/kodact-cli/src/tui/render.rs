@@ -763,8 +763,14 @@ fn live_view_inner(app: &App, width: u16, max_height: u16, now: Instant, front_b
     let board = super::board::shown(app);
     if board {
         spinner.push(Line::default());
-        // The board may take two thirds of the window: the input and the status line keep the rest.
-        spinner.extend(super::board::draw(app, tw, (max_height as usize) * 2 / 3, now));
+        if app.scrolled_up.get() {
+            // Reading back up the conversation: the board folds to one line, so the history
+            // gets the window; End (or scrolling down) brings it back.
+            spinner.push(super::board::folded(app, tw));
+        } else {
+            // The board takes at most half the window: the conversation keeps the rest.
+            spinner.extend(super::board::draw(app, tw, (max_height as usize) / 2, now));
+        }
     }
     for r in &app.running {
         let ran = now.duration_since(r.since);
@@ -1642,6 +1648,37 @@ mod tests {
         let lines: Vec<String> = a.take_pending().iter().map(crate::tui::text::plain).collect();
         // The mode, the model, the time and the tokens; no money.
         assert_eq!(lines.last().unwrap(), "  Manual · deep-thinking · 0s · 1.2k tokens", "{lines:?}");
+        // The next turns name the mode and the model only when they change: the panel shows them.
+        let turn = |a: &mut App, start: &kodact_types::ApiMessage| {
+            typed(a, "again");
+            a.on_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+            a.take_pending();
+            a.on_event(UiEvent::Engine(EngineEvent::Stream {
+                event: kodact_types::StreamEvent::MessageStart { message: start.clone() },
+                parent_tool_use_id: None,
+            }));
+            a.on_event(UiEvent::Idle);
+            a.take_pending().iter().map(crate::tui::text::plain).collect::<Vec<String>>().last().unwrap().clone()
+        };
+        let start = kodact_types::ApiMessage {
+            id: "m".into(),
+            kind: "message".into(),
+            role: kodact_types::Role::Assistant,
+            model: "m".into(),
+            content: vec![],
+            stop_reason: None,
+            stop_sequence: None,
+            usage: Default::default(),
+        };
+        assert_eq!(turn(&mut a, &start), "  0s", "same mode, same model: the time alone");
+        let mut s = a.status.clone();
+        s.model = "quick-thinking".into();
+        a.on_event(UiEvent::Status(s));
+        assert_eq!(turn(&mut a, &start), "  quick-thinking · 0s", "a new model, without the mode");
+        let mut s = a.status.clone();
+        s.mode = "acceptEdits".into();
+        a.on_event(UiEvent::Status(s));
+        assert_eq!(turn(&mut a, &start), "  Accept edits · 0s", "a new mode, without the model");
         // Sub-agents: the word, and how many are done.
         let mut b = app(false);
         b.look = crate::tui::look::Look::Frame;
