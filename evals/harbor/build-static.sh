@@ -27,8 +27,17 @@ id="$(source_id)"
 # often fails on company networks). The kodact-cargo volume keeps downloaded crates between
 # builds. The container runs as root: it writes kodact.source itself and gives target-static
 # back to the user who ran this script.
+# KODACT_HARBOR_CA_BUNDLE, the extra CAs the task containers trust, is trusted here too: behind a
+# proxy that re-signs TLS, apk and cargo failed with "TLS: unspecified error" without it.
+ca_mount=() ca_setup=""
+if [ -n "${KODACT_HARBOR_CA_BUNDLE:-}" ]; then
+  [ -f "$KODACT_HARBOR_CA_BUNDLE" ] || { echo "error: KODACT_HARBOR_CA_BUNDLE: $KODACT_HARBOR_CA_BUNDLE not found" >&2; exit 1; }
+  ca_mount=(-v "$KODACT_HARBOR_CA_BUNDLE":/tmp/host-ca.crt:ro -e CARGO_HTTP_CAINFO=/etc/ssl/certs/ca-certificates.crt)
+  ca_setup="cat /tmp/host-ca.crt >> /etc/ssl/certs/ca-certificates.crt &&"
+fi
 docker run --rm --network host -v "$repo":/src -w /src -v kodact-cargo:/usr/local/cargo/registry \
-  -e CARGO_TARGET_DIR=/src/target-static rust:alpine sh -c "
+  ${ca_mount[@]+"${ca_mount[@]}"} -e CARGO_TARGET_DIR=/src/target-static rust:alpine sh -c "
+    $ca_setup
     apk add --no-cache build-base >/dev/null &&
     cargo build --release --bin kodact &&
     echo $id > /src/target-static/release/kodact.source &&
