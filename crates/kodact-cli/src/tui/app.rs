@@ -2660,8 +2660,16 @@ impl App {
         let auto_allow = match &self.dialog {
             Some(Dialog { kind: DialogKind::Permission { .. }, prompt: Some(p), .. }) => match mode {
                 PermissionMode::BypassPermissions => true,
-                PermissionMode::AcceptEdits | PermissionMode::Auto => {
+                PermissionMode::AcceptEdits => {
                     matches!(p.tool_name.as_str(), "Edit" | "MultiEdit" | "Write" | "NotebookEdit")
+                }
+                PermissionMode::Auto => {
+                    matches!(p.tool_name.as_str(), "Edit" | "MultiEdit" | "Write" | "NotebookEdit")
+                        || (p.tool_name == "Bash"
+                            && p.input.get("command").and_then(|v| v.as_str()).is_some_and(|cmd| {
+                                kodact_permissions::threat::flagged(cmd).is_none()
+                                    && kodact_permissions::auto_mode_allows(cmd)
+                            }))
                 }
                 _ => false,
             },

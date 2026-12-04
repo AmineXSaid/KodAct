@@ -111,7 +111,13 @@ fn spawn(p: &mut Prepared) -> Result<(Child, Option<ProcessTree>), StartError> {
 const KEEP_BYTES: usize = 4 << 20;
 
 /// Variables every command gets, for programs that would otherwise wait on a person.
-const NON_INTERACTIVE: [(&str, &str); 3] = [("PAGER", "cat"), ("GIT_PAGER", "cat"), ("GIT_TERMINAL_PROMPT", "0")];
+const NON_INTERACTIVE: [(&str, &str); 5] = [
+    ("PAGER", "cat"),
+    ("GIT_PAGER", "cat"),
+    ("GIT_TERMINAL_PROMPT", "0"),
+    ("SUDO_ASKPASS", "/bin/false"),
+    ("SSH_ASKPASS_REQUIRE", "never"),
+];
 
 /// One stream's output as it arrives. The first and the last `keep` bytes are kept, so a
 /// command that prints gigabytes can't fill memory, and what was already read is remembered.
