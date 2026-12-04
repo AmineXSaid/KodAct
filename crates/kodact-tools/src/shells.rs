@@ -252,6 +252,140 @@ pub async fn run_command(
     Ok(result)
 }
 
+/// Detect whether the trailing incomplete line of output looks like an
+/// interactive prompt. Returns `Some(masked)` (`true` for password/secret prompts).
+fn detect_prompt(tail: &str) -> Option<bool> {
+    let trimmed = tail.trim_end_matches([' ', '\t']);
+    if trimmed.is_empty() || trimmed.len() > 200 {
+        return None;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    if (lower.contains("password") || lower.contains("passphrase") || lower.contains("passcode"))
+        && (lower.ends_with(':') || lower.ends_with('?'))
+    {
+        return Some(true);
+    }
+    if lower.ends_with("[y/n]")
+        || lower.ends_with("[y/n]?")
+        || lower.ends_with("(y/n)")
+        || lower.ends_with("(y/n)?")
+        || lower.ends_with("(yes/no)")
+        || lower.ends_with("(yes/no)?")
+    {
+        return Some(false);
+    }
+    None
+}
+
+async fn read_interactive<R: AsyncRead + Unpin>(
+    mut r: R,
+    tx: tokio::sync::mpsc::UnboundedSender<(String, bool)>,
+) -> String {
+    let mut captured = Captured::new(KEEP_BYTES);
+    let mut chunk = vec![0u8; 64 * 1024];
+    let mut tail = String::new();
+    loop {
+        match r.read(&mut chunk).await {
+            Ok(0) | Err(_) => break,
+            Ok(n) => {
+                captured.push(&chunk[..n]);
+                let text = String::from_utf8_lossy(&chunk[..n]);
+                if let Some(pos) = text.rfind('\n') {
+                    tail.clear();
+                    tail.push_str(&text[pos + 1..]);
+                } else {
+                    tail.push_str(&text);
+                    if tail.len() > 256 {
+                        let start = tail.len() - 256;
+                        tail = tail[start..].to_string();
+                    }
+                }
+                if let Some(masked) = detect_prompt(&tail) {
+                    let _ = tx.send((tail.trim().to_string(), masked));
+                    tail.clear();
+                }
+            }
+        }
+    }
+    captured.whole()
+}
+
+/// Run a command to completion, forwarding detected interactive prompts to `shell_input`.
+pub async fn run_command_with_input(
+    shell: &ShellChoice,
+    command: &str,
+    cwd: &Path,
+    env: &HashMap<String, String>,
+    timeout: Duration,
+    cancel: &CancellationToken,
+    sandbox: Sandbox<'_>,
+    shell_input: Option<std::sync::Arc<dyn crate::context::ShellInputPrompter>>,
+) -> Result<CommandResult, StartError> {
+    let Some(prompter) = shell_input else {
+        return run_command(shell, command, cwd, env, timeout, cancel, sandbox).await;
+    };
+    let cwd_file = std::env::temp_dir().join(format!("kodact-cwd-{}", uuid::Uuid::new_v4()));
+    let mut prepared = build(shell, command, cwd, env, Some(&cwd_file), sandbox)?;
+    prepared.command.stdin(Stdio::piped());
+    let (mut child, tree) = spawn(&mut prepared)?;
+    let kill = || {
+        if let Some(t) = &tree {
+            t.kill();
+        }
+    };
+    let mut child_stdin = child.stdin.take();
+    let (prompt_tx, mut prompt_rx) = tokio::sync::mpsc::unbounded_channel::<(String, bool)>();
+    let out = tokio::spawn(read_interactive(child.stdout.take().expect("piped"), prompt_tx.clone()));
+    let err = tokio::spawn(read_interactive(child.stderr.take().expect("piped"), prompt_tx));
+    let mut result = CommandResult::default();
+    let sleep = tokio::time::sleep(timeout);
+    tokio::pin!(sleep);
+    loop {
+        tokio::select! {
+            status = child.wait() => {
+                result.code = status.ok().and_then(|s| s.code());
+                break;
+            }
+            _ = &mut sleep => {
+                result.timed_out = true;
+                kill();
+                let _ = child.wait().await;
+                break;
+            }
+            _ = cancel.cancelled() => {
+                result.interrupted = true;
+                kill();
+                let _ = child.wait().await;
+                break;
+            }
+            Some((prompt_text, masked)) = prompt_rx.recv() => {
+                if let Some(answer) = prompter.prompt(prompt_text, masked).await {
+                    if let Some(stdin) = child_stdin.as_mut() {
+                        use tokio::io::AsyncWriteExt;
+                        let _ = stdin.write_all(format!("{answer}\n").as_bytes()).await;
+                        let _ = stdin.flush().await;
+                    }
+                } else {
+                    child_stdin.take();
+                }
+            }
+        }
+    }
+    let grace = Duration::from_millis(if result.timed_out || result.interrupted { 200 } else { 2000 });
+    result.stdout = tokio::time::timeout(grace, out).await.ok().and_then(|r| r.ok()).unwrap_or_default();
+    result.stderr = tokio::time::timeout(grace, err).await.ok().and_then(|r| r.ok()).unwrap_or_default();
+    if let (Ok(written), Ok(shell)) = (std::fs::read_to_string(&cwd_file), shell) {
+        result.final_cwd = shell.parse_cwd(&written);
+    }
+    if cfg!(windows) {
+        result.stdout = result.stdout.replace("\r\n", "\n");
+        result.stderr = result.stderr.replace("\r\n", "\n");
+    }
+    drop(prepared);
+    let _ = std::fs::remove_file(&cwd_file);
+    Ok(result)
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum ShellStatus {
     Running,

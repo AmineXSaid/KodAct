@@ -74,6 +74,12 @@ pub enum UiEvent {
         prompt: PermissionPrompt,
         reply: oneshot::Sender<PermissionAnswer>,
     },
+    /// An interactive terminal prompt (password, passphrase, confirmation) from a running command.
+    ShellInput {
+        prompt: String,
+        masked: bool,
+        reply: oneshot::Sender<Option<String>>,
+    },
     /// A local answer (a slash command) or an error to show.
     Reply {
         text: String,
@@ -185,6 +191,13 @@ enum DialogKind {
         form: Form,
         /// The field being edited.
         at: usize,
+    },
+    /// Interactive terminal input (password, passphrase, confirmation).
+    ShellInput {
+        prompt: String,
+        masked: bool,
+        input: String,
+        reply: Option<oneshot::Sender<Option<String>>>,
     },
 }
 
@@ -938,6 +951,16 @@ impl App {
         match ev {
             UiEvent::Engine(e) => self.on_engine(e),
             UiEvent::Ask { prompt, reply } => self.open_dialog(prompt, reply),
+            UiEvent::ShellInput { prompt, masked, reply } => {
+                self.dialog = Some(Dialog {
+                    prompt: None,
+                    reply: None,
+                    kind: DialogKind::ShellInput { prompt, masked, input: String::new(), reply: Some(reply) },
+                    selected: 0,
+                    scroll: 0,
+                    typing: None,
+                });
+            }
             UiEvent::Reply { text, is_error } => {
                 if !text.trim().is_empty() {
                     self.reply_lines(&text, is_error);
@@ -1542,6 +1565,7 @@ impl App {
                 ("Yes, and ask before each edit".into(), String::new()),
                 ("No, keep planning".into(), "esc".into()),
             ],
+            DialogKind::ShellInput { .. } => vec![],
             DialogKind::Questions { questions, at, picked, .. } => {
                 let Some(q) = questions.get(*at) else { return vec![] };
                 if q.options.is_empty() {
@@ -1741,6 +1765,13 @@ impl App {
                 };
                 (picker.title.clone(), body)
             }
+            DialogKind::ShellInput { prompt, masked, input, .. } => {
+                let shown = if *masked { "*".repeat(input.chars().count()) } else { input.clone() };
+                (
+                    "Terminal input required".to_string(),
+                    vec![prompt.clone(), format!("❯ {shown}▏"), "Enter to send · Esc to cancel".to_string()],
+                )
+            }
             DialogKind::Permission { .. } => {
                 let Some(p) = &d.prompt else { return (String::new(), vec![]) };
                 let arg = summarize(&p.tool_name, &p.input);
@@ -1888,6 +1919,31 @@ impl App {
         }
         let n = self.dialog_options().len();
         let Some(d) = self.dialog.as_mut() else { return vec![] };
+        if let DialogKind::ShellInput { input, reply, .. } = &mut d.kind {
+            match key.code {
+                KeyCode::Enter => {
+                    let text = std::mem::take(input);
+                    if let Some(tx) = reply.take() {
+                        let _ = tx.send(Some(text));
+                    }
+                    self.dialog = None;
+                }
+                KeyCode::Esc => {
+                    if let Some(tx) = reply.take() {
+                        let _ = tx.send(None);
+                    }
+                    self.dialog = None;
+                }
+                KeyCode::Backspace => {
+                    input.pop();
+                }
+                KeyCode::Char(c) if !key.modifiers.contains(KeyModifiers::CONTROL) => {
+                    input.push(c);
+                }
+                _ => {}
+            }
+            return vec![];
+        }
         if let DialogKind::Picker { filter, .. } = &mut d.kind {
             match key.code {
                 KeyCode::Up => d.selected = d.selected.checked_sub(1).unwrap_or(n.saturating_sub(1)),
@@ -2133,7 +2189,7 @@ impl App {
                     }
                 };
             }
-            DialogKind::Viewer { .. } | DialogKind::Form { .. } | DialogKind::Manager { .. } => {}
+            DialogKind::Viewer { .. } | DialogKind::Form { .. } | DialogKind::Manager { .. } | DialogKind::ShellInput { .. } => {}
             DialogKind::Permission { always, .. } => {
                 let always_row = always.is_some();
                 let suggestions = d.prompt.as_ref().map(|p| p.suggestions.clone()).unwrap_or_default();

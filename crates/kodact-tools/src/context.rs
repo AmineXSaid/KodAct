@@ -17,6 +17,13 @@ pub trait Checkpointer: Send + Sync {
     fn before_write(&self, path: &Path);
 }
 
+/// Prompts the user for a single line of input when a running shell command
+/// pauses on an interactive prompt (e.g. password, passphrase, `[y/N]`).
+#[async_trait::async_trait]
+pub trait ShellInputPrompter: Send + Sync {
+    async fn prompt(&self, prompt: String, masked: bool) -> Option<String>;
+}
+
 /// Everything a tool call may use. Cheap to clone; shared state sits behind `Arc`s.
 #[derive(Clone)]
 pub struct ToolContext {
@@ -50,6 +57,8 @@ pub struct ToolContext {
     pub transcript_path: Option<PathBuf>,
     /// The shell commands run in (Bash, `!` commands); `Err` when none was found.
     pub shell: crate::shells::ShellChoice,
+    /// Optional interactive input prompter for foreground shell commands.
+    pub shell_input: Option<Arc<dyn ShellInputPrompter>>,
 }
 
 impl ToolContext {
@@ -73,6 +82,7 @@ impl ToolContext {
             spill_dir: None,
             transcript_path: None,
             shell: kodact_platform::shell::detect().clone(),
+            shell_input: None,
         }
     }
 

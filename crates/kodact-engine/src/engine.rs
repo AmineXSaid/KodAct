@@ -1131,10 +1131,21 @@ impl Engine {
         if cfg.autonomous && !cfg.is_subagent {
             tools.register(Arc::new(crate::finish::Finish));
         }
+        struct PrompterShellInput(Arc<dyn PermissionPrompter>);
+        #[async_trait::async_trait]
+        impl kodact_tools::ShellInputPrompter for PrompterShellInput {
+            async fn prompt(&self, prompt: String, masked: bool) -> Option<String> {
+                self.0.ask_shell_input(prompt, masked).await
+            }
+        }
+        let mut tool_ctx = parts.tool_ctx;
+        if tool_ctx.shell_input.is_none() {
+            tool_ctx.shell_input = Some(Arc::new(PrompterShellInput(Arc::clone(&parts.prompter))));
+        }
         let shared = Arc::new(Shared {
             provider: parts.provider,
             tools,
-            tool_ctx: parts.tool_ctx,
+            tool_ctx,
             permissions,
             hooks: parts.hooks,
             prompter: parts.prompter,
