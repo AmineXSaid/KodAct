@@ -378,3 +378,30 @@ mod tests {
         let _ = child.wait();
     }
 }
+
+#[cfg(all(test, target_os = "linux"))]
+mod isolate_tests {
+    use super::isolate;
+
+    /// An isolated command leads its own session and its own process group: it has no
+    /// controlling terminal to print a password prompt on, and stopping its group reaches
+    /// everything it started. Read from `/proc/<pid>/stat` (pgrp and session are fields 5 and 6).
+    #[test]
+    fn an_isolated_command_leads_its_own_session_and_group() {
+        let script = r#"read -r pid _ _ _ pgrp sid _ < /proc/$$/stat; echo "$pid $pgrp $sid""#;
+        let mut c = std::process::Command::new("sh");
+        c.args(["-c", script]).stdin(std::process::Stdio::null());
+        isolate(&mut c);
+        let out = c.output().unwrap();
+        let line = String::from_utf8_lossy(&out.stdout);
+        let ids: Vec<&str> = line.split_whitespace().collect();
+        assert_eq!(ids.len(), 3, "{line}");
+        assert_eq!(ids[0], ids[1], "its own process group: {line}");
+        assert_eq!(ids[0], ids[2], "its own session: {line}");
+        // A command not isolated shares the session of the process that started it.
+        let plain = std::process::Command::new("sh").args(["-c", script]).output().unwrap();
+        let line = String::from_utf8_lossy(&plain.stdout);
+        let ids: Vec<&str> = line.split_whitespace().collect();
+        assert_ne!(ids[0], ids[2], "not isolated: {line}");
+    }
+}

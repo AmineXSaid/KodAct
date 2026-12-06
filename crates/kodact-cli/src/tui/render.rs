@@ -1394,12 +1394,39 @@ mod tests {
         });
     }
 
-    /// A Bash prompt is open and the person switches to Auto: the dialog stays while the engine
-    /// still waits for the answer, and closes once the engine withdraws it (Auto decided the call).
+    /// A Bash prompt is open and the person switches to Auto. A routine command is answered here
+    /// at once; one Auto still asks about stays while the engine waits, and closes once the engine
+    /// withdraws it (a later switch decided the call).
     #[test]
     fn a_prompt_the_engine_withdraws_after_a_mode_switch_closes() {
         let mut a = app(false);
         let (tx, rx) = tokio::sync::oneshot::channel();
+        a.on_event(UiEvent::Ask {
+            prompt: PermissionPrompt {
+                tool_name: "Bash".into(),
+                tool_use_id: "t".into(),
+                input: json!({"command": "curl https://example.com"}),
+                reason: String::new(),
+                suggestions: vec![],
+                blocked_path: None,
+            },
+            reply: tx,
+        });
+        assert!(a.dialog.is_some());
+        // Shift+Tab to Auto: the mode goes to the engine; a risky command isn't answered here.
+        let stab = KeyEvent::new(KeyCode::BackTab, KeyModifiers::SHIFT);
+        let auto = crate::tui::app::Action::SetMode(kodact_permissions::PermissionMode::Auto);
+        assert!((0..6).any(|_| a.on_key(stab).contains(&auto)), "Shift+Tab reaches Auto with the prompt open");
+        a.close_dialog_if_stale();
+        assert!(a.dialog.is_some(), "the engine still waits: the prompt stays");
+        // The engine decides the call (a later switch to Plan, say) and drops its wait.
+        drop(rx);
+        a.close_dialog_if_stale();
+        assert!(a.dialog.is_none(), "the withdrawn prompt closed");
+
+        // A routine command is answered by the switch itself.
+        let mut a = app(false);
+        let (tx, mut rx) = tokio::sync::oneshot::channel();
         a.on_event(UiEvent::Ask {
             prompt: PermissionPrompt {
                 tool_name: "Bash".into(),
@@ -1411,17 +1438,9 @@ mod tests {
             },
             reply: tx,
         });
-        assert!(a.dialog.is_some());
-        // Shift+Tab to Auto: the mode goes to the engine; a Bash prompt isn't answered here.
-        let stab = KeyEvent::new(KeyCode::BackTab, KeyModifiers::SHIFT);
-        let auto = crate::tui::app::Action::SetMode(kodact_permissions::PermissionMode::Auto);
-        assert!((0..6).any(|_| a.on_key(stab).contains(&auto)), "Shift+Tab reaches Auto with the prompt open");
-        a.close_dialog_if_stale();
-        assert!(a.dialog.is_some(), "the engine still waits: the prompt stays");
-        // The engine decides the call in Auto and drops its wait.
-        drop(rx);
-        a.close_dialog_if_stale();
-        assert!(a.dialog.is_none(), "the withdrawn prompt closed");
+        assert!((0..6).any(|_| a.on_key(stab).contains(&auto)));
+        assert!(a.dialog.is_none(), "Auto answered the routine command");
+        assert!(matches!(rx.try_recv(), Ok(kodact_engine::PermissionAnswer::Allow { .. })), "the answer is allow");
     }
 
     #[test]

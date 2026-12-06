@@ -2189,7 +2189,10 @@ impl App {
                     }
                 };
             }
-            DialogKind::Viewer { .. } | DialogKind::Form { .. } | DialogKind::Manager { .. } | DialogKind::ShellInput { .. } => {}
+            DialogKind::Viewer { .. }
+            | DialogKind::Form { .. }
+            | DialogKind::Manager { .. }
+            | DialogKind::ShellInput { .. } => {}
             DialogKind::Permission { always, .. } => {
                 let always_row = always.is_some();
                 let suggestions = d.prompt.as_ref().map(|p| p.suggestions.clone()).unwrap_or_default();

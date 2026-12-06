@@ -390,3 +390,23 @@ fn a_command_that_names_a_path_outside_is_asked_about() {
     let allowed = Engine::new(PermissionMode::Default, rules, &proj, &[]);
     assert!(matches!(allowed.decide(&read("cat /etc/hostname")), Decision::Allow { .. }));
 }
+
+/// Auto runs routine commands inside the working directories only: the same command naming a
+/// path outside them (`/etc`, `~`, `..`) is asked, as it is in manual mode. A second working
+/// directory counts as inside.
+#[test]
+fn auto_mode_stays_inside_the_working_directories() {
+    let auto = engine(PermissionMode::Auto, &[], &[], &[]);
+    for inside in ["touch notes.txt", "cp a.txt b.txt", "touch /work/app/x.txt", "touch /work/shared/x.txt"] {
+        assert_eq!(auto.decide(&bash(inside)).behavior(), Behavior::Allow, "{inside}");
+    }
+    for outside in ["touch /etc/motd", "cp a.txt ~/b.txt", "cp a.txt ../b.txt", "touch /tmp/x/../../etc/y"] {
+        assert_eq!(auto.decide(&bash(outside)).behavior(), Behavior::Ask, "{outside}");
+    }
+    // An allow rule still covers a command outside, in any mode.
+    let ruled = engine(PermissionMode::Auto, &["Bash(touch /etc/motd)"], &[], &[]);
+    assert_eq!(ruled.decide(&bash("touch /etc/motd")).behavior(), Behavior::Allow);
+    // Edits outside were already asked in Auto; they still are.
+    assert_eq!(auto.decide(&edit("/etc/motd")).behavior(), Behavior::Ask);
+    assert_eq!(auto.decide(&edit("/work/app/src/main.rs")).behavior(), Behavior::Allow);
+}

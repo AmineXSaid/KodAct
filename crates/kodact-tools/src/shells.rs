@@ -311,6 +311,10 @@ async fn read_interactive<R: AsyncRead + Unpin>(
 }
 
 /// Run a command to completion, forwarding detected interactive prompts to `shell_input`.
+///
+/// Not called yet: no tool runs its commands through it, so the interactive input dialog is
+/// never shown. Its arguments are `run_command`'s and the prompter.
+#[allow(clippy::too_many_arguments)]
 pub async fn run_command_with_input(
     shell: &ShellChoice,
     command: &str,
