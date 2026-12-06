@@ -92,6 +92,10 @@ pub enum PermissionAnswer {
 #[async_trait::async_trait]
 pub trait PermissionPrompter: Send + Sync {
     async fn ask(&self, prompt: PermissionPrompt) -> PermissionAnswer;
+
+    async fn ask_shell_input(&self, _prompt: String, _masked: bool) -> Option<String> {
+        None
+    }
 }
 
 /// Wraps a prompter so that only one prompt is open at a time, across the
@@ -112,6 +116,11 @@ impl PermissionPrompter for SerializedPrompter {
     async fn ask(&self, prompt: PermissionPrompt) -> PermissionAnswer {
         let _g = self.lock.lock().await;
         self.inner.ask(prompt).await
+    }
+
+    async fn ask_shell_input(&self, prompt: String, masked: bool) -> Option<String> {
+        let _g = self.lock.lock().await;
+        self.inner.ask_shell_input(prompt, masked).await
     }
 }
 

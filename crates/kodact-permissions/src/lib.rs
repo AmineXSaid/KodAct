@@ -7,6 +7,7 @@
 //! rules, then the mode's defaults.
 
 mod mode;
+pub use mode::auto_mode_allows;
 mod paths;
 mod rule;
 mod shell;
@@ -455,12 +456,12 @@ impl Engine {
                 return Decision::Allow { reason: Reason::Mode(self.mode) };
             }
         }
-        if self.mode == PermissionMode::Auto {
+        if self.mode == PermissionMode::Auto && path_outside.is_none() {
             if let Subject::Command(c) = &req.subject {
                 if mode::auto_mode_allows(c) {
                     return Decision::Allow { reason: Reason::Mode(self.mode) };
                 }
-            } else if matches!(req.subject, Subject::Path { write: true, .. }) && path_outside.is_none() {
+            } else if matches!(req.subject, Subject::Path { write: true, .. }) {
                 return Decision::Allow { reason: Reason::Mode(self.mode) };
             }
         }

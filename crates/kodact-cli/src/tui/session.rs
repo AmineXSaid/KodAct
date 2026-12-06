@@ -52,6 +52,14 @@ impl PermissionPrompter for TuiPrompter {
         }
         answer.await.unwrap_or_else(|_| gone())
     }
+
+    async fn ask_shell_input(&self, prompt: String, masked: bool) -> Option<String> {
+        let (reply, answer) = oneshot::channel();
+        if self.0.send(UiEvent::ShellInput { prompt, masked, reply }).is_err() {
+            return None;
+        }
+        answer.await.ok().flatten()
+    }
 }
 
 /// What the status line shows, read from the driver.

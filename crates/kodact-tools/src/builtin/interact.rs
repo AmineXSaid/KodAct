@@ -138,7 +138,9 @@ impl Tool for AskUserQuestion {
          - Put the recommended option first and add \"(Recommended)\" to its label.\n\
          - Set `multiSelect` when several options can apply.\n\
          - Do not ask what you can find out from the code, and do not use it to ask for approval of a plan \
-           (ExitPlanMode does that)."
+           (ExitPlanMode does that).\n\
+         - Never use this tool to ask for passwords, sudo credentials, API keys, or secrets. If a command requires \
+           sudo or interactive authentication, stop and ask the user to run it themselves."
             .into()
     }
 

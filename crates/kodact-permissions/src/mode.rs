@@ -123,7 +123,7 @@ const RISKY: &[&str] = &[
 
 /// In `Auto` mode, allow all commands except destructive/risky ones (removals,
 /// privilege escalation, force-pushes, raw device writes).
-pub(crate) fn auto_mode_allows(command: &str) -> bool {
+pub fn auto_mode_allows(command: &str) -> bool {
     let parts = split_compound(command);
     !parts.is_empty() && parts.iter().all(|p| part_allowed(p.trim(), 0))
 }

@@ -22,7 +22,17 @@ pub fn isolate(cmd: &mut std::process::Command) {
     #[cfg(unix)]
     {
         use std::os::unix::process::CommandExt;
-        cmd.process_group(0);
+        // `setsid()` creates a new session and process group (pgid == pid) and detaches from the
+        // parent's controlling terminal (`/dev/tty`), so `sudo` / `ssh` cannot print password
+        // prompts directly onto the TUI.
+        unsafe {
+            cmd.pre_exec(|| {
+                if libc::setsid() == -1 {
+                    return Err(std::io::Error::last_os_error());
+                }
+                Ok(())
+            });
+        }
     }
     #[cfg(windows)]
     {
