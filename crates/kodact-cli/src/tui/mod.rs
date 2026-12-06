@@ -1490,7 +1490,11 @@ pub async fn run(prompt: Option<String>, o: Opts) -> Result<i32, Fail> {
                 stopped_by = Some(signal);
                 break;
             }
-            _ = tick.tick(), if app.busy || hint || render::sidebar_moving(&app) || app.manager_live() => app.dirty = true,
+            _ = tick.tick(), if app.busy || hint || render::sidebar_moving(&app) || app.manager_live() => {
+                // A prompt the engine withdrew (the mode changed and now decides it) closes.
+                app.close_dialog_if_stale();
+                app.dirty = true;
+            }
             _ = tokio::time::sleep(frame_wait), if app.dirty && !frame_wait.is_zero() => {}
         }
     }

@@ -170,6 +170,44 @@ async fn a_mode_change_mid_turn_applies_at_once_and_reaches_the_model() {
     h.wait().await;
 }
 
+/// A prompt is open in manual mode and the person, tired of answering, switches to Auto: the
+/// command Auto lets through runs without the answer, the host is told the request is withdrawn
+/// (`control_cancel_request`, so it closes the prompt), and the turn ends.
+#[tokio::test]
+async fn switching_to_auto_while_a_prompt_is_open_withdraws_it_and_runs_the_command() {
+    let e = env();
+    let api =
+        MockApi::start(vec![MockTurn::tool("Bash", json!({"command": "touch made.txt"})), MockTurn::text("done")])
+            .await;
+    let args = [
+        "-p",
+        "--input-format",
+        "stream-json",
+        "--output-format",
+        "stream-json",
+        "--verbose",
+        "--permission-prompt-tool",
+        "stdio",
+        "--permission-mode",
+        "default",
+    ];
+    let mut h = Host::spawn(command(&kodact_bin(), &e.cwd, &e.home, &api.url, &args));
+    h.send_user("make the file").await;
+    let ask: Value = h.until(|v| v["type"] == "control_request").await;
+    assert_eq!(ask["request"]["tool_name"], "Bash");
+    let id = ask["request_id"].as_str().unwrap().to_string();
+    // No answer: the mode changes instead.
+    h.send(json!({"type": "control_request", "request_id": "m1", "request": {"subtype": "set_permission_mode", "mode": "auto"}}))
+        .await;
+    let cancel: Value = h.until(|v| v["type"] == "control_cancel_request").await;
+    assert_eq!(cancel["request_id"], id.as_str(), "{cancel}");
+    let result: Value = h.until_type("result").await;
+    assert_eq!(result["result"], "done", "{result}");
+    assert!(e.cwd.join("made.txt").exists(), "the command ran in Auto");
+    h.close_stdin();
+    h.wait().await;
+}
+
 /// The desktop's "Bypass permissions while it still asks" (2026-11-24): a chat
 /// launched in Auto without `--allow-dangerously-skip-permissions` is switched to
 /// Bypass. The switch is refused, and the host is told the mode the engine is

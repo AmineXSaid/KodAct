@@ -95,8 +95,14 @@ impl PermissionPrompter for HostPrompter {
             request_id: id.clone(),
             request: ControlRequestBody::new("can_use_tool", body),
         }));
+        // Dropped before an answer (the turn was interrupted, or the person switched to a mode
+        // that decides the call): the host is told the request is withdrawn, so it closes the
+        // prompt it shows, and a late answer finds nothing to reach.
+        let mut withdrawn = Withdrawn { out: &self.out, pending: &self.pending, id: Some(id.clone()) };
         let deny = |m: String| PermissionAnswer::Deny { message: m, interrupt: false };
-        match rx.await {
+        let answer = rx.await;
+        withdrawn.id = None;
+        match answer {
             Ok(Ok(v)) => match serde_json::from_value::<PermissionResult>(v) {
                 Ok(PermissionResult::Allow { updated_input, updated_permissions }) => PermissionAnswer::Allow {
                     updated_input,
@@ -109,6 +115,24 @@ impl PermissionPrompter for HostPrompter {
             },
             Ok(Err(e)) => deny(format!("The host could not answer the permission request: {e}")),
             Err(_) => deny("The permission request was cancelled.".into()),
+        }
+    }
+}
+
+/// Withdraws a `can_use_tool` request whose wait was dropped: `control_cancel_request` to the
+/// host, and its waiter removed.
+struct Withdrawn<'a> {
+    out: &'a Out,
+    pending: &'a Pending,
+    /// Still unanswered.
+    id: Option<String>,
+}
+
+impl Drop for Withdrawn<'_> {
+    fn drop(&mut self) {
+        if let Some(id) = self.id.take() {
+            self.pending.lock().unwrap().remove(&id);
+            self.out.line(&SdkMessage::ControlCancelRequest { request_id: id });
         }
     }
 }

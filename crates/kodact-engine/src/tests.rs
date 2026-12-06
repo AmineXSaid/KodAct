@@ -3502,6 +3502,138 @@ async fn mid_turn_mode_change_notifies_model_with_definition_and_applies_to_queu
     assert!(req2.contains("Do not mention, analyze, or speculate about permission prompts"), "{req2}");
 }
 
+/// The person approves a command for the session, then, while the next prompt is open, switches
+/// from manual to Auto: the open prompt is withdrawn and the command Auto allows runs. A risky
+/// command is still asked in Auto, and back in manual the command approved earlier still runs
+/// without a prompt.
+#[tokio::test]
+async fn switching_to_auto_while_a_prompt_is_open_runs_the_call_and_keeps_earlier_approvals() {
+    struct Person {
+        asked: Mutex<Vec<String>>,
+        open: tokio::sync::Notify,
+        withdrawn: AtomicUsize,
+    }
+    struct Withdrawn<'a>(&'a AtomicUsize, bool);
+    impl Drop for Withdrawn<'_> {
+        fn drop(&mut self) {
+            if !self.1 {
+                self.0.fetch_add(1, Ordering::SeqCst);
+            }
+        }
+    }
+    #[async_trait::async_trait]
+    impl PermissionPrompter for Person {
+        async fn ask(&self, p: PermissionPrompt) -> PermissionAnswer {
+            let cmd = p.input["command"].as_str().unwrap_or_default().to_string();
+            self.asked.lock().unwrap().push(cmd.clone());
+            match cmd.as_str() {
+                // "Yes, and don't ask again for this command."
+                "touch approved.txt" => PermissionAnswer::Allow {
+                    updated_input: None,
+                    updated_permissions: vec![json!({"type": "addRules", "behavior": "allow",
+                        "destination": "session", "rules": [{"toolName": "Bash", "ruleContent": "touch approved.txt"}]})],
+                },
+                // The person doesn't answer: they reach for Shift+Tab instead.
+                "touch routine.txt" => {
+                    let mut guard = Withdrawn(&self.withdrawn, false);
+                    self.open.notify_one();
+                    std::future::pending::<()>().await;
+                    guard.1 = true;
+                    unreachable!()
+                }
+                _ => PermissionAnswer::Deny { message: "no".into(), interrupt: false },
+            }
+        }
+    }
+
+    let h = Harness::new(vec![]);
+    std::fs::create_dir_all(h.cwd()).unwrap();
+    let person = Arc::new(Person {
+        asked: Mutex::new(vec![]),
+        open: tokio::sync::Notify::new(),
+        withdrawn: AtomicUsize::new(0),
+    });
+    let mut e = h.engine_with(EngineConfig::default(), PermissionMode::Default, person.clone(), json!({}));
+    let bash = |c: &str| MockTurn::tool("Bash", json!({"command": c}));
+
+    // In manual mode: one command approved for the session, then one left open.
+    for t in [bash("touch approved.txt"), bash("touch routine.txt"), MockTurn::text("done")] {
+        h.provider.push(t);
+    }
+    let handle = e.handle();
+    let p = person.clone();
+    let switch = tokio::spawn(async move {
+        p.open.notified().await;
+        handle.set_permission_mode(PermissionMode::Auto);
+    });
+    let r = tokio::time::timeout(Duration::from_secs(5), e.submit(prompt("run them")))
+        .await
+        .expect("the open prompt follows the switch instead of waiting for an answer");
+    tokio::time::timeout(Duration::from_secs(1), switch).await.expect("a prompt opened").unwrap();
+    assert_eq!(r.result.as_deref(), Some("done"));
+    assert_eq!(person.withdrawn.load(Ordering::SeqCst), 1, "the open prompt was withdrawn");
+    assert!(h.cwd().join("routine.txt").exists(), "the command ran");
+    assert_eq!(*person.asked.lock().unwrap(), ["touch approved.txt", "touch routine.txt"]);
+
+    // In Auto: a routine command runs unasked, a risky one is still asked.
+    for t in [bash("touch again.txt"), bash("curl https://example.com"), MockTurn::text("done")] {
+        h.provider.push(t);
+    }
+    e.submit(prompt("more")).await;
+    assert_eq!(person.asked.lock().unwrap().last().map(String::as_str), Some("curl https://example.com"));
+    assert_eq!(person.asked.lock().unwrap().len(), 3, "touch again.txt ran without a prompt");
+    assert!(h.cwd().join("again.txt").exists());
+
+    // Back to manual: what was approved for the session still runs without a prompt.
+    e.handle().set_permission_mode(PermissionMode::Default);
+    for t in [bash("touch approved.txt"), MockTurn::text("done")] {
+        h.provider.push(t);
+    }
+    std::fs::remove_file(h.cwd().join("approved.txt")).unwrap();
+    e.submit(prompt("once more")).await;
+    assert_eq!(person.asked.lock().unwrap().len(), 3, "the session approval held across the switches");
+    assert!(h.cwd().join("approved.txt").exists());
+}
+
+/// A prompt left open is never withdrawn while the mode still asks for it, and a switch to a
+/// mode that denies the call (Plan) withdraws it and denies it.
+#[tokio::test]
+async fn an_open_prompt_waits_in_manual_and_is_denied_by_a_switch_to_plan() {
+    struct Slow;
+    #[async_trait::async_trait]
+    impl PermissionPrompter for Slow {
+        async fn ask(&self, _p: PermissionPrompt) -> PermissionAnswer {
+            tokio::time::sleep(Duration::from_millis(700)).await;
+            PermissionAnswer::Allow { updated_input: None, updated_permissions: vec![] }
+        }
+    }
+    let h = Harness::new(vec![]);
+    std::fs::create_dir_all(h.cwd()).unwrap();
+    // Manual all along: the answer after 0.7 s (several rechecks) is what decides.
+    let mut e = h.engine_with(EngineConfig::default(), PermissionMode::Default, Arc::new(Slow), json!({}));
+    h.provider.push(MockTurn::tool("Bash", json!({"command": "touch waited.txt"})));
+    h.provider.push(MockTurn::text("done"));
+    e.submit(prompt("run it")).await;
+    assert!(h.cwd().join("waited.txt").exists(), "the person's answer decided");
+
+    // Switched to Plan while the prompt is open: not run.
+    let h = Harness::new(vec![]);
+    std::fs::create_dir_all(h.cwd()).unwrap();
+    let mut e = h.engine_with(EngineConfig::default(), PermissionMode::Default, Arc::new(Slow), json!({}));
+    h.provider.push(MockTurn::tool("Bash", json!({"command": "touch planned.txt"})));
+    h.provider.push(MockTurn::text("done"));
+    let handle = e.handle();
+    let switch = tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(150)).await;
+        handle.set_permission_mode(PermissionMode::Plan);
+    });
+    e.submit(prompt("run it")).await;
+    switch.await.unwrap();
+    assert!(!h.cwd().join("planned.txt").exists(), "not run in Plan");
+    let results = format!("{:?}", h.provider.requests()[1].messages);
+    assert!(results.contains("denied"), "{results}");
+}
+
 #[tokio::test]
 async fn agent_registry_stops_one_or_all() {
     let h = Harness::new(vec![]);

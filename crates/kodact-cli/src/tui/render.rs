@@ -1394,6 +1394,36 @@ mod tests {
         });
     }
 
+    /// A Bash prompt is open and the person switches to Auto: the dialog stays while the engine
+    /// still waits for the answer, and closes once the engine withdraws it (Auto decided the call).
+    #[test]
+    fn a_prompt_the_engine_withdraws_after_a_mode_switch_closes() {
+        let mut a = app(false);
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        a.on_event(UiEvent::Ask {
+            prompt: PermissionPrompt {
+                tool_name: "Bash".into(),
+                tool_use_id: "t".into(),
+                input: json!({"command": "touch made.txt"}),
+                reason: String::new(),
+                suggestions: vec![],
+                blocked_path: None,
+            },
+            reply: tx,
+        });
+        assert!(a.dialog.is_some());
+        // Shift+Tab to Auto: the mode goes to the engine; a Bash prompt isn't answered here.
+        let stab = KeyEvent::new(KeyCode::BackTab, KeyModifiers::SHIFT);
+        let auto = crate::tui::app::Action::SetMode(kodact_permissions::PermissionMode::Auto);
+        assert!((0..6).any(|_| a.on_key(stab).contains(&auto)), "Shift+Tab reaches Auto with the prompt open");
+        a.close_dialog_if_stale();
+        assert!(a.dialog.is_some(), "the engine still waits: the prompt stays");
+        // The engine decides the call in Auto and drops its wait.
+        drop(rx);
+        a.close_dialog_if_stale();
+        assert!(a.dialog.is_none(), "the withdrawn prompt closed");
+    }
+
     #[test]
     fn a_thought_shows_while_it_streams_then_folds_into_the_transcript() {
         use kodact_types::{Delta, StreamEvent};

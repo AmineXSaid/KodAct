@@ -107,6 +107,11 @@ fn has_answers(input: &Value) -> bool {
     input.get("answers").and_then(Value::as_object).is_some_and(|a| !a.is_empty())
 }
 
+/// How often an open permission prompt looks at the mode again, so a switch the person makes
+/// while it waits (manual to Auto) applies to it. Only while a prompt is open: a read lock each
+/// time, nothing on a turn without prompts.
+const MODE_RECHECK: std::time::Duration = std::time::Duration::from_millis(200);
+
 fn decide_for(perm: &kodact_permissions::Engine, req: &Request<'_>, needs_user: bool) -> Decision {
     let decision = perm.decide(req);
     // Questions for the person always reach them (contract C8): only deny rules and
@@ -305,9 +310,45 @@ async fn run_one(
                             suggestions,
                             blocked_path: blocked_path(&subject),
                         };
-                        tokio::select! {
-                            a = shared.prompter.ask(prompt) => a,
-                            _ = cancel.cancelled() => return CallResult::plain(id, ToolOutput::error(INTERRUPTED)),
+                        // While the prompt is open, the person may change the mode (Shift+Tab, a
+                        // host's `set_permission_mode`, `/permissions`): the call follows the mode
+                        // they are now in. One it allows runs without the answer (Auto lets a
+                        // routine command through), one it denies (Plan, dontAsk) is not run, and
+                        // the prompt is withdrawn either way. A hook's own decision stands.
+                        let ask = shared.prompter.ask(prompt);
+                        tokio::pin!(ask);
+                        let mut recheck = tokio::time::interval(MODE_RECHECK);
+                        recheck.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+                        recheck.tick().await;
+                        loop {
+                            tokio::select! {
+                                a = &mut ask => break a,
+                                _ = cancel.cancelled() => return CallResult::plain(id, ToolOutput::error(INTERRUPTED)),
+                                _ = recheck.tick(), if !hook_overrode => {
+                                    let live = {
+                                        let p = shared.permissions.read().unwrap();
+                                        decide_for(&p, &req, tool.needs_user())
+                                    };
+                                    match live {
+                                        Decision::Allow { .. } => {
+                                            break PermissionAnswer::Allow { updated_input: None, updated_permissions: vec![] };
+                                        }
+                                        Decision::Deny { reason } => {
+                                            return CallResult {
+                                                id: id.into(),
+                                                output: ToolOutput::error(format!(
+                                                    "Permission to use {name} has been denied: {reason}."
+                                                )),
+                                                denial: denial(name, id, &input),
+                                                interrupt_turn: false,
+                                                stop,
+                                                writes_after: 0,
+                                            };
+                                        }
+                                        Decision::Ask { .. } => {}
+                                    }
+                                }
+                            }
                         }
                     }
                 }
