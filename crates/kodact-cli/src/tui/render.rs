@@ -1398,6 +1398,47 @@ mod tests {
     /// at once; one Auto still asks about stays while the engine waits, and closes once the engine
     /// withdraws it (a later switch decided the call).
     #[test]
+    fn a_command_prompt_closes_when_the_command_stops_waiting_and_never_hides_a_question() {
+        let mut a = app(false);
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        a.on_event(UiEvent::ShellInput { prompt: "Password:".into(), masked: true, reply: tx });
+        assert!(a.dialog.is_some());
+        a.close_dialog_if_stale();
+        assert!(a.dialog.is_some(), "the command still waits");
+        // The command ended, timed out or was interrupted: its question is gone.
+        drop(rx);
+        a.close_dialog_if_stale();
+        assert!(a.dialog.is_none(), "the stale prompt closed");
+
+        // A permission question is open: the command's prompt waits behind it, then shows.
+        let mut a = app(false);
+        let (ptx, prx) = tokio::sync::oneshot::channel();
+        a.on_event(UiEvent::Ask {
+            prompt: PermissionPrompt {
+                tool_name: "Bash".into(),
+                tool_use_id: "t".into(),
+                input: json!({"command": "curl https://example.com"}),
+                reason: String::new(),
+                suggestions: vec![],
+                blocked_path: None,
+            },
+            reply: ptx,
+        });
+        let (stx, mut srx) = tokio::sync::oneshot::channel();
+        a.on_event(UiEvent::ShellInput { prompt: "Continue? [y/N]".into(), masked: false, reply: stx });
+        assert_eq!(srx.try_recv(), Err(tokio::sync::oneshot::error::TryRecvError::Empty), "held, not dropped");
+        drop(prx);
+        a.close_dialog_if_stale();
+        assert!(a.dialog.is_some(), "the held prompt shows");
+        for c in ['y', '\n'] {
+            let code = if c == '\n' { KeyCode::Enter } else { KeyCode::Char(c) };
+            a.on_key(KeyEvent::new(code, KeyModifiers::NONE));
+        }
+        assert_eq!(srx.try_recv().unwrap(), Some("y".to_string()));
+        assert!(a.dialog.is_none());
+    }
+
+    #[test]
     fn a_prompt_the_engine_withdraws_after_a_mode_switch_closes() {
         let mut a = app(false);
         let (tx, rx) = tokio::sync::oneshot::channel();

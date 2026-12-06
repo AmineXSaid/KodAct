@@ -277,119 +277,6 @@ fn detect_prompt(tail: &str) -> Option<bool> {
     None
 }
 
-async fn read_interactive<R: AsyncRead + Unpin>(
-    mut r: R,
-    tx: tokio::sync::mpsc::UnboundedSender<(String, bool)>,
-) -> String {
-    let mut captured = Captured::new(KEEP_BYTES);
-    let mut chunk = vec![0u8; 64 * 1024];
-    let mut tail = String::new();
-    loop {
-        match r.read(&mut chunk).await {
-            Ok(0) | Err(_) => break,
-            Ok(n) => {
-                captured.push(&chunk[..n]);
-                let text = String::from_utf8_lossy(&chunk[..n]);
-                if let Some(pos) = text.rfind('\n') {
-                    tail.clear();
-                    tail.push_str(&text[pos + 1..]);
-                } else {
-                    tail.push_str(&text);
-                    if tail.len() > 256 {
-                        let start = tail.len() - 256;
-                        tail = tail[start..].to_string();
-                    }
-                }
-                if let Some(masked) = detect_prompt(&tail) {
-                    let _ = tx.send((tail.trim().to_string(), masked));
-                    tail.clear();
-                }
-            }
-        }
-    }
-    captured.whole()
-}
-
-/// Run a command to completion, forwarding detected interactive prompts to `shell_input`.
-///
-/// Not called yet: no tool runs its commands through it, so the interactive input dialog is
-/// never shown. Its arguments are `run_command`'s and the prompter.
-#[allow(clippy::too_many_arguments)]
-pub async fn run_command_with_input(
-    shell: &ShellChoice,
-    command: &str,
-    cwd: &Path,
-    env: &HashMap<String, String>,
-    timeout: Duration,
-    cancel: &CancellationToken,
-    sandbox: Sandbox<'_>,
-    shell_input: Option<std::sync::Arc<dyn crate::context::ShellInputPrompter>>,
-) -> Result<CommandResult, StartError> {
-    let Some(prompter) = shell_input else {
-        return run_command(shell, command, cwd, env, timeout, cancel, sandbox).await;
-    };
-    let cwd_file = std::env::temp_dir().join(format!("kodact-cwd-{}", uuid::Uuid::new_v4()));
-    let mut prepared = build(shell, command, cwd, env, Some(&cwd_file), sandbox)?;
-    prepared.command.stdin(Stdio::piped());
-    let (mut child, tree) = spawn(&mut prepared)?;
-    let kill = || {
-        if let Some(t) = &tree {
-            t.kill();
-        }
-    };
-    let mut child_stdin = child.stdin.take();
-    let (prompt_tx, mut prompt_rx) = tokio::sync::mpsc::unbounded_channel::<(String, bool)>();
-    let out = tokio::spawn(read_interactive(child.stdout.take().expect("piped"), prompt_tx.clone()));
-    let err = tokio::spawn(read_interactive(child.stderr.take().expect("piped"), prompt_tx));
-    let mut result = CommandResult::default();
-    let sleep = tokio::time::sleep(timeout);
-    tokio::pin!(sleep);
-    loop {
-        tokio::select! {
-            status = child.wait() => {
-                result.code = status.ok().and_then(|s| s.code());
-                break;
-            }
-            _ = &mut sleep => {
-                result.timed_out = true;
-                kill();
-                let _ = child.wait().await;
-                break;
-            }
-            _ = cancel.cancelled() => {
-                result.interrupted = true;
-                kill();
-                let _ = child.wait().await;
-                break;
-            }
-            Some((prompt_text, masked)) = prompt_rx.recv() => {
-                if let Some(answer) = prompter.prompt(prompt_text, masked).await {
-                    if let Some(stdin) = child_stdin.as_mut() {
-                        use tokio::io::AsyncWriteExt;
-                        let _ = stdin.write_all(format!("{answer}\n").as_bytes()).await;
-                        let _ = stdin.flush().await;
-                    }
-                } else {
-                    child_stdin.take();
-                }
-            }
-        }
-    }
-    let grace = Duration::from_millis(if result.timed_out || result.interrupted { 200 } else { 2000 });
-    result.stdout = tokio::time::timeout(grace, out).await.ok().and_then(|r| r.ok()).unwrap_or_default();
-    result.stderr = tokio::time::timeout(grace, err).await.ok().and_then(|r| r.ok()).unwrap_or_default();
-    if let (Ok(written), Ok(shell)) = (std::fs::read_to_string(&cwd_file), shell) {
-        result.final_cwd = shell.parse_cwd(&written);
-    }
-    if cfg!(windows) {
-        result.stdout = result.stdout.replace("\r\n", "\n");
-        result.stderr = result.stderr.replace("\r\n", "\n");
-    }
-    drop(prepared);
-    let _ = std::fs::remove_file(&cwd_file);
-    Ok(result)
-}
-
 #[derive(Debug, Clone, PartialEq)]
 pub enum ShellStatus {
     Running,
@@ -434,6 +321,108 @@ pub struct BackgroundShell {
     /// It was stopped at once while it installed or removed packages: their database may be
     /// half-updated.
     forced_mid_change: AtomicBool,
+    /// The last unfinished line of output and when output last arrived, to spot a prompt.
+    typed: Mutex<Typed>,
+}
+
+/// What a command printed last, for [`answer_prompts`].
+#[derive(Debug)]
+struct Typed {
+    /// When output last arrived (or the command started).
+    last: Instant,
+    /// The line being printed: the text after the last newline, at most 256 bytes.
+    tail: String,
+    /// Counts the chunks of output, so one prompt is asked once.
+    seq: u64,
+}
+
+impl Typed {
+    fn push(&mut self, data: &[u8]) {
+        self.last = Instant::now();
+        self.seq += 1;
+        let rest = match data.iter().rposition(|b| matches!(b, b'\n' | b'\r')) {
+            Some(p) => {
+                self.tail.clear();
+                &data[p + 1..]
+            }
+            None => data,
+        };
+        // Only the end matters: a prompt is short.
+        self.tail.push_str(&String::from_utf8_lossy(&rest[rest.len().saturating_sub(256)..]));
+        if self.tail.len() > 256 {
+            let mut cut = self.tail.len() - 256;
+            while !self.tail.is_char_boundary(cut) {
+                cut += 1;
+            }
+            self.tail.drain(..cut);
+        }
+    }
+}
+
+/// How long a command's input stays open with nothing printed and no prompt pending. A command
+/// that reads its input without asking anything (`cat`, `wc -l`) ends at most this much later
+/// than with closed input.
+const INPUT_IDLE: Duration = Duration::from_millis(1500);
+/// A prompt is asked only once the command has printed nothing more for this long, so a line
+/// that merely ends in `password:` in the middle of fast output is not taken for one.
+const PROMPT_QUIET: Duration = Duration::from_millis(300);
+
+/// Stops [`answer_prompts`] and closes the command's input when dropped: when the Bash call
+/// stops waiting, whether the command ended, was interrupted or moved to the background.
+pub struct InputGuard(CancellationToken);
+
+impl Drop for InputGuard {
+    fn drop(&mut self) {
+        self.0.cancel();
+    }
+}
+
+/// Answers the prompts a command prints on its input, through `prompter`, until it ends, `stop`
+/// is cancelled, a prompt is declined, or it has been silent for [`INPUT_IDLE`] with no prompt
+/// open. Then its input closes, so a command that reads more gets end-of-file, as with closed
+/// input. Waiting for an answer never holds up the command's end, its timeout or an interrupt:
+/// those drop the question. The answer goes only to the command, never to the output.
+async fn answer_prompts(
+    sh: Arc<BackgroundShell>,
+    mut stdin: tokio::process::ChildStdin,
+    prompter: Arc<dyn crate::context::ShellInputPrompter>,
+    stop: CancellationToken,
+) {
+    use tokio::io::AsyncWriteExt;
+    let mut idle_from = Instant::now();
+    let mut asked: Option<u64> = None;
+    let mut tick = tokio::time::interval(Duration::from_millis(50));
+    loop {
+        tokio::select! {
+            _ = tick.tick() => {}
+            _ = sh.wait() => return,
+            _ = stop.cancelled() => return,
+        }
+        let (prompt, seq, quiet) = {
+            let t = sh.typed.lock().unwrap();
+            (detect_prompt(&t.tail).map(|m| (t.tail.trim().to_string(), m)), t.seq, t.last.elapsed())
+        };
+        if let Some((text, masked)) = prompt.filter(|_| asked != Some(seq)) {
+            if quiet < PROMPT_QUIET {
+                continue;
+            }
+            asked = Some(seq);
+            let answer = tokio::select! {
+                a = prompter.prompt(text, masked) => a,
+                _ = sh.wait() => return,
+                _ = stop.cancelled() => return,
+            };
+            let Some(answer) = answer else { return };
+            if stdin.write_all(format!("{answer}\n").as_bytes()).await.is_err() || stdin.flush().await.is_err() {
+                return;
+            }
+            idle_from = Instant::now();
+            continue;
+        }
+        if quiet.min(idle_from.elapsed()) >= INPUT_IDLE {
+            return;
+        }
+    }
 }
 
 /// How [`BackgroundShell::stop`] stopped a command.
@@ -796,11 +785,30 @@ pub fn start(
     sandbox: Sandbox<'_>,
     track_cwd: bool,
 ) -> Result<Arc<BackgroundShell>, StartError> {
+    start_with_input(shell, command, cwd, env, sandbox, track_cwd, None).map(|(sh, _)| sh)
+}
+
+/// [`start`], and with a `prompter` the command's input is open: a prompt it prints (a password,
+/// `[y/N]`) is put to the person and the answer typed into it, until the returned guard drops.
+/// Without one, its input is closed, as for every command run without a person to ask.
+pub fn start_with_input(
+    shell: &ShellChoice,
+    command: &str,
+    cwd: &Path,
+    env: &HashMap<String, String>,
+    sandbox: Sandbox<'_>,
+    track_cwd: bool,
+    prompter: Option<Arc<dyn crate::context::ShellInputPrompter>>,
+) -> Result<(Arc<BackgroundShell>, Option<InputGuard>), StartError> {
     let cwd_file = track_cwd.then(|| std::env::temp_dir().join(format!("kodact-cwd-{}", uuid::Uuid::new_v4())));
     let mut prepared = build(shell, command, cwd, env, cwd_file.as_deref(), sandbox)?;
     // The waiting task owns the child; a shell outlives the call that started it.
     prepared.command.kill_on_drop(false);
+    if prompter.is_some() {
+        prepared.command.stdin(Stdio::piped());
+    }
     let (mut child, tree) = spawn(&mut prepared)?;
+    let stdin = child.stdin.take();
     let script = prepared.script.take();
     let (done_tx, done) = tokio::sync::watch::channel(false);
     let sh = Arc::new(BackgroundShell {
@@ -819,6 +827,7 @@ pub fn start(
         cwd: cwd.to_path_buf(),
         stop_asked: AtomicBool::new(false),
         forced_mid_change: AtomicBool::new(false),
+        typed: Mutex::new(Typed { last: Instant::now(), tail: String::new(), seq: 0 }),
     });
     let pump = |mut r: Box<dyn AsyncRead + Unpin + Send>, sh: Arc<BackgroundShell>, is_err: bool| async move {
         let mut buf = vec![0u8; 64 * 1024];
@@ -828,6 +837,7 @@ pub fn start(
                 Ok(n) => {
                     let target = if is_err { &sh.stderr } else { &sh.stdout };
                     target.lock().unwrap().push(&buf[..n]);
+                    sh.typed.lock().unwrap().push(&buf[..n]);
                 }
             }
         }
@@ -855,7 +865,15 @@ pub fn start(
         }
         let _ = done_tx.send(true);
     });
-    Ok(sh)
+    let guard = match (prompter, stdin) {
+        (Some(prompter), Some(stdin)) => {
+            let stop = CancellationToken::new();
+            tokio::spawn(answer_prompts(sh.clone(), stdin, prompter, stop.clone()));
+            Some(InputGuard(stop))
+        }
+        _ => None,
+    };
+    Ok((sh, guard))
 }
 
 #[cfg(test)]
@@ -887,5 +905,171 @@ mod tests {
         let whole = c.whole();
         assert!(whole.starts_with("0123456789") && whole.ends_with("qrstuvwxyz"), "{whole}");
         assert!(whole.contains("[... 16 bytes of output omitted ...]"), "{whole}");
+    }
+
+    /// Answers prompts with a fixed reply, or never (`None` waits forever), and records them.
+    struct Person {
+        answer: Option<Option<String>>,
+        asked: Mutex<Vec<(String, bool)>>,
+        dropped: AtomicBool,
+    }
+
+    impl Person {
+        fn new(answer: Option<Option<&str>>) -> Arc<Self> {
+            Arc::new(Person {
+                answer: answer.map(|a| a.map(String::from)),
+                asked: Mutex::new(vec![]),
+                dropped: AtomicBool::new(false),
+            })
+        }
+    }
+
+    struct Dropped<'a>(&'a AtomicBool);
+    impl Drop for Dropped<'_> {
+        fn drop(&mut self) {
+            self.0.store(true, Ordering::SeqCst);
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl crate::context::ShellInputPrompter for Person {
+        async fn prompt(&self, prompt: String, masked: bool) -> Option<String> {
+            self.asked.lock().unwrap().push((prompt, masked));
+            let _d = Dropped(&self.dropped);
+            match &self.answer {
+                Some(a) => a.clone(),
+                None => std::future::pending().await,
+            }
+        }
+    }
+
+    async fn run(command: &str, person: Option<Arc<Person>>) -> (String, Duration) {
+        let dir = tempfile::tempdir().unwrap();
+        let prompter = person.map(|p| p as Arc<dyn crate::context::ShellInputPrompter>);
+        let started = Instant::now();
+        let (sh, guard) = start_with_input(
+            kodact_platform::shell::detect(),
+            command,
+            dir.path(),
+            &HashMap::new(),
+            None,
+            false,
+            prompter,
+        )
+        .unwrap();
+        tokio::time::timeout(Duration::from_secs(10), sh.wait()).await.expect("the command ends");
+        drop(guard);
+        (sh.take_new_output().0, started.elapsed())
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_prompt_gets_the_persons_answer_and_a_password_is_masked() {
+        let p = Person::new(Some(Some("y")));
+        let (out, _) =
+            run(r#"printf 'Overwrite it? [y/N] '; read -r a; [ "$a" = y ] && echo overwritten"#, Some(p.clone())).await;
+        assert!(out.ends_with("overwritten\n"), "{out}");
+        assert_eq!(*p.asked.lock().unwrap(), [("Overwrite it? [y/N]".to_string(), false)]);
+
+        let p = Person::new(Some(Some("s3cret")));
+        let (out, _) = run(r#"printf 'Password: '; read -r a; [ "$a" = s3cret ] && echo in"#, Some(p.clone())).await;
+        assert!(out.ends_with("in\n") && !out.contains("s3cret"), "{out}");
+        assert_eq!(*p.asked.lock().unwrap(), [("Password:".to_string(), true)]);
+
+        // Two prompts, two questions; each asked once.
+        let p = Person::new(Some(Some("y")));
+        let (out, _) =
+            run(r#"printf 'One? (y/n) '; read -r a; printf 'Two? (y/n) '; read -r b; echo "$a$b""#, Some(p.clone()))
+                .await;
+        assert!(out.ends_with("yy\n"), "{out}");
+        assert_eq!(p.asked.lock().unwrap().len(), 2);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_declined_prompt_and_a_silent_reader_get_end_of_file() {
+        // Esc on the dialog: the command reads end-of-file, as with closed input.
+        let p = Person::new(Some(None));
+        let (out, _) = run(r#"printf 'Continue? [y/N] '; read -r a || echo eof"#, Some(p.clone())).await;
+        assert!(out.ends_with("eof\n"), "{out}");
+
+        // A command that reads its input without asking is not stuck: its input closes once it
+        // has been quiet a while.
+        let p = Person::new(Some(Some("never")));
+        let (out, took) = run("cat; echo done", Some(p.clone())).await;
+        assert_eq!(out, "done\n");
+        assert!(p.asked.lock().unwrap().is_empty());
+        assert!(took >= INPUT_IDLE && took < INPUT_IDLE * 3, "{took:?}");
+
+        // Without a person, input is closed from the start.
+        let (out, took) = run("cat; read -r a || echo eof", None).await;
+        assert_eq!(out, "eof\n");
+        assert!(took < INPUT_IDLE, "{took:?}");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn an_unanswered_prompt_is_dropped_when_the_call_stops_waiting() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = Person::new(None);
+        let (sh, guard) = start_with_input(
+            kodact_platform::shell::detect(),
+            r#"printf 'Proceed? (y/n) '; read -r a || echo eof"#,
+            dir.path(),
+            &HashMap::new(),
+            None,
+            false,
+            Some(p.clone() as Arc<dyn crate::context::ShellInputPrompter>),
+        )
+        .unwrap();
+        let asked = async {
+            while p.asked.lock().unwrap().is_empty() {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        };
+        tokio::time::timeout(Duration::from_secs(5), asked).await.expect("the prompt was asked");
+        assert!(!p.dropped.load(Ordering::SeqCst));
+        // The call's timeout or an interrupt: the question goes away and the command reads EOF.
+        drop(guard);
+        tokio::time::timeout(Duration::from_secs(5), sh.wait()).await.expect("the command ends");
+        assert!(p.dropped.load(Ordering::SeqCst), "the open question was withdrawn");
+        assert!(sh.take_new_output().0.ends_with("eof\n"));
+
+        // And a command stopped while its question is open ends at once.
+        let p = Person::new(None);
+        let (sh, _guard) = start_with_input(
+            kodact_platform::shell::detect(),
+            r#"printf 'Password: '; read -r a"#,
+            dir.path(),
+            &HashMap::new(),
+            None,
+            false,
+            Some(p.clone() as Arc<dyn crate::context::ShellInputPrompter>),
+        )
+        .unwrap();
+        let asked = async {
+            while p.asked.lock().unwrap().is_empty() {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        };
+        tokio::time::timeout(Duration::from_secs(5), asked).await.expect("the prompt was asked");
+        sh.stop();
+        tokio::time::timeout(Duration::from_secs(5), sh.wait()).await.expect("stopped");
+        let withdrawn = async {
+            while !p.dropped.load(Ordering::SeqCst) {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        };
+        tokio::time::timeout(Duration::from_secs(2), withdrawn).await.expect("the question was withdrawn");
+    }
+
+    #[test]
+    fn prompts_are_told_from_other_output() {
+        assert_eq!(detect_prompt("[sudo] password for amine: "), Some(true));
+        assert_eq!(detect_prompt("Enter passphrase for key '/root/.ssh/id_ed25519': "), Some(true));
+        assert_eq!(detect_prompt("Do you want to continue? [Y/n] "), Some(false));
+        assert_eq!(detect_prompt("Are you sure you want to continue connecting (yes/no)? "), Some(false));
+        assert_eq!(detect_prompt("Compiling password-hash v0.5.0"), None);
+        assert_eq!(detect_prompt(""), None);
     }
 }

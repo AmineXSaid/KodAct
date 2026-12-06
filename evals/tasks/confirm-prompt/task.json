@@ -1,0 +1,7 @@
+{
+  "instruction": "Run ./setup.sh to create config.ini, then say done.",
+  "check": "grep -qx 'mode = ready' config.ini",
+  "pillar": "tool-design",
+  "tags": ["everyday", "cli", "interactive"],
+  "timeout_secs": 180
+}

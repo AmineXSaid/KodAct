@@ -93,6 +93,12 @@ pub enum PermissionAnswer {
 pub trait PermissionPrompter: Send + Sync {
     async fn ask(&self, prompt: PermissionPrompt) -> PermissionAnswer;
 
+    /// Whether a person can answer a prompt a running command prints ([`Self::ask_shell_input`]).
+    /// Only then is a command's input left open; otherwise it is closed, so nothing waits.
+    fn answers_shell_input(&self) -> bool {
+        false
+    }
+
     async fn ask_shell_input(&self, _prompt: String, _masked: bool) -> Option<String> {
         None
     }
@@ -116,6 +122,10 @@ impl PermissionPrompter for SerializedPrompter {
     async fn ask(&self, prompt: PermissionPrompt) -> PermissionAnswer {
         let _g = self.lock.lock().await;
         self.inner.ask(prompt).await
+    }
+
+    fn answers_shell_input(&self) -> bool {
+        self.inner.answers_shell_input()
     }
 
     async fn ask_shell_input(&self, prompt: String, masked: bool) -> Option<String> {

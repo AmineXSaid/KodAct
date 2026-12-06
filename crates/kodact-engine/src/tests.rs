@@ -5673,3 +5673,51 @@ async fn an_unpinned_install_is_told_with_its_version() {
     assert!(run("unpinnedInstalls", None, false).await.0.is_empty(), "nothing written");
     assert!(run("", None, true).await.0.is_empty(), "off by default");
 }
+
+/// A command that asks for a password at a terminal session gets the person's answer, which
+/// reaches neither the model nor the transcript; with nobody to ask, its input stays closed.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_command_prompt_is_answered_by_the_person_and_the_answer_is_kept_out_of_the_transcript() {
+    struct Person {
+        asked: Mutex<Vec<(String, bool)>>,
+    }
+    #[async_trait::async_trait]
+    impl PermissionPrompter for Person {
+        async fn ask(&self, _p: PermissionPrompt) -> PermissionAnswer {
+            PermissionAnswer::Allow { updated_input: None, updated_permissions: vec![] }
+        }
+        fn answers_shell_input(&self) -> bool {
+            true
+        }
+        async fn ask_shell_input(&self, prompt: String, masked: bool) -> Option<String> {
+            self.asked.lock().unwrap().push((prompt, masked));
+            Some("hunter2-not-for-the-model".into())
+        }
+    }
+    let command = r#"printf 'Password: '; read -r p; [ ${#p} -eq 25 ] && echo accepted"#;
+    let h = Harness::new(vec![MockTurn::tool("Bash", json!({"command": command})), MockTurn::text("done")]);
+    std::fs::create_dir_all(h.cwd()).unwrap();
+    let person = Arc::new(Person { asked: Mutex::new(vec![]) });
+    let mut e = h.engine_with(EngineConfig::default(), PermissionMode::BypassPermissions, person.clone(), json!({}));
+    assert!(e.tool_ctx().shell_input.is_some(), "a person can answer");
+    let r = tokio::time::timeout(Duration::from_secs(10), e.submit(prompt("log in"))).await.expect("no hang");
+    assert_eq!(r.result.as_deref(), Some("done"));
+    assert_eq!(*person.asked.lock().unwrap(), [("Password:".to_string(), true)]);
+    let results = tool_results(&e);
+    assert!(results[0].1.contains("accepted"), "{results:?}");
+    let seen = format!("{:?}{:?}", e.state.messages, h.sink.0.lock().unwrap());
+    assert!(!seen.contains("hunter2-not-for-the-model"), "the answer stays out of the conversation");
+
+    // Nobody to ask (a script, a host): the command reads end-of-file at once, as before.
+    let command = r#"printf 'Password: '; read -r p || echo no-input"#;
+    let h = Harness::new(vec![MockTurn::tool("Bash", json!({"command": command})), MockTurn::text("done")]);
+    std::fs::create_dir_all(h.cwd()).unwrap();
+    let nobody = Arc::new(CountingPrompter { active: AtomicUsize::new(0), max: AtomicUsize::new(0), allow: true });
+    let mut e = h.engine_with(EngineConfig::default(), PermissionMode::BypassPermissions, nobody, json!({}));
+    assert!(e.tool_ctx().shell_input.is_none(), "no person: input stays closed");
+    let started = Instant::now();
+    e.submit(prompt("log in")).await;
+    assert!(tool_results(&e)[0].1.contains("no-input"), "{:?}", tool_results(&e));
+    assert!(started.elapsed() < Duration::from_secs(1), "no wait for an answer");
+}

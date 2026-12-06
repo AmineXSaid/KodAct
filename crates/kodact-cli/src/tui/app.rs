@@ -952,7 +952,8 @@ impl App {
             UiEvent::Engine(e) => self.on_engine(e),
             UiEvent::Ask { prompt, reply } => self.open_dialog(prompt, reply),
             UiEvent::ShellInput { prompt, masked, reply } => {
-                self.dialog = Some(Dialog {
+                self.flush_live();
+                self.show(Dialog {
                     prompt: None,
                     reply: None,
                     kind: DialogKind::ShellInput { prompt, masked, input: String::new(), reply: Some(reply) },
@@ -1541,7 +1542,9 @@ impl App {
     /// dialog would drop its reply, which the engine reads as "the UI closed" (deny and
     /// interrupt). It is held until the question is answered.
     fn show(&mut self, d: Dialog) {
-        if self.dialog.as_ref().is_some_and(|open| open.reply.is_some()) {
+        let waits =
+            |open: &Dialog| open.reply.is_some() || matches!(&open.kind, DialogKind::ShellInput { reply: Some(_), .. });
+        if self.dialog.as_ref().is_some_and(waits) {
             self.held = Some(d);
         } else {
             self.dialog = Some(d);
@@ -1926,13 +1929,13 @@ impl App {
                     if let Some(tx) = reply.take() {
                         let _ = tx.send(Some(text));
                     }
-                    self.dialog = None;
+                    self.dialog = self.held.take();
                 }
                 KeyCode::Esc => {
                     if let Some(tx) = reply.take() {
                         let _ = tx.send(None);
                     }
-                    self.dialog = None;
+                    self.dialog = self.held.take();
                 }
                 KeyCode::Backspace => {
                     input.pop();
@@ -2465,7 +2468,13 @@ impl App {
 
     /// Esc on a dialog that the reply can't reach any more (the turn was interrupted).
     pub fn close_dialog_if_stale(&mut self) {
-        if self.dialog.as_ref().is_some_and(|d| d.reply.as_ref().is_some_and(|r| r.is_closed())) {
+        // A question the engine withdrew (a mode switch allowed the call), or a command's prompt
+        // that no longer waits (it ended, was interrupted, or went on in the background).
+        let stale = |d: &Dialog| match &d.kind {
+            DialogKind::ShellInput { reply, .. } => reply.as_ref().is_some_and(|r| r.is_closed()),
+            _ => d.reply.as_ref().is_some_and(|r| r.is_closed()),
+        };
+        if self.dialog.as_ref().is_some_and(stale) {
             self.dialog = self.held.take();
             self.dirty = true;
         }

@@ -274,8 +274,19 @@ impl Tool for Bash {
         }
 
         let ms = input.get("timeout").and_then(Value::as_u64).unwrap_or(DEFAULT_TIMEOUT_MS).clamp(1, MAX_TIMEOUT_MS);
-        let sh = match crate::shells::start(&ctx.shell, &command, &cwd, &ctx.env, sandbox.as_ref(), true) {
-            Ok(sh) => sh,
+        // With a person at the terminal, a prompt the command prints (a password, `[y/N]`) is put
+        // to them until the call stops waiting; otherwise its input is closed.
+        let started = crate::shells::start_with_input(
+            &ctx.shell,
+            &command,
+            &cwd,
+            &ctx.env,
+            sandbox.as_ref(),
+            true,
+            ctx.shell_input.clone(),
+        );
+        let (sh, _input) = match started {
+            Ok(started) => started,
             Err(e) => return start_failed(&e),
         };
         let _guard = StopUnlessMoved(sh.clone(), ctx.shells.clone());

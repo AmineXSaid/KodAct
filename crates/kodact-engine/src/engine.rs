@@ -848,7 +848,7 @@ pub(crate) struct Shared {
     pub hooks: HookRunner,
     pub prompter: Arc<dyn PermissionPrompter>,
     /// Serializes permission prompts (contract C2).
-    pub prompt_lock: tokio::sync::Mutex<()>,
+    pub prompt_lock: Arc<tokio::sync::Mutex<()>>,
     pub sink: Arc<dyn EventSink>,
     pub transcript: Arc<Transcript>,
     pub history: Arc<FileHistory>,
@@ -1131,16 +1131,20 @@ impl Engine {
         if cfg.autonomous && !cfg.is_subagent {
             tools.register(Arc::new(crate::finish::Finish));
         }
-        struct PrompterShellInput(Arc<dyn PermissionPrompter>);
+        // A prompt a command prints waits its turn behind permission prompts: one dialog at a time.
+        let prompt_lock = Arc::new(tokio::sync::Mutex::new(()));
+        struct PrompterShellInput(Arc<dyn PermissionPrompter>, Arc<tokio::sync::Mutex<()>>);
         #[async_trait::async_trait]
         impl kodact_tools::ShellInputPrompter for PrompterShellInput {
             async fn prompt(&self, prompt: String, masked: bool) -> Option<String> {
+                let _one = self.1.lock().await;
                 self.0.ask_shell_input(prompt, masked).await
             }
         }
         let mut tool_ctx = parts.tool_ctx;
-        if tool_ctx.shell_input.is_none() {
-            tool_ctx.shell_input = Some(Arc::new(PrompterShellInput(Arc::clone(&parts.prompter))));
+        if tool_ctx.shell_input.is_none() && parts.prompter.answers_shell_input() {
+            tool_ctx.shell_input =
+                Some(Arc::new(PrompterShellInput(Arc::clone(&parts.prompter), Arc::clone(&prompt_lock))));
         }
         let shared = Arc::new(Shared {
             provider: parts.provider,
@@ -1149,7 +1153,7 @@ impl Engine {
             permissions,
             hooks: parts.hooks,
             prompter: parts.prompter,
-            prompt_lock: tokio::sync::Mutex::new(()),
+            prompt_lock,
             sink: parts.sink,
             transcript: parts.transcript,
             history: parts.history,
