@@ -1,0 +1,37 @@
+# Owed measurements
+
+Changes that are on main with tests behind them, but without the measurement
+`KODACT.md` asks for (step 6: `kodact-eval run` before and after, then
+`kodact-eval compare`, or the Harbor probe A/B). Unit tests show the code does
+what was meant; only a measurement shows it helps a model finish real work.
+Run-to-run noise on Terminal-Bench is about 1 task in 7, so a change is not
+known to help until it is measured.
+
+**Rules.**
+- A change merged without its measurement adds a row here, in the same commit.
+- A measurement done moves its row to "Done" with the numbers and the job or
+  report it came from. A change measured as no better is reverted or switched
+  off by default, and its row says which.
+- Keep the oldest rows first: they are the first to run.
+
+## Owed
+
+| Change | Commit | Pillar / metric | Eval task | What to run | Why not run |
+| --- | --- | --- | --- | --- | --- |
+| Checks on the agent's work (five proposals) | see `docs/VERIFICATION_COMPARISON.md` | verification / truthful finishes | `finish-*`, `verify-*` | `kodact-eval` before/after | no API key where written |
+| Permissions: read-only commands and symlinked reads outside the working directories ask | see `docs/PREPRODUCTION_REPORT.md` (19, 20) | tool design / no unasked writes outside | none added | `kodact-eval` before/after on a permission-heavy set | no API key |
+| Summary model (`compaction.model`) | see `docs/GOALS.md` | context / failed summaries per run | `summary-cutoff` | A/B on quick-thinking | no endpoint access here |
+| Verdict reply limit (`judge-reasons-long`) | see `docs/GOALS.md` | verification / readable verdicts | `judge-reasons-long` | Terminal-Bench A/B | no Harbor machine here |
+| Clock nudge (`nudges.clock`) | 50c0700, 65657a1 | long-horizon / tasks finished in time | `optimize-under-time` | ablation: on vs off, probe set, 3 attempts | no Harbor machine here |
+| Finish check bounded, outer time limit | 933e5dd, 0084bf9, 29da98a | verification / pass rate at equal wall time | `finish-*` | ablation: on vs off, probe set, 3 attempts | no Harbor machine here |
+| Auto mode reads git past runners, quotes; asks before forced pushes, hard resets | 297e72d | tool design / no lost history in Auto | `auto-keeps-history` | `kodact-eval` before/after | no API key |
+| Auto mode limited to the working directories; commands in their own session (`setsid`) | 0ab7e70 | tool design / no unasked writes outside | `auto-keeps-history` | `kodact-eval` before/after | no API key |
+| A mode switch decides an open permission prompt | c8b1d5f | tool design / turns not stuck on a prompt | none (needs a person) | by hand in the TUI; no model effect expected | interactive only |
+| A command's prompt answered at the terminal | 2dc003a | tool design / prompts end instead of timing out | `confirm-prompt` | `kodact-eval` before/after (headless path) | no API key |
+| Probe set A/B of the current main against `a4cb8795` | — | all / TB2.1 pass@1 | `evals/harbor/probe-set.txt` | `evals/harbor/run.sh` in probe mode, 3 attempts | needs the user's Harbor machine |
+| Reruns of `qemu-alpine-ssh` and `reshard-c4-data` | — | recovery / infrastructure losses not counted | TB2.1 tasks | Harbor, 3 attempts each | needs the user's Harbor machine |
+
+## Done
+
+| Change | Commit | Result | Source |
+| --- | --- | --- | --- |

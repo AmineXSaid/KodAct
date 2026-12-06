@@ -20,10 +20,18 @@ For each feature or harness change:
    verification, tool design, long-horizon execution, or compatibility) and the
    metric it should move.
 4. **Add or update an eval task** in `evals/tasks/` that exercises it.
-5. **Measure it.** Run `kodact-eval` before and after (`kodact-eval run`, then
-   `kodact-eval compare`), or, where no API key is available, state that the
-   comparison is still owed.
-6. **Write the pillar in the commit message:** `Goals: <pillar> / <metric>`.
+5. **Test it from where it is used, and see the test fail without it.** At
+   least one test drives the feature from its entry point (a tool call the
+   engine runs, a key in the TUI, a flag on the command line), not only the
+   helper it calls. Then take the change out (the wiring, the call, the
+   condition) and run that test: it must fail. A test that passes either way
+   proves nothing, and code that is merged but never called passes every gate.
+   Say in the commit message which test failed without it.
+6. **Measure it.** Run `kodact-eval` before and after (`kodact-eval run`, then
+   `kodact-eval compare`). Where that can't be run (no API key, no Harbor
+   machine), add a row to `docs/OWED.md` in the same commit, saying what to run
+   and why it wasn't. A measurement done moves the row to its "Done" table.
+7. **Write the pillar in the commit message:** `Goals: <pillar> / <metric>`.
 
 Compatibility work also cites its `docs/PARITY.md` row and test.
 

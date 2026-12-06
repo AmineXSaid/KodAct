@@ -64,7 +64,7 @@ KodAct has, others lack:
 ## Proposals, ranked
 
 Each follows `KODACT.md`. All five are implemented (see CHANGELOG, "Checks on
-the agent's work"). Step 5 (measure before and after with `kodact-eval`) is
+the agent's work"). Step 6 of `KODACT.md` (measure before and after with `kodact-eval`) is
 still owed for all: no API key was available where they were written.
 
 What was built differs from the proposal in two places:
