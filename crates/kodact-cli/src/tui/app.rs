@@ -1564,7 +1564,7 @@ impl App {
                 v
             }
             DialogKind::Plan => vec![
-                ("Yes, and accept edits without asking".into(), String::new()),
+                ("Yes, and switch to Auto".into(), String::new()),
                 ("Yes, and ask before each edit".into(), String::new()),
                 ("No, keep planning".into(), "esc".into()),
             ],
@@ -2201,7 +2201,19 @@ impl App {
                 let suggestions = d.prompt.as_ref().map(|p| p.suggestions.clone()).unwrap_or_default();
                 let a = match (i, always_row) {
                     (0, _) => allow(vec![]),
-                    (1, true) => allow(suggestions.iter().filter_map(|s| serde_json::to_value(s).ok()).collect()),
+                    // Accept edits is not offered here: its "always" switches to Auto.
+                    (1, true) => allow(
+                        suggestions
+                            .iter()
+                            .filter_map(|s| serde_json::to_value(s).ok())
+                            .map(|mut v| {
+                                if v["type"] == "setMode" && v["mode"] == "acceptEdits" {
+                                    v["mode"] = json!("auto");
+                                }
+                                v
+                            })
+                            .collect(),
+                    ),
                     _ => stop(
                         "The user said no; nothing was run. Don't run it again or reach the same result another way \
                          (another command, shell or tool). Wait for them to say what to do instead.",
@@ -2211,7 +2223,7 @@ impl App {
             }
             DialogKind::Plan => {
                 let a = match i {
-                    0 => allow(vec![json!({"type": "setMode", "mode": "acceptEdits", "destination": "session"})]),
+                    0 => allow(vec![json!({"type": "setMode", "mode": "auto", "destination": "session"})]),
                     1 => allow(vec![]),
                     _ => stop("The user wants to keep planning. Wait for their feedback on the plan."),
                 };
@@ -2725,27 +2737,7 @@ impl App {
         self.mode_note = Some((left, Instant::now(), busy));
         self.set_hint(&format!("{} mode · {}", mode.label(), mode.definition()));
 
-        let auto_allow = match &self.dialog {
-            Some(Dialog { kind: DialogKind::Permission { .. }, prompt: Some(p), .. }) => match mode {
-                PermissionMode::BypassPermissions => true,
-                PermissionMode::AcceptEdits => {
-                    matches!(p.tool_name.as_str(), "Edit" | "MultiEdit" | "Write" | "NotebookEdit")
-                }
-                PermissionMode::Auto => {
-                    matches!(p.tool_name.as_str(), "Edit" | "MultiEdit" | "Write" | "NotebookEdit")
-                        || (p.tool_name == "Bash"
-                            && p.input.get("command").and_then(|v| v.as_str()).is_some_and(|cmd| {
-                                kodact_permissions::threat::flagged(cmd).is_none()
-                                    && kodact_permissions::auto_mode_allows(cmd)
-                            }))
-                }
-                _ => false,
-            },
-            _ => false,
-        };
-        if auto_allow {
-            self.answer(PermissionAnswer::Allow { updated_input: None, updated_permissions: vec![] });
-        }
+        // An open prompt the new mode allows is withdrawn by the engine, which re-checks it.
         vec![Action::SetMode(mode)]
     }
 
@@ -4952,8 +4944,7 @@ mod tests {
         let mut a = app();
         a.status.mode = "default".into();
         let stab = KeyEvent::new(KeyCode::BackTab, KeyModifiers::SHIFT);
-        assert_eq!(a.on_key(stab), vec![Action::SetMode(PermissionMode::AcceptEdits)]);
-        assert_eq!(a.status.mode, "acceptEdits");
+        // Manual, Auto, Plan: Accept edits is not in the cycle.
         assert_eq!(a.on_key(stab), vec![Action::SetMode(PermissionMode::Auto)]);
         assert_eq!(a.status.mode, "auto");
         assert_eq!(a.on_key(stab), vec![Action::SetMode(PermissionMode::Plan)]);
@@ -4998,29 +4989,33 @@ mod tests {
         let mut a = app();
         a.status.mode = "default".into();
         let stab = KeyEvent::new(KeyCode::BackTab, KeyModifiers::SHIFT);
-        assert_eq!(a.on_key(stab), vec![Action::SetMode(PermissionMode::AcceptEdits)]);
+        assert_eq!(a.on_key(stab), vec![Action::SetMode(PermissionMode::Auto)]);
         assert!(a.take_pending().is_empty(), "nothing is written while Shift+Tab may still cycle");
-        assert!(a.hint.as_ref().is_some_and(|(h, _)| h.contains("Accept edits mode")));
+        assert!(a.hint.as_ref().is_some_and(|(h, _)| h.contains("Auto mode")));
         a.note_mode();
         let note: String = a.take_pending().iter().map(|l| l.to_string()).collect::<Vec<_>>().join("\n");
-        assert!(note.contains("── ◆ Accept edits mode"), "{note}");
-        assert!(note.contains(PermissionMode::AcceptEdits.short_rule()), "{note}");
-        assert!(note.contains(PermissionMode::AcceptEdits.definition()), "{note}");
+        assert!(note.contains("── ◆ Auto mode"), "{note}");
+        assert!(note.contains(PermissionMode::Auto.short_rule()), "{note}");
+        assert!(note.contains(PermissionMode::Auto.definition()), "{note}");
         assert!(!note.contains("■ "), "must not collide with turn summary marker: {note}");
 
-        // While the LLM is working and waiting on an Edit permission dialog, Shift+Tab
-        // switches mode, notifies in chat with "(active immediately)", and auto-approves Edit.
+        // While the LLM is working and waiting on an Edit permission dialog, Shift+Tab switches
+        // mode and notifies in chat with "(active immediately)". The dialog is not answered here:
+        // the engine re-checks the call under the new mode and withdraws the question.
         a.status.mode = "default".into();
         a.busy = true;
         let (tx, mut rx) = oneshot::channel();
-        a.on_event(UiEvent::Ask { prompt: prompt("Edit", json!({"file_path": "a.rs"})), reply: tx });
+        a.on_event(UiEvent::Ask { prompt: prompt("Edit", json!({"file_path": "/etc/motd"})), reply: tx });
         assert!(a.dialog.is_some());
-        assert_eq!(a.on_key(stab), vec![Action::SetMode(PermissionMode::AcceptEdits)]);
-        assert!(a.dialog.is_none(), "AcceptEdits auto-resolves pending Edit permission");
-        assert!(matches!(rx.try_recv(), Ok(PermissionAnswer::Allow { .. })));
+        assert_eq!(a.on_key(stab), vec![Action::SetMode(PermissionMode::Auto)]);
+        assert!(a.dialog.is_some(), "an edit outside the project still waits: Auto asks for it");
+        assert!(rx.try_recv().is_err());
+        drop(rx);
+        a.close_dialog_if_stale();
+        assert!(a.dialog.is_none(), "closed once the engine withdraws it");
         a.note_mode();
         let live_note: String = a.take_pending().iter().map(|l| l.to_string()).collect::<Vec<_>>().join("\n");
-        assert!(live_note.contains("── ◆ Accept edits mode"), "{live_note}");
+        assert!(live_note.contains("── ◆ Auto mode"), "{live_note}");
         assert!(live_note.contains("active immediately"), "{live_note}");
     }
 
@@ -5199,7 +5194,7 @@ mod tests {
             other => panic!("{other:?}"),
         }
 
-        // A plan: written to scrollback; "Yes, and accept edits" switches the mode.
+        // A plan: written to scrollback; "Yes, and switch to Auto" switches the mode.
         let (tx, mut rx) = oneshot::channel();
         a.take_pending();
         a.on_event(UiEvent::Ask { prompt: prompt("ExitPlanMode", json!({"plan": "1. Edit a\n2. Test"})), reply: tx });
@@ -5207,7 +5202,7 @@ mod tests {
         a.on_key(key(KeyCode::Enter));
         match rx.try_recv().unwrap() {
             PermissionAnswer::Allow { updated_permissions, .. } => {
-                assert_eq!(updated_permissions[0]["mode"], "acceptEdits")
+                assert_eq!(updated_permissions[0]["mode"], "auto")
             }
             other => panic!("{other:?}"),
         }

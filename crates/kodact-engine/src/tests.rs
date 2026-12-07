@@ -5721,3 +5721,58 @@ async fn a_command_prompt_is_answered_by_the_person_and_the_answer_is_kept_out_o
     assert!(tool_results(&e)[0].1.contains("no-input"), "{:?}", tool_results(&e));
     assert!(started.elapsed() < Duration::from_secs(1), "no wait for an answer");
 }
+
+/// What was reported: in Manual a command is approved, the person switches to Auto mid-task,
+/// and the routine calls that follow (a read outside the project, scratch work in the temp
+/// folder, a sub-agent-sized task) run without asking; only damage and what leaves the machine
+/// still ask.
+#[cfg(unix)]
+#[tokio::test]
+async fn after_a_switch_to_auto_routine_work_stops_asking() {
+    struct Person {
+        asked: Mutex<Vec<String>>,
+    }
+    #[async_trait::async_trait]
+    impl PermissionPrompter for Person {
+        async fn ask(&self, p: PermissionPrompt) -> PermissionAnswer {
+            self.asked.lock().unwrap().push(p.input["command"].as_str().unwrap_or(&p.tool_name).to_string());
+            PermissionAnswer::Deny { message: "no".into(), interrupt: false }
+        }
+    }
+    let h = Harness::new(vec![]);
+    std::fs::create_dir_all(h.cwd()).unwrap();
+    let scratch = tempfile::Builder::new().prefix("kodact-auto-").tempdir_in(std::env::temp_dir()).unwrap();
+    let person = Arc::new(Person { asked: Mutex::new(vec![]) });
+    let mut e = h.engine_with(EngineConfig::default(), PermissionMode::Default, person.clone(), json!({}));
+    let bash = |c: &str| MockTurn::tool("Bash", json!({"command": c}));
+    let made = scratch.path().join("work");
+    let routine = [
+        "ls /tmp".to_string(),
+        format!("mkdir -p {}", made.display()),
+        format!("echo hi > {}/out.txt", made.display()),
+        "cat /etc/hostname".into(),
+    ];
+
+    // Manual: each routine call asks.
+    for c in &routine {
+        h.provider.push(bash(c));
+    }
+    h.provider.push(MockTurn::text("done"));
+    e.submit(prompt("go")).await;
+    assert_eq!(person.asked.lock().unwrap().len(), routine.len(), "Manual asks for each");
+    assert!(!made.exists());
+
+    // Auto: they run; a delete, a push and a secret still ask.
+    e.handle().set_permission_mode(PermissionMode::Auto);
+    person.asked.lock().unwrap().clear();
+    for c in &routine {
+        h.provider.push(bash(c));
+    }
+    for c in ["rm -rf build", "git push", "cat ~/.ssh/config"] {
+        h.provider.push(bash(c));
+    }
+    h.provider.push(MockTurn::text("done"));
+    e.submit(prompt("go again")).await;
+    assert_eq!(*person.asked.lock().unwrap(), ["rm -rf build", "git push", "cat ~/.ssh/config"]);
+    assert!(made.join("out.txt").is_file(), "the scratch work ran");
+}

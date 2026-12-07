@@ -82,7 +82,7 @@ fn launch_options(o: &Opts) -> Result<LaunchOptions, Fail> {
     if let Some(m) = &o.permission_mode {
         if kodact_permissions::PermissionMode::parse(m).is_none() {
             return Err(Fail::usage(format!(
-                "invalid --permission-mode {m:?}: expected one of acceptEdits, auto, bypassPermissions, manual, dontAsk, plan"
+                "invalid --permission-mode {m:?}: expected one of manual, auto, plan, dontAsk, bypassPermissions"
             )));
         }
     }

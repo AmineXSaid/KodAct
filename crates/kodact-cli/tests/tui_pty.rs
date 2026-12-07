@@ -112,7 +112,8 @@ async fn cycling_modes_leaves_one_note_in_the_transcript() {
     let api = MockApi::start(vec![MockTurn::text("Noted")]).await;
     let mut tui = Pty::spawn(&kodact_bin(), &d.cwd, &d.home, &api.url, &[], 120, 30);
     tui.wait_for("What shall we build?", WAIT).unwrap_or_else(|s| panic!("no front page:\n{s}"));
-    for _ in 0..3 {
+    // Manual -> Auto -> Plan.
+    for _ in 0..2 {
         tui.keys("\x1b[Z");
         std::thread::sleep(Duration::from_millis(150));
     }

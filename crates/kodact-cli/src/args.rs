@@ -102,7 +102,7 @@ pub struct Opts {
     #[arg(long, num_args = 1..)]
     pub betas: Vec<String>,
 
-    /// Permission mode (acceptEdits, auto, bypassPermissions, manual, dontAsk, plan)
+    /// Permission mode (manual, auto, plan, dontAsk, bypassPermissions)
     #[arg(long = "permission-mode")]
     pub permission_mode: Option<String>,
     /// Bypass all permission checks (sandboxes only)

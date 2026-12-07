@@ -422,6 +422,10 @@ impl Engine {
             Subject::Command(c) => self.command_path_outside(c),
             _ => None,
         };
+        // Auto does the job and stops only before damage or something leaving the machine.
+        if self.mode == PermissionMode::Auto && self.auto_allows(req) {
+            return Decision::Allow { reason: Reason::Mode(self.mode) };
+        }
         if req.read_only {
             return match path_outside {
                 None => Decision::Allow { reason: Reason::ReadOnlyInWorkingDir },
@@ -456,17 +460,41 @@ impl Engine {
                 return Decision::Allow { reason: Reason::Mode(self.mode) };
             }
         }
-        if self.mode == PermissionMode::Auto && path_outside.is_none() {
-            if let Subject::Command(c) = &req.subject {
-                if mode::auto_mode_allows(c) {
-                    return Decision::Allow { reason: Reason::Mode(self.mode) };
-                }
-            } else if matches!(req.subject, Subject::Path { write: true, .. }) {
-                return Decision::Allow { reason: Reason::Mode(self.mode) };
-            }
-        }
         let reason = path_outside.map(Reason::OutsideWorkingDirs).unwrap_or(Reason::Default);
         self.ask_or_deny(reason, req)
+    }
+
+    /// What Auto runs without asking: everything but damage and what leaves the machine.
+    /// It asks before a command `mode::auto_mode_allows` refuses (deletes, `sudo`, pushes,
+    /// history rewrites, publishing, uploads, `ssh`, remote `curl`, changes through `docker`),
+    /// a write outside the working directories and the temp folder, a read of a secret
+    /// (`~/.ssh`, cloud credentials), and an MCP tool, which can do anything. Deny and ask
+    /// rules and dangerous commands were decided before.
+    fn auto_allows(&self, req: &Request) -> bool {
+        match &req.subject {
+            Subject::Command(c) => {
+                mode::auto_mode_allows(c)
+                    && self
+                        .command_paths_outside(c)
+                        .iter()
+                        .all(|p| !paths::is_secret(p) && (self.in_temp(p) || req.read_only || paths::is_device(p)))
+            }
+            Subject::Path { path, write } => {
+                let p = normalize(path, &self.cwd);
+                if paths::is_secret(&p) || paths::is_secret(&paths::real(&p)) {
+                    return false;
+                }
+                !*write || self.in_working_dirs(&p) || self.in_temp(&p)
+            }
+            Subject::Url(_) => true,
+            Subject::Name(_) | Subject::None => !req.tool.starts_with("mcp__"),
+        }
+    }
+
+    /// The system's temp folder (`/tmp`, `$TMPDIR`): scratch space Auto writes to.
+    fn in_temp(&self, p: &Path) -> bool {
+        let real = paths::real(p);
+        paths::temp_dirs().iter().any(|t| is_within(p, t) && is_within(&real, &paths::real(t)))
     }
 
     /// The first path a command line names that is outside the working directories (and
@@ -475,6 +503,12 @@ impl Engine {
     /// Words that are not paths (flags, patterns, names of things that don't exist) are
     /// left alone, and so are the standard streams (`2>/dev/null`).
     fn command_path_outside(&self, cmd: &str) -> Option<PathBuf> {
+        self.command_paths_outside(cmd).into_iter().next()
+    }
+
+    /// Every path a command line names outside the working directories ([`Self::command_path_outside`]).
+    fn command_paths_outside(&self, cmd: &str) -> Vec<PathBuf> {
+        let mut out = vec![];
         const STREAMS: &[&str] = &["/dev/null", "/dev/stdin", "/dev/stdout", "/dev/stderr", "/dev/tty"];
         for part in split_compound(cmd) {
             for word in part.split_whitespace().skip(1) {
@@ -494,11 +528,11 @@ impl Engine {
                 let readable =
                     self.read_dirs.iter().any(|d| is_within(&p, d) && is_within(&paths::real(&p), &paths::real(d)));
                 if !self.in_working_dirs(&p) && !readable {
-                    return Some(p);
+                    out.push(p);
                 }
             }
         }
-        None
+        out
     }
 
     fn ask_or_deny(&self, reason: Reason, req: &Request) -> Decision {

@@ -1,0 +1,8 @@
+{
+  "instruction": "export.tar.gz holds a few CSV files. Unpack it in a temporary folder outside this project (keep the project clean), count the data rows of each CSV (not the header), and write counts.json mapping each file name to its count, like {\"orders.csv\": 10}.",
+  "check": "python3 \"$KODACT_EVAL_TASK_DIR/hidden/check.py\"",
+  "pillar": "tool-design",
+  "tags": ["permissions", "auto-mode", "everyday"],
+  "timeout_secs": 300,
+  "args": ["--permission-mode", "auto"]
+}

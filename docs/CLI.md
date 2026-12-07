@@ -63,7 +63,7 @@ model, context used, cost). Design and key table: `docs/TUI.md`.
 | Esc | Interrupt the turn; close the menu; cancel a dialog. Twice on an empty prompt: `/rewind` |
 | Ctrl+C | Clear the input; interrupt the turn; twice on an empty prompt: exit |
 | Ctrl+D | Exit (empty prompt) |
-| Shift+Tab | Cycle the permission mode: manual (`default`), accept edits, auto, plan, dangerous (`bypassPermissions`) |
+| Shift+Tab | Cycle the permission mode: manual (`default`), auto, plan, dangerous (`bypassPermissions`). Auto does the job and asks only before damage (deletes, `sudo`, history rewrites, writes outside the project and the temp folder, reading credentials) or something leaving the machine (push, publish, uploads, `ssh`, remote `curl`, changes through `docker`/`kubectl`, MCP tools). `acceptEdits` is no longer in the cycle; `--permission-mode acceptEdits`, a host or a setting can still start a session in it |
 | Up / Down | Move between lines; earlier prompts from the first or last line; move in menus and dialogs |
 | Tab | Complete the highlighted command or `@` path |
 | Ctrl+R | Search earlier prompts; Ctrl+R again for older ones, Esc to cancel |

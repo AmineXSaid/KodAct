@@ -688,9 +688,7 @@ pub(super) fn rule_text(s: &Suggestion) -> Option<String> {
         Suggestion::AddDirectories { directories, .. } => {
             Some(format!("Allow {} for this session", directories.join(", ")))
         }
-        Suggestion::SetMode { mode, .. } if mode == "acceptEdits" => {
-            Some("Allow all edits this session (shift+tab)".into())
-        }
+        Suggestion::SetMode { mode, .. } if mode == "acceptEdits" => Some("Yes, and switch to Auto (shift+tab)".into()),
         Suggestion::SetMode { mode, .. } => Some(format!("Allow, and switch to {mode} mode")),
     }
 }

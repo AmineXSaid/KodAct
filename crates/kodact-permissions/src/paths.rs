@@ -75,6 +75,50 @@ pub fn real(path: &Path) -> PathBuf {
     }
 }
 
+/// Folders and files that hold credentials: Auto asks before reading or writing them, wherever
+/// they are (`~/.ssh`, `/root/.aws`, a project's own `.netrc`).
+pub fn is_secret(path: &Path) -> bool {
+    const FOLDERS: &[&str] = &[".ssh", ".aws", ".gnupg", ".kube", ".azure", ".password-store", ".docker"];
+    const FILES: &[&str] = &[
+        ".netrc",
+        "_netrc",
+        ".git-credentials",
+        ".npmrc",
+        ".pypirc",
+        ".vault-token",
+        "credentials.toml",
+        "credentials.tfrc.json",
+        "shadow",
+        "gshadow",
+        "sudoers",
+    ];
+    let names: Vec<String> = path.components().map(|c| c.as_os_str().to_string_lossy().to_ascii_lowercase()).collect();
+    let file = names.last().map(String::as_str).unwrap_or_default();
+    let in_etc = names.len() == 3 && names[1] == "etc";
+    names.iter().any(|n| FOLDERS.contains(&n.as_str()))
+        || (FILES.contains(&file) && (!matches!(file, "shadow" | "gshadow" | "sudoers") || in_etc))
+        || names.windows(2).any(|w| w[0] == ".config" && matches!(w[1].as_str(), "gcloud" | "gh"))
+}
+
+/// A device file (`/dev/urandom`): reading one names no folder of the person's.
+pub fn is_device(path: &Path) -> bool {
+    cfg!(unix) && path.starts_with("/dev")
+}
+
+/// The system's temp folders: `$TMPDIR` (or the platform's), and on Unix `/tmp` and `/var/tmp`.
+pub fn temp_dirs() -> Vec<PathBuf> {
+    let mut out = vec![normalize(&std::env::temp_dir(), Path::new("/"))];
+    if cfg!(unix) {
+        for d in ["/tmp", "/var/tmp"] {
+            let d = PathBuf::from(d);
+            if !out.contains(&d) {
+                out.push(d);
+            }
+        }
+    }
+    out
+}
+
 pub fn is_within(path: &Path, dir: &Path) -> bool {
     is_within_on(cfg!(windows), path, dir)
 }

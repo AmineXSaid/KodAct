@@ -67,7 +67,7 @@ impl PermissionMode {
                 "Runs all tools, file edits, and shell commands without asking for confirmation."
             }
             PermissionMode::Auto => {
-                "Runs file edits and routine project commands automatically; asks before risky or external actions."
+                "Does the job without asking; stops only before damage (deletes, sudo, history rewrites, writes outside the project and /tmp, secrets) or something leaving your machine (push, publish, uploads, ssh, MCP tools)."
             }
         }
     }
@@ -77,7 +77,7 @@ impl PermissionMode {
         match self {
             PermissionMode::Default => "asks edits & shell",
             PermissionMode::AcceptEdits => "auto-edits · asks shell",
-            PermissionMode::Auto => "auto-edits & routine shell",
+            PermissionMode::Auto => "asks before damage or sending out",
             PermissionMode::Plan => "read-only",
             PermissionMode::DontAsk => "denies unallowed",
             PermissionMode::BypassPermissions => "no prompts",
@@ -85,9 +85,12 @@ impl PermissionMode {
     }
 
     /// The Shift+Tab cycle in the TUI.
+    /// Shift+Tab: Manual, Auto, Plan (and Dangerous when it may be used). Accept edits is not
+    /// in the cycle: a host or setting can still start a session in it, and the cycle goes on
+    /// to Auto from there.
     pub fn next(&self, bypass_available: bool) -> Self {
         match self {
-            PermissionMode::Default => PermissionMode::AcceptEdits,
+            PermissionMode::Default => PermissionMode::Auto,
             PermissionMode::AcceptEdits => PermissionMode::Auto,
             PermissionMode::Auto => PermissionMode::Plan,
             PermissionMode::Plan if bypass_available => PermissionMode::BypassPermissions,
@@ -351,8 +354,61 @@ fn risky_git(part: &str) -> bool {
     git_subcommand(&words).is_some_and(|(sub, _)| matches!(sub, "push" | "clean"))
 }
 
+/// A `curl`/`wget` that only talks to this machine (`localhost`, `127.0.0.1`, `[::1]`), or a
+/// `docker`/`kubectl` command that only looks: nothing is damaged and nothing leaves.
+fn stays_local(p: &str, risky: &str) -> bool {
+    let words = shell_words(p);
+    let after = |prog: &str| -> Vec<String> {
+        words.iter().skip_while(|w| program(w) != prog).skip(1).filter(|w| !w.starts_with('-')).cloned().collect()
+    };
+    match risky {
+        "curl " | "wget " => {
+            let local = |w: &str| {
+                let host = w.split_once("://").map(|(_, r)| r).unwrap_or(w);
+                let host = host.split('/').next().unwrap_or_default();
+                let host = host.rsplit_once('@').map(|(_, h)| h).unwrap_or(host);
+                let host = if host.starts_with('[') {
+                    host.split(']').next().unwrap_or_default().trim_start_matches('[')
+                } else {
+                    host.split(':').next().unwrap_or_default()
+                };
+                matches!(host, "localhost" | "127.0.0.1" | "0.0.0.0" | "::1")
+            };
+            let urls: Vec<&String> = words.iter().filter(|w| w.contains("://")).collect();
+            let bare_local = words.iter().any(|w| w.starts_with("localhost") || w.starts_with("127.0.0.1"));
+            (!urls.is_empty() || bare_local) && urls.iter().all(|u| local(u))
+        }
+        "docker " => {
+            let sub = after("docker");
+            let sub: Vec<&str> = sub.iter().map(String::as_str).collect();
+            matches!(
+                sub.as_slice(),
+                [
+                    "ps" | "images"
+                        | "logs"
+                        | "inspect"
+                        | "version"
+                        | "info"
+                        | "stats"
+                        | "top"
+                        | "port"
+                        | "diff"
+                        | "history",
+                    ..
+                ] | ["compose", "ps" | "logs" | "config" | "images" | "ls" | "top", ..]
+                    | ["container" | "image" | "volume" | "network", "ls" | "inspect", ..]
+            )
+        }
+        "kubectl " => matches!(
+            after("kubectl").first().map(String::as_str),
+            Some("get" | "describe" | "logs" | "top" | "version" | "explain" | "api-resources" | "cluster-info")
+        ),
+        _ => false,
+    }
+}
+
 fn part_allowed(p: &str, depth: u8) -> bool {
-    if RISKY.iter().any(|r| has_word(p, r)) || rewrites_git_history(p) || risky_git(p) {
+    if RISKY.iter().any(|r| has_word(p, r) && !stays_local(p, r)) || rewrites_git_history(p) || risky_git(p) {
         return false;
     }
     // The program run past assignments and runners: `nohup rm x`, `xargs rm < list`.
@@ -524,7 +580,7 @@ mod tests {
     fn short_rules_distinguish_all_modes() {
         assert_eq!(PermissionMode::Default.short_rule(), "asks edits & shell");
         assert_eq!(PermissionMode::AcceptEdits.short_rule(), "auto-edits · asks shell");
-        assert_eq!(PermissionMode::Auto.short_rule(), "auto-edits & routine shell");
+        assert_eq!(PermissionMode::Auto.short_rule(), "asks before damage or sending out");
         assert_eq!(PermissionMode::Plan.short_rule(), "read-only");
         assert_eq!(PermissionMode::DontAsk.short_rule(), "denies unallowed");
         assert_eq!(PermissionMode::BypassPermissions.short_rule(), "no prompts");

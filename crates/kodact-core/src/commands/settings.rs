@@ -280,8 +280,9 @@ struct Key {
     help: &'static str,
 }
 
-/// `bypassPermissions` is left out: it takes `--dangerously-skip-permissions`.
-const MODES: &[&str] = &["default", "acceptEdits", "plan", "dontAsk", "auto"];
+/// `bypassPermissions` is left out: it takes `--dangerously-skip-permissions`. `acceptEdits` is
+/// not offered (Auto replaced it); a settings file that names it still works.
+const MODES: &[&str] = &["default", "plan", "dontAsk", "auto"];
 
 const KEYS: &[Key] = &[
     Key { name: "model", kind: Kind::Str, scope: Scope::User, live: true, help: "Default model (alias or id)" },

@@ -1465,7 +1465,8 @@ mod tests {
         a.close_dialog_if_stale();
         assert!(a.dialog.is_none(), "the withdrawn prompt closed");
 
-        // A routine command is answered by the switch itself.
+        // A routine command isn't answered by the TUI either: the engine re-checks it under the
+        // new mode and withdraws it, so the two can never disagree.
         let mut a = app(false);
         let (tx, mut rx) = tokio::sync::oneshot::channel();
         a.on_event(UiEvent::Ask {
@@ -1480,8 +1481,10 @@ mod tests {
             reply: tx,
         });
         assert!((0..6).any(|_| a.on_key(stab).contains(&auto)));
-        assert!(a.dialog.is_none(), "Auto answered the routine command");
-        assert!(matches!(rx.try_recv(), Ok(kodact_engine::PermissionAnswer::Allow { .. })), "the answer is allow");
+        assert!(rx.try_recv().is_err(), "left to the engine");
+        drop(rx);
+        a.close_dialog_if_stale();
+        assert!(a.dialog.is_none());
     }
 
     #[test]
@@ -1900,7 +1903,7 @@ mod tests {
         let mut a = app(false);
         ask(&mut a, "ExitPlanMode", json!({"plan": "1. Do it"}));
         let (rows, _) = draw(&live_view(&a, 50, 30), 50);
-        assert!(rows[1].contains("Go ahead with this plan?") && rows[3].contains("❯ 1. Yes, and accept edits"));
+        assert!(rows[1].contains("Go ahead with this plan?") && rows[3].contains("❯ 1. Yes, and switch to Auto"));
 
         let mut a = app(false);
         ask(

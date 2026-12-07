@@ -188,9 +188,9 @@ The live region, top to bottom (each part only when present):
    then the description (dim). The selected row uses `theme.selected()`.
 7. The status line:
    - left: the hint if one is fresh (under 2 s), else the mode (`Shift+Tab` cycles
-     Manual → Accept edits → Auto → Plan → Dangerous → Manual, with a one-time `y`
+     Manual → Auto → Plan → Dangerous → Manual, with a one-time `y`
      confirmation the first time Dangerous is reached in a session):
-     - `» accept edits on (shift+tab to cycle)`;
+     - `» accept edits on (shift+tab to cycle)` (only when a host or setting started it);
      - `auto mode on (shift+tab to cycle)`;
      - `‖ plan mode on (shift+tab to cycle)`;
      - `! dangerous mode on (shift+tab to cycle)`;
@@ -647,7 +647,7 @@ with `{"text", "cwd"}`:
 | Esc | Interrupt the turn; close the menu; cancel a dialog (its last option); twice on an empty prompt: `/rewind` |
 | Ctrl+C | Clear the input; interrupt the turn (and deny an open dialog); twice on an empty prompt: exit |
 | Ctrl+D | Exit (empty prompt) |
-| Shift+Tab | Next permission mode: manual (`default`), acceptEdits, auto, plan, dangerous (`bypassPermissions`) |
+| Shift+Tab | Next permission mode: manual (`default`), auto, plan, dangerous (`bypassPermissions`). A mode switch while a prompt is open is decided by the engine, which re-checks the call and withdraws the prompt if the new mode allows it |
 | Up / Down | Line up/down; history on the first/last line; menu or dialog selection |
 | Tab | Complete the highlighted `/` command or `@` path |
 | Ctrl+R | Search prompt history |
@@ -704,10 +704,10 @@ keys in effect, the file and the unbound keys.
 | Dialog | Options | Answer |
 | --- | --- | --- |
 | Permission | 1. Yes | `Allow` |
-| | 2. Yes, and don't ask again for `<rule>`, or "Yes, and allow all edits this session (shift+tab)" for an edit (only when the prompt has suggestions) | `Allow` with the suggestions as `updated_permissions` |
+| | 2. Yes, and don't ask again for `<rule>`, or "Yes, and switch to Auto (shift+tab)" for an edit, which sends `setMode auto` (only when the prompt has suggestions) | `Allow` with the suggestions as `updated_permissions` |
 | | 3. No, and tell KodAct what to do instead (Esc) | `Deny { interrupt: true }` |
 | AskUserQuestion | The options, then "Type an answer" (or free text directly when there are no options); multi-select toggles with Space or digit keys; Esc cancels | `Allow` with `input.answers = {question: answer}`, or `Deny { interrupt: true }` on Esc |
-| Plan approval (the plan goes to scrollback first) | 1. Yes, and accept edits without asking | `Allow` plus `setMode acceptEdits` (session) |
+| Plan approval (the plan goes to scrollback first) | 1. Yes, and switch to Auto | `Allow` plus `setMode auto` (session) |
 | | 2. Yes, and ask before each edit | `Allow` |
 | | 3. No, keep planning (Esc) | `Deny { interrupt: true }` |
 

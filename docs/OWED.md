@@ -29,6 +29,7 @@ known to help until it is measured.
 | A mode switch decides an open permission prompt | c8b1d5f | tool design / turns not stuck on a prompt | none (needs a person) | by hand in the TUI; no model effect expected | interactive only |
 | A command's prompt answered at the terminal | 2dc003a | tool design / prompts end instead of timing out | `confirm-prompt` | `kodact-eval` before/after (headless path) | no API key |
 | Install skills, plugins and MCP servers (`kodact skill`, `kodact plugin`, `kodact mcp search/install`) | this commit | compatibility / installed skills that reach and steer the model | `installed-skill` | `kodact-eval run` on `installed-skill`, 3 attempts; a before run needs the skill copied in by hand | no API key |
+| Auto redefined (asks only before damage or what leaves the machine); Accept edits out of the TUI | this commit | tool design / prompts per task in Auto, tasks finished in Auto | `auto-scratch`, `deck-in-auto` | `kodact-eval run` before/after on both, 3 attempts | no API key |
 | Probe set A/B of the current main against `a4cb8795` | — | all / TB2.1 pass@1 | `evals/harbor/probe-set.txt` | `evals/harbor/run.sh` in probe mode, 3 attempts | needs the user's Harbor machine |
 | Reruns of `qemu-alpine-ssh` and `reshard-c4-data` | — | recovery / infrastructure losses not counted | TB2.1 tasks | Harbor, 3 attempts each | needs the user's Harbor machine |
 

@@ -42,7 +42,7 @@ impl PermissionPrompter for LinePrompter {
             "AskUserQuestion" => return self.questions(&p).await,
             "ExitPlanMode" => {
                 eprintln!("\n{}\n{}", crate::term::bold("Plan:"), p.input["plan"].as_str().unwrap_or(""));
-                eprint!("\n  Approve this plan? [y]es / yes, and [a]ccept edits / [n]o, keep planning: ");
+                eprint!("\n  Approve this plan? [y]es / yes, and switch to [a]uto / [n]o, keep planning: ");
                 let _ = std::io::stderr().flush();
                 let answer = self.lines.lock().await.recv().await.unwrap_or_default();
                 return match answer.trim().to_ascii_lowercase().as_str() {
@@ -50,7 +50,7 @@ impl PermissionPrompter for LinePrompter {
                     "a" => PermissionAnswer::Allow {
                         updated_input: None,
                         updated_permissions: vec![
-                            serde_json::json!({"type": "setMode", "mode": "acceptEdits", "destination": "session"}),
+                            serde_json::json!({"type": "setMode", "mode": "auto", "destination": "session"}),
                         ],
                     },
                     _ => PermissionAnswer::Deny {
