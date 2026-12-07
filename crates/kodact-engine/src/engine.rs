@@ -24,7 +24,8 @@ use crate::{INTERRUPT_MARKER, INTERRUPT_MARKER_TOOLS};
 
 /// Sent with every prompt while plan mode is on.
 const PLAN_MODE_REMINDER: &str = "Plan mode is active. The user wants a plan before any change: explore with \
-read-only tools only (no edits, no writes, no commands that change anything), design the approach, and then \
+read-only tools only (no edits, no writes, no commands that change anything); reads are free anywhere, in \
+the project, elsewhere on the machine and on the web (WebFetch, WebSearch, a curl that only prints), design the approach, and then \
 present it with the ExitPlanMode tool (the steps, the files to change, and how you will verify the result). \
 Do not change anything until the user approves the plan. If you need a choice from the user first, ask it.";
 

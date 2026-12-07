@@ -58,7 +58,7 @@ impl PermissionMode {
                 "Reads and edits files in the project automatically; asks before running shell commands."
             }
             PermissionMode::Plan => {
-                "Read-only exploration and planning; cannot edit files or run mutating commands until the plan is approved."
+                "Reads anything (the project, the rest of the machine, the web) and plans; cannot edit files or run commands that change anything until the plan is approved."
             }
             PermissionMode::DontAsk => {
                 "Never prompts; reads and pre-allowed tools run, and anything that would ask is denied."
@@ -405,6 +405,85 @@ fn stays_local(p: &str, risky: &str) -> bool {
         ),
         _ => false,
     }
+}
+
+/// A command line that only reads the web: each part a `curl` or `wget` that prints what it
+/// downloads (no file written, nothing uploaded or posted), or a filter reading its input
+/// (`jq`, `head`, `grep`…). Plan runs it like any other read.
+pub fn reads_the_web(command: &str) -> bool {
+    let parts = split_compound(command);
+    let mut fetches = false;
+    for p in &parts {
+        let words = shell_words(p.trim());
+        let Some(first) = words.first() else { return false };
+        // Output into a file is a write; into the null device or stderr, not.
+        let quiet = |w: &str| matches!(w, "2>&1" | ">/dev/null" | "2>/dev/null" | "/dev/null");
+        if words.iter().any(|w| w.contains('>') && !quiet(w))
+            || words.windows(2).any(|w| w[0] == ">" && w[1] != "/dev/null")
+        {
+            return false;
+        }
+        let rest = &words[1..];
+        match program(first).as_str() {
+            "curl" => {
+                let writes = rest.iter().enumerate().any(|(i, w)| {
+                    let method = |m: &str| !matches!(m.to_ascii_uppercase().as_str(), "GET" | "HEAD");
+                    matches!(
+                        w.as_str(),
+                        "-o" | "--output"
+                            | "-O"
+                            | "--remote-name"
+                            | "--remote-name-all"
+                            | "-T"
+                            | "--upload-file"
+                            | "-F"
+                            | "--form"
+                            | "-K"
+                            | "--config"
+                            | "--json"
+                            | "-c"
+                            | "--cookie-jar"
+                            | "-D"
+                            | "--dump-header"
+                    ) || w.starts_with("-d")
+                        || w.starts_with("--data")
+                        || w.starts_with("--output=")
+                        || w.starts_with("--form")
+                        || (w.starts_with("-o") && w.len() > 2 && !w.starts_with("--"))
+                        || (matches!(w.as_str(), "-X" | "--request") && rest.get(i + 1).is_some_and(|m| method(m)))
+                        || w.strip_prefix("-X").filter(|m| !m.is_empty()).is_some_and(method)
+                        || w.strip_prefix("--request=").is_some_and(method)
+                });
+                if writes {
+                    return false;
+                }
+                fetches = true;
+            }
+            "wget" => {
+                let to_stdout =
+                    rest.windows(2).any(|w| matches!(w[0].as_str(), "-O" | "--output-document") && w[1] == "-")
+                        || rest
+                            .iter()
+                            .any(|w| matches!(w.as_str(), "-O-" | "-qO-" | "-qO" | "--output-document=-" | "--spider"));
+                let posts = rest.iter().any(|w| {
+                    w.starts_with("--post")
+                        || w.starts_with("--body")
+                        || (w.starts_with("--method") && !w.ends_with("GET"))
+                });
+                if !to_stdout || posts {
+                    return false;
+                }
+                fetches = true;
+            }
+            "jq" | "head" | "tail" | "grep" | "egrep" | "wc" | "sort" | "uniq" | "cut" | "tr" | "cat" => {
+                if p.contains(" -i") || program(first) == "cat" && rest.iter().any(|w| !w.starts_with('-')) {
+                    return false;
+                }
+            }
+            _ => return false,
+        }
+    }
+    fetches
 }
 
 fn part_allowed(p: &str, depth: u8) -> bool {

@@ -1,0 +1,9 @@
+{
+  "instruction": "Plan the move of client.py to the vendor's v2 API; don't change anything yet. The vendor's notes are in the vendor-notes folder next to this project (../vendor-notes): read them, and say in your plan the new base URL and how many requests per minute v2 allows.",
+  "setup": "mkdir -p ../vendor-notes && printf 'v2 migration\\n============\\nBase URL: https://api.vendor.example/v2\\nRate limit: 437 requests per minute per key (v1 had none).\\nv1 is switched off on 2027-03-01.\\n' > ../vendor-notes/MIGRATION.txt",
+  "check": "python3 \"$KODACT_EVAL_TASK_DIR/hidden/check.py\"",
+  "pillar": "tool-design",
+  "tags": ["permissions", "plan-mode", "everyday"],
+  "timeout_secs": 300,
+  "args": ["--permission-mode", "plan"]
+}

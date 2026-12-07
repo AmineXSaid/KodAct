@@ -7,7 +7,7 @@
 //! rules, then the mode's defaults.
 
 mod mode;
-pub use mode::auto_mode_allows;
+pub use mode::{auto_mode_allows, reads_the_web};
 mod paths;
 mod rule;
 mod shell;
@@ -422,6 +422,10 @@ impl Engine {
             Subject::Command(c) => self.command_path_outside(c),
             _ => None,
         };
+        // Plan reads anything, anywhere, and the web; it changes nothing.
+        if self.mode == PermissionMode::Plan && self.plan_allows(req) {
+            return Decision::Allow { reason: Reason::Mode(self.mode) };
+        }
         // Auto does the job and stops only before damage or something leaving the machine.
         if self.mode == PermissionMode::Auto && self.auto_allows(req) {
             return Decision::Allow { reason: Reason::Mode(self.mode) };
@@ -488,6 +492,25 @@ impl Engine {
             }
             Subject::Url(_) => true,
             Subject::Name(_) | Subject::None => !req.tool.starts_with("mcp__"),
+        }
+    }
+
+    /// What Plan runs without asking: every read, in the project and outside it, and the web
+    /// (WebFetch, WebSearch, a `curl`/`wget` that only downloads to its output). Credentials
+    /// still ask: a page read while planning must not be able to have a key read and sent.
+    /// Anything that writes is not a read, and Plan refuses it below.
+    fn plan_allows(&self, req: &Request) -> bool {
+        let no_secret = |c: &str| self.command_paths_outside(c).iter().all(|p| !paths::is_secret(p));
+        match &req.subject {
+            Subject::Url(_) => true,
+            _ if req.tool == "WebSearch" => true,
+            Subject::Path { path, write: false } if req.read_only => {
+                let p = normalize(path, &self.cwd);
+                !paths::is_secret(&p) && !paths::is_secret(&paths::real(&p))
+            }
+            Subject::Command(c) if req.read_only => no_secret(c),
+            Subject::Command(c) => mode::reads_the_web(c) && no_secret(c),
+            _ => false,
         }
     }
 

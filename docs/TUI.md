@@ -647,7 +647,7 @@ with `{"text", "cwd"}`:
 | Esc | Interrupt the turn; close the menu; cancel a dialog (its last option); twice on an empty prompt: `/rewind` |
 | Ctrl+C | Clear the input; interrupt the turn (and deny an open dialog); twice on an empty prompt: exit |
 | Ctrl+D | Exit (empty prompt) |
-| Shift+Tab | Next permission mode: manual (`default`), auto, plan, dangerous (`bypassPermissions`). A mode switch while a prompt is open is decided by the engine, which re-checks the call and withdraws the prompt if the new mode allows it |
+| Shift+Tab | Next permission mode: manual (`default`), auto, plan, dangerous (`bypassPermissions`). Plan reads anything (outside the project and the web too) without asking, credentials aside, and changes nothing. A mode switch while a prompt is open is decided by the engine, which re-checks the call and withdraws the prompt if the new mode allows it |
 | Up / Down | Line up/down; history on the first/last line; menu or dialog selection |
 | Tab | Complete the highlighted `/` command or `@` path |
 | Ctrl+R | Search prompt history |

@@ -5776,3 +5776,47 @@ async fn after_a_switch_to_auto_routine_work_stops_asking() {
     assert_eq!(*person.asked.lock().unwrap(), ["rm -rf build", "git push", "cat ~/.ssh/config"]);
     assert!(made.join("out.txt").is_file(), "the scratch work ran");
 }
+
+#[tokio::test]
+async fn plan_reads_anywhere_and_the_web_without_asking() {
+    struct Person {
+        asked: Mutex<Vec<String>>,
+    }
+    #[async_trait::async_trait]
+    impl PermissionPrompter for Person {
+        async fn ask(&self, p: PermissionPrompt) -> PermissionAnswer {
+            self.asked.lock().unwrap().push(p.input["command"].as_str().unwrap_or(&p.tool_name).to_string());
+            PermissionAnswer::Deny { message: "no".into(), interrupt: false }
+        }
+    }
+    let h = Harness::new(vec![]);
+    std::fs::create_dir_all(h.cwd()).unwrap();
+    let person = Arc::new(Person { asked: Mutex::new(vec![]) });
+    let mut e = h.engine_with(EngineConfig::default(), PermissionMode::Plan, person.clone(), json!({}));
+    let outside = std::env::temp_dir().join(format!("kodact-plan-{}", std::process::id()));
+    std::fs::write(&outside, "read me from outside the project").unwrap();
+    // Reads outside the project and from the web: none asks, none is refused.
+    h.provider.push(MockTurn::tool("Read", json!({"file_path": outside.display().to_string()})));
+    h.provider.push(MockTurn::tool("Grep", json!({"pattern": "outside", "path": outside.display().to_string()})));
+    h.provider.push(MockTurn::tool("Bash", json!({"command": format!("cat {}", outside.display())})));
+    h.provider.push(MockTurn::tool("WebFetch", json!({"url": "http://127.0.0.1:9/docs", "prompt": "summary"})));
+    h.provider.push(MockTurn::tool("WebSearch", json!({"query": "tokio select"})));
+    h.provider.push(MockTurn::tool("Bash", json!({"command": "curl -s http://127.0.0.1:9/api | jq .version"})));
+    // A write is still refused, a download into a file too, and a credential still asks.
+    h.provider.push(MockTurn::tool(
+        "Write",
+        json!({"file_path": h.cwd().join("x.txt").display().to_string(), "content": "x"}),
+    ));
+    h.provider.push(MockTurn::tool("Bash", json!({"command": "curl -s -o page.html https://example.com"})));
+    h.provider.push(MockTurn::tool("Bash", json!({"command": "cat ~/.ssh/config"})));
+    h.provider.push(MockTurn::text("done"));
+    let r = e.submit(prompt("plan it")).await;
+    let _ = std::fs::remove_file(&outside);
+    let res = tool_results(&e);
+    assert!(res[0].1.contains("read me from outside"), "{res:?}");
+    assert!(res[2].1.contains("read me from outside"), "{res:?}");
+    assert_eq!(*person.asked.lock().unwrap(), ["cat ~/.ssh/config"]);
+    let denied: Vec<_> = r.permission_denials.iter().map(|d| d.tool_name.as_str()).collect();
+    assert_eq!(denied, ["Write", "Bash", "Bash"], "{res:?}");
+    assert!(!h.cwd().join("x.txt").exists() && !h.cwd().join("page.html").exists());
+}
