@@ -115,7 +115,379 @@ pub async fn run(action: McpAction, opts: &Opts) -> Result<i32, Fail> {
         McpAction::List => list(&cwd, opts).await,
         McpAction::Get { name } => get(&cwd, opts, &name).await,
         McpAction::Approve { name, all } => approve(&cwd, name, all),
+        McpAction::Search { query } => search(&query.join(" ")).await,
+        McpAction::Install { server, name, scope, env, header, package, yes } => {
+            let env = parse_pairs(&env, '=', "--env")?;
+            let headers = parse_pairs(&header, ':', "--header")?;
+            install(&cwd, &server, name, &scope, &env, &headers, package, yes).await
+        }
     }
+}
+
+// ---- the MCP registry ----
+
+/// The registry `kodact mcp search` and `install` read: `KODACT_MCP_REGISTRY_URL`, else the
+/// official one.
+fn registry_url() -> String {
+    std::env::var("KODACT_MCP_REGISTRY_URL")
+        .ok()
+        .filter(|u| !u.trim().is_empty())
+        .unwrap_or_else(|| "https://registry.modelcontextprotocol.io".into())
+        .trim_end_matches('/')
+        .to_string()
+}
+
+/// The registry's latest version of each server matching `query`.
+async fn registry_search(query: &str, limit: usize) -> Result<Vec<Value>, Fail> {
+    let base = registry_url();
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(30))
+        .build()
+        .map_err(|e| Fail::config(format!("cannot make an HTTP client: {e}")))?;
+    let limit = limit.to_string();
+    let resp = client
+        .get(format!("{base}/v0/servers"))
+        .query(&[("search", query), ("version", "latest"), ("limit", limit.as_str())])
+        .send()
+        .await
+        .map_err(|e| Fail::config(format!("cannot reach the MCP registry at {base}: {e}")))?;
+    if !resp.status().is_success() {
+        return Err(Fail::config(format!("the MCP registry at {base} answered {}", resp.status())));
+    }
+    let body: Value =
+        resp.json().await.map_err(|e| Fail::config(format!("the MCP registry's answer isn't JSON: {e}")))?;
+    Ok(body
+        .get("servers")
+        .and_then(Value::as_array)
+        .map(|a| a.iter().map(|s| s.get("server").cloned().unwrap_or_else(|| s.clone())).collect())
+        .unwrap_or_default())
+}
+
+fn text<'a>(v: &'a Value, key: &str) -> &'a str {
+    v.get(key).and_then(Value::as_str).unwrap_or_default()
+}
+
+/// How a registry entry runs: its hosted endpoint, or its packages.
+fn runs(server: &Value) -> String {
+    let mut ways = vec![];
+    for r in server.get("remotes").and_then(Value::as_array).into_iter().flatten() {
+        ways.push(format!("hosted ({})", text(r, "type")));
+    }
+    for p in server.get("packages").and_then(Value::as_array).into_iter().flatten() {
+        ways.push(format!("{} {}", text(p, "registryType"), text(p, "identifier")));
+    }
+    if ways.is_empty() {
+        "no way to run it listed".into()
+    } else {
+        ways.join(", ")
+    }
+}
+
+async fn search(query: &str) -> Result<i32, Fail> {
+    let found = registry_search(query, 30).await?;
+    if found.is_empty() {
+        outln!("No MCP servers in the registry match {query:?}.");
+        return Ok(exit::FAILED);
+    }
+    for s in &found {
+        outln!("{} {}", text(s, "name"), term::dim(text(s, "version")));
+        let d = text(s, "description");
+        if !d.is_empty() {
+            outln!("    {d}");
+        }
+        outln!("    {}", term::dim(&runs(s)));
+    }
+    outln!("\nAdd one with `kodact mcp install <name>`.");
+    Ok(exit::OK)
+}
+
+/// A value the person has to give for a server to work, read from their environment.
+#[derive(Debug, PartialEq)]
+struct Needed {
+    var: String,
+    description: String,
+}
+
+/// An environment variable's name for a header: `X-Api-Key` -> `X_API_KEY`.
+fn var_name(name: &str) -> String {
+    name.chars().map(|c| if c.is_ascii_alphanumeric() { c.to_ascii_uppercase() } else { '_' }).collect()
+}
+
+/// What the person passed with `-e`, and which of it filled a placeholder (so it isn't also
+/// set as an environment variable).
+struct Given<'a> {
+    map: &'a BTreeMap<String, String>,
+    used: std::cell::RefCell<std::collections::BTreeSet<String>>,
+}
+
+/// A registry value with its `{name}` placeholders filled: from what the person passed (by the
+/// variable's name, any case), else as `${NAME}` read from the environment when the server
+/// starts if the value is required. `None`: an optional value nobody gave, left out.
+fn fill(v: &str, item: &Value, given: &Given, needed: &mut Vec<Needed>) -> Option<String> {
+    let required = item.get("isRequired") == Some(&Value::Bool(true));
+    let mut out = String::new();
+    let mut rest = v;
+    let mut wanted = vec![];
+    while let Some(start) = rest.find('{') {
+        let Some(end) = rest[start..].find('}') else { break };
+        let name = &rest[start + 1..start + end];
+        if name.is_empty() || !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-') {
+            out.push_str(&rest[..start + end + 1]);
+        } else {
+            out.push_str(&rest[..start]);
+            let var = var_name(name);
+            let found = given.map.iter().find(|(k, _)| k.as_str() == name || var_name(k) == var);
+            if let Some((k, _)) = found {
+                given.used.borrow_mut().insert(k.clone());
+            }
+            match found.map(|(_, v)| v.clone()) {
+                Some(g) => out.push_str(&g),
+                None => {
+                    let meta = item.pointer(&format!("/variables/{name}")).unwrap_or(&Value::Null);
+                    if let Some(d) = meta.get("default").and_then(Value::as_str) {
+                        out.push_str(d);
+                    } else {
+                        let must = required || meta.get("isRequired") == Some(&Value::Bool(true));
+                        if !must {
+                            return None;
+                        }
+                        out.push_str(&format!("${{{var}}}"));
+                        let description = meta.get("description").or(item.get("description"));
+                        wanted.push(Needed {
+                            var,
+                            description: description.and_then(Value::as_str).unwrap_or_default().into(),
+                        });
+                    }
+                }
+            }
+        }
+        rest = &rest[start + end + 1..];
+    }
+    out.push_str(rest);
+    for w in wanted {
+        if !needed.iter().any(|n| n.var == w.var) {
+            needed.push(w);
+        }
+    }
+    Some(out)
+}
+
+/// Arguments as a registry package lists them.
+fn arguments(list: Option<&Value>, given: &Given, needed: &mut Vec<Needed>) -> Vec<String> {
+    let mut out = vec![];
+    for a in list.and_then(Value::as_array).into_iter().flatten() {
+        let value = a.get("value").or(a.get("default")).and_then(Value::as_str);
+        match text(a, "type") {
+            "named" => match value {
+                Some(v) => {
+                    if let Some(v) = fill(v, a, given, needed) {
+                        out.extend([text(a, "name").to_string(), v]);
+                    }
+                }
+                None => out.push(text(a, "name").to_string()),
+            },
+            _ => match value {
+                Some(v) => out.extend(fill(v, a, given, needed)),
+                None if a.get("isRequired") == Some(&Value::Bool(true)) => {
+                    let var = var_name(a.get("valueHint").and_then(Value::as_str).unwrap_or("ARG"));
+                    out.push(format!("${{{var}}}"));
+                    needed.push(Needed { var, description: text(a, "description").to_string() });
+                }
+                None => {}
+            },
+        }
+    }
+    out
+}
+
+/// The config a registry entry gives, with the values the person passed. A required value they
+/// didn't pass is written as `${NAME}`, read from their environment when the server starts, so
+/// no secret has to be typed on the command line or saved in a file.
+fn from_registry(
+    server: &Value,
+    package_first: bool,
+    env: &BTreeMap<String, String>,
+    headers: &BTreeMap<String, String>,
+) -> Result<(ServerConfig, Vec<Needed>), Fail> {
+    let mut needed = vec![];
+    let given = Given { map: env, used: Default::default() };
+    let remote = server
+        .get("remotes")
+        .and_then(Value::as_array)
+        .and_then(|r| r.iter().find(|r| matches!(text(r, "type"), "streamable-http" | "http" | "sse")));
+    let package = server.get("packages").and_then(Value::as_array).and_then(|p| {
+        p.iter().find(|p| {
+            matches!(text(p, "registryType"), "npm" | "pypi" | "oci")
+                && p.pointer("/transport/type").and_then(Value::as_str).unwrap_or("stdio") == "stdio"
+        })
+    });
+    let use_remote = remote.is_some() && (!package_first || package.is_none());
+    if use_remote {
+        let r = remote.unwrap_or(&Value::Null);
+        let all = Value::Bool(true);
+        let url_item = json!({"isRequired": all, "variables": r.get("variables").cloned().unwrap_or(Value::Null)});
+        let url = fill(text(r, "url"), &url_item, &given, &mut needed).unwrap_or_default();
+        let mut hs = BTreeMap::new();
+        for h in r.get("headers").and_then(Value::as_array).into_iter().flatten() {
+            let name = text(h, "name");
+            if let Some(v) = headers.get(name) {
+                hs.insert(name.to_string(), v.clone());
+            } else if let Some(v) = h.get("value").and_then(Value::as_str) {
+                if let Some(v) = fill(v, h, &given, &mut needed) {
+                    hs.insert(name.to_string(), v);
+                }
+            } else if h.get("isRequired") == Some(&Value::Bool(true)) {
+                let var = var_name(name);
+                hs.insert(name.to_string(), format!("${{{var}}}"));
+                needed.push(Needed { var, description: text(h, "description").to_string() });
+            }
+        }
+        for (k, v) in headers {
+            hs.entry(k.clone()).or_insert_with(|| v.clone());
+        }
+        let cfg = if text(r, "type") == "sse" {
+            ServerConfig::Sse { url, headers: hs }
+        } else {
+            ServerConfig::Http { url, headers: hs }
+        };
+        return Ok((cfg, needed));
+    }
+    let Some(p) = package else {
+        return Err(Fail::config(format!(
+            "{} lists no hosted endpoint and no npm, PyPI or container package KodAct can run ({})",
+            text(server, "name"),
+            runs(server)
+        ))
+        .with_hint("add it by hand with `kodact mcp add`"));
+    };
+    let mut vars = BTreeMap::new();
+    let mut env_names = vec![];
+    for e in p.get("environmentVariables").and_then(Value::as_array).into_iter().flatten() {
+        let name = text(e, "name").to_string();
+        if let Some(v) = env.get(&name) {
+            vars.insert(name.clone(), v.clone());
+        } else if let Some(v) = e.get("value").and_then(Value::as_str) {
+            match fill(v, e, &given, &mut needed) {
+                Some(v) => vars.insert(name.clone(), v),
+                None => continue,
+            };
+        } else if e.get("isRequired") == Some(&Value::Bool(true)) {
+            vars.insert(name.clone(), format!("${{{name}}}"));
+            needed.push(Needed { var: name.clone(), description: text(e, "description").to_string() });
+        } else {
+            continue;
+        }
+        env_names.push(name);
+    }
+    let id = text(p, "identifier");
+    let version = text(p, "version");
+    let hint = p.get("runtimeHint").and_then(Value::as_str);
+    let mut args = vec![];
+    let command = match text(p, "registryType") {
+        "oci" => {
+            let runtime = arguments(p.get("runtimeArguments"), &given, &mut needed);
+            // Older entries list the whole `run ... image` line; newer ones only what goes
+            // between `run -i --rm` and the image.
+            let whole = runtime.first().map(String::as_str) == Some("run");
+            if !whole {
+                args.extend(["run", "-i", "--rm"].map(String::from));
+            }
+            args.extend(runtime);
+            for n in &env_names {
+                if !args.windows(2).any(|w| w[0] == "-e" && (w[1] == *n || w[1].starts_with(&format!("{n}=")))) {
+                    args.extend(["-e".to_string(), n.clone()]);
+                }
+            }
+            let image = id.split(':').next().unwrap_or(id);
+            if !args.iter().any(|a| a == id || a == image) {
+                args.push(id.to_string());
+            }
+            hint.unwrap_or("docker").to_string()
+        }
+        kind => {
+            let cmd = hint.unwrap_or(if kind == "npm" { "npx" } else { "uvx" }).to_string();
+            let runtime = arguments(p.get("runtimeArguments"), &given, &mut needed);
+            if runtime.is_empty() && cmd == "npx" {
+                args.push("-y".into());
+            }
+            args.extend(runtime);
+            args.push(if version.is_empty() { id.to_string() } else { format!("{id}@{version}") });
+            cmd
+        }
+    };
+    args.extend(arguments(p.get("packageArguments"), &given, &mut needed));
+    // Other values passed with -e are environment variables of their own.
+    let used = given.used.borrow();
+    for (k, v) in env.iter().filter(|(k, _)| !used.contains(*k)) {
+        if vars.insert(k.clone(), v.clone()).is_none() && text(p, "registryType") == "oci" {
+            // Into the container too, before the image.
+            let at = args.iter().position(|a| a == id || a == id.split(':').next().unwrap_or(id)).unwrap_or(args.len());
+            args.splice(at..at, ["-e".to_string(), k.clone()]);
+        }
+    }
+    drop(used);
+    Ok((ServerConfig::Stdio { command, args, env: vars }, needed))
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn install(
+    cwd: &std::path::Path,
+    server: &str,
+    name: Option<String>,
+    scope: &str,
+    env: &BTreeMap<String, String>,
+    headers: &BTreeMap<String, String>,
+    package: bool,
+    yes: bool,
+) -> Result<i32, Fail> {
+    let found = registry_search(server, 30).await?;
+    let Some(entry) = found.iter().find(|s| text(s, "name") == server) else {
+        let close: Vec<&str> = found.iter().map(|s| text(s, "name")).take(10).collect();
+        let mut f = Fail::usage(format!("no server named {server:?} in the MCP registry ({})", registry_url()));
+        if !close.is_empty() {
+            f = f.with_hint(format!("its names are exact; close ones: {}", close.join(", ")));
+        }
+        return Err(f);
+    };
+    let local = name.unwrap_or_else(|| {
+        let last = server.rsplit('/').next().unwrap_or(server);
+        last.chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '-' }).collect()
+    });
+    check_name(&local)?;
+    let (cfg, needed) = from_registry(entry, package, env, headers)?;
+    scope_file(scope, cwd)?;
+    outln!("{} {}", text(entry, "name"), text(entry, "version"));
+    let d = text(entry, "description");
+    if !d.is_empty() {
+        outln!("  {d}");
+    }
+    match &cfg {
+        ServerConfig::Stdio { command, args, .. } => {
+            outln!("  {} {command} {}", term::yellow("runs on your machine:"), args.join(" "))
+        }
+        other => outln!("  connects to: {}", other.summary()),
+    }
+    for n in &needed {
+        outln!(
+            "  needs {} from your environment{}",
+            n.var,
+            if n.description.is_empty() { String::new() } else { format!(": {}", n.description) }
+        );
+    }
+    outln!("  saved as {local} in {scope} scope\n");
+    if !crate::install::confirm(&format!("Add MCP server {local}?"), yes)? {
+        outln!("Nothing was added.");
+        return Ok(exit::FAILED);
+    }
+    add(cwd, scope, &local, &cfg)?;
+    if !needed.is_empty() {
+        let vars: Vec<&str> = needed.iter().map(|n| n.var.as_str()).collect();
+        outln!(
+            "Before it starts, set {} in your environment (or add again with -e NAME=value). `kodact mcp get {local}` checks it.",
+            vars.join(", ")
+        );
+    }
+    Ok(exit::OK)
 }
 
 fn add(cwd: &std::path::Path, scope: &str, name: &str, cfg: &ServerConfig) -> Result<i32, Fail> {
@@ -265,4 +637,77 @@ async fn serve(cwd: &std::path::Path) -> Result<i32, Fail> {
         .await
         .map_err(|e| Fail::config(format!("mcp serve: {e}")))?;
     Ok(exit::OK)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn cfg(server: Value, package: bool, env: &[(&str, &str)]) -> (ServerConfig, Vec<Needed>) {
+        let env: BTreeMap<String, String> = env.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
+        from_registry(&server, package, &env, &BTreeMap::new()).unwrap()
+    }
+
+    fn args(c: &ServerConfig) -> String {
+        match c {
+            ServerConfig::Stdio { command, args, .. } => format!("{command} {}", args.join(" ")),
+            other => other.summary(),
+        }
+    }
+
+    #[test]
+    fn a_container_runs_with_its_own_arguments_and_an_optional_token_left_out() {
+        // As the registry lists GitHub's server now: only what goes between `run -i --rm` and
+        // the image, and a token that is optional (it logs in with OAuth without one).
+        let new = json!({"name": "io.github.github/github-mcp-server", "packages": [{
+            "registryType": "oci", "identifier": "ghcr.io/github/github-mcp-server:2.3.0",
+            "transport": {"type": "stdio"},
+            "runtimeArguments": [
+                {"type": "named", "name": "-p", "value": "127.0.0.1:8085:8085"},
+                {"type": "named", "name": "-e", "value": "GITHUB_PERSONAL_ACCESS_TOKEN={token}",
+                 "variables": {"token": {"isSecret": true}}}]}]});
+        let (c, needed) = cfg(new.clone(), true, &[]);
+        assert_eq!(args(&c), "docker run -i --rm -p 127.0.0.1:8085:8085 ghcr.io/github/github-mcp-server:2.3.0");
+        assert!(needed.is_empty());
+        let (c, _) = cfg(new.clone(), true, &[("token", "pat-1"), ("GITHUB_HOST", "ghe.example.com")]);
+        assert_eq!(
+            args(&c),
+            "docker run -i --rm -p 127.0.0.1:8085:8085 -e GITHUB_PERSONAL_ACCESS_TOKEN=pat-1 -e GITHUB_HOST ghcr.io/github/github-mcp-server:2.3.0"
+        );
+        let ServerConfig::Stdio { env, .. } = &c else { panic!() };
+        assert_eq!(env.get("GITHUB_HOST").map(String::as_str), Some("ghe.example.com"));
+        assert!(!env.contains_key("token"), "a placeholder's value is not an environment variable");
+
+        // As it was listed before: the whole `run ... image` line, and a required variable.
+        let old = json!({"name": "x", "packages": [{
+            "registryType": "oci", "identifier": "ghcr.io/github/github-mcp-server:0.16.0",
+            "transport": {"type": "stdio"},
+            "runtimeArguments": [
+                {"type": "positional", "value": "run"}, {"type": "named", "name": "-i"},
+                {"type": "named", "name": "--rm"}, {"type": "named", "name": "-e"},
+                {"type": "positional", "value": "GITHUB_PERSONAL_ACCESS_TOKEN"},
+                {"type": "positional", "value": "ghcr.io/github/github-mcp-server"}],
+            "environmentVariables": [{"name": "GITHUB_PERSONAL_ACCESS_TOKEN", "isRequired": true}]}]});
+        let (c, needed) = cfg(old, true, &[]);
+        assert_eq!(args(&c), "docker run -i --rm -e GITHUB_PERSONAL_ACCESS_TOKEN ghcr.io/github/github-mcp-server");
+        assert_eq!(needed, [Needed { var: "GITHUB_PERSONAL_ACCESS_TOKEN".into(), description: String::new() }]);
+    }
+
+    #[test]
+    fn a_hosted_server_is_preferred_and_an_optional_header_is_left_out() {
+        let s = json!({"name": "x",
+            "remotes": [{"type": "streamable-http", "url": "https://{tenant}.example.com/mcp",
+                "variables": {"tenant": {"isRequired": true}},
+                "headers": [{"name": "Authorization", "isSecret": true}]}],
+            "packages": [{"registryType": "pypi", "identifier": "x-mcp", "version": "1.0", "transport": {"type": "stdio"}}]});
+        let (c, needed) = cfg(s.clone(), false, &[]);
+        let ServerConfig::Http { url, headers } = &c else { panic!("{c:?}") };
+        assert_eq!(url, "https://${TENANT}.example.com/mcp");
+        assert!(headers.is_empty(), "OAuth or nothing: an optional header isn't asked for");
+        assert_eq!(needed.len(), 1);
+        let (c, _) = cfg(s, true, &[]);
+        assert_eq!(args(&c), "uvx x-mcp@1.0");
+        let none = json!({"name": "y", "packages": [{"registryType": "nuget", "identifier": "Y"}]});
+        assert!(from_registry(&none, false, &BTreeMap::new(), &BTreeMap::new()).is_err());
+    }
 }

@@ -250,6 +250,16 @@ pub enum Command {
         #[command(subcommand)]
         action: McpAction,
     },
+    /// Install skills from a git repository or a folder, and update or remove them
+    Skill {
+        #[command(subcommand)]
+        action: SkillAction,
+    },
+    /// Install plugins (or a marketplace's plugins) from a git repository or a folder
+    Plugin {
+        #[command(subcommand)]
+        action: PluginAction,
+    },
     /// Carry connections to a localhost port over stdin/stdout (for a host
     /// app that reaches this machine only through a process channel)
     #[command(hide = true)]
@@ -302,6 +312,36 @@ pub enum McpAction {
     List,
     /// Show one server's configuration (secrets redacted) and status
     Get { name: String },
+    /// Search the MCP registry: `kodact mcp search github`
+    Search {
+        /// Words to look for in server names
+        #[arg(required = true)]
+        query: Vec<String>,
+    },
+    /// Add a server from the MCP registry by its name (`kodact mcp search` lists them)
+    Install {
+        /// The registry name, such as io.github.github/github-mcp-server
+        server: String,
+        /// The name to save it under (default: the last part of the registry name)
+        #[arg(long = "as")]
+        name: Option<String>,
+        /// Where to save it: local (this project, private), project (.mcp.json, shared), or user
+        #[arg(short, long, default_value = "local")]
+        scope: String,
+        /// A value for one of its environment variables, KEY=value (repeatable). Without it, a
+        /// required variable is read from your environment when the server starts
+        #[arg(short, long = "env")]
+        env: Vec<String>,
+        /// A value for one of its headers, "Name: value" (repeatable)
+        #[arg(short = 'H', long = "header")]
+        header: Vec<String>,
+        /// Run its package locally even when it also has a hosted endpoint
+        #[arg(long)]
+        package: bool,
+        /// Save without asking (needed without a terminal)
+        #[arg(short, long)]
+        yes: bool,
+    },
     /// Trust servers from this project's .mcp.json (saved in local settings)
     Approve {
         /// The server to trust
@@ -309,6 +349,92 @@ pub enum McpAction {
         /// Trust every server in this project's .mcp.json
         #[arg(long)]
         all: bool,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum SkillAction {
+    /// Install skills: `kodact skill add owner/repo[/path][@ref]`, a git URL, a GitHub link to a
+    /// folder, or a local folder. Shows what each skill holds and asks first
+    Add {
+        source: String,
+        /// The skill to install when the source has several (repeatable)
+        #[arg(long)]
+        skill: Vec<String>,
+        /// Install every skill the source has
+        #[arg(long)]
+        all: bool,
+        /// user (every project) or project (.kodact/skills, this project)
+        #[arg(short, long, default_value = "user")]
+        scope: String,
+        /// Install without asking (needed without a terminal)
+        #[arg(short, long)]
+        yes: bool,
+        /// Replace a skill of the same name
+        #[arg(long)]
+        force: bool,
+    },
+    /// List installed skills and where each came from
+    List,
+    /// Fetch newer versions of installed skills; shows what changed and asks first
+    Update {
+        name: Option<String>,
+        #[arg(short, long)]
+        scope: Option<String>,
+        #[arg(short, long)]
+        yes: bool,
+    },
+    /// Remove a skill installed with `kodact skill add`
+    Remove {
+        name: String,
+        #[arg(short, long)]
+        scope: Option<String>,
+        /// Remove it even if it was not installed with `kodact skill add`
+        #[arg(long)]
+        force: bool,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum PluginAction {
+    /// Install plugins: a repository with a marketplace.json (pick with --plugin) or a plugin
+    /// folder. Shows its commands, skills, hooks and MCP servers and asks first
+    Add {
+        source: String,
+        /// The plugin to install from a marketplace (repeatable)
+        #[arg(long)]
+        plugin: Vec<String>,
+        /// Install every plugin the marketplace lists
+        #[arg(long)]
+        all: bool,
+        /// user (every project) or project (.kodact/plugins, this project)
+        #[arg(short, long, default_value = "user")]
+        scope: String,
+        /// Install without asking (needed without a terminal)
+        #[arg(short, long)]
+        yes: bool,
+        /// Replace a plugin of the same name
+        #[arg(long)]
+        force: bool,
+    },
+    /// List installed plugins and where each came from
+    List,
+    /// Fetch newer versions of installed plugins; shows what changed and asks first
+    Update {
+        name: Option<String>,
+        #[arg(short, long)]
+        scope: Option<String>,
+        #[arg(short, long)]
+        yes: bool,
+    },
+    /// Remove a plugin installed with `kodact plugin add`
+    Remove {
+        name: String,
+        #[arg(short, long)]
+        scope: Option<String>,
+        /// Remove it even if it was not installed with `kodact plugin add`
+        #[arg(long)]
+        force: bool,
     },
 }
 

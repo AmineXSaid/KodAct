@@ -15,6 +15,7 @@ macro_rules! outln {
 mod args;
 mod exit;
 mod host;
+mod install;
 mod mcp_cmd;
 mod output;
 mod relay;
@@ -756,6 +757,8 @@ fn main() {
                 Ok(exit::OK)
             }
             Some(Command::Mcp { action }) => mcp_cmd::run(action, &cli.opts).await,
+            Some(Command::Skill { action }) => install::run_skill(action),
+            Some(Command::Plugin { action }) => install::run_plugin(action),
             Some(Command::Relay { port }) => relay::run(port).await,
             None if cli.opts.print => run_print(cli.prompt, cli.opts).await,
             None => {

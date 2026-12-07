@@ -13,6 +13,7 @@
 //! then runs `check`. Exit code 0 means the task passed. The stream is parsed
 //! for cost, turns and tool errors.
 //!
+//! A run's `setup` also sees `KODACT_EVAL_KODACT`, the binary under test, to install with it.
 //! `setup` and `check` see `KODACT_EVAL_TASK_DIR`, so checks can use hidden
 //! files (e.g. `$KODACT_EVAL_TASK_DIR/hidden/`) the agent never sees. A check
 //! can also read the run's stream, `../transcript.jsonl` from the workspace;
@@ -423,6 +424,12 @@ fn eval_shell() -> &'static kodact_platform::shell::ShellChoice {
 }
 
 async fn sh(cmd: &str, dir: &Path, task_dir: &Path, timeout: Duration) -> (bool, String) {
+    sh_with(cmd, dir, task_dir, timeout, None).await
+}
+
+/// [`sh`], with `KODACT_EVAL_KODACT` naming the binary under test, for a setup that installs
+/// with it (`"$KODACT_EVAL_KODACT" skill add ...`). Unset when a task is only validated.
+async fn sh_with(cmd: &str, dir: &Path, task_dir: &Path, timeout: Duration, kodact: Option<&Path>) -> (bool, String) {
     let shell = match eval_shell() {
         Ok(s) => s,
         Err(m) => return (false, m.to_string()),
@@ -433,7 +440,11 @@ async fn sh(cmd: &str, dir: &Path, task_dir: &Path, timeout: Duration) -> (bool,
     };
     let mut std_cmd = std_cmd;
     kodact_platform::process::no_window(&mut std_cmd);
-    let child = Command::from(std_cmd)
+    let mut std_cmd = Command::from(std_cmd);
+    if let Some(k) = kodact {
+        std_cmd.env("KODACT_EVAL_KODACT", k);
+    }
+    let child = std_cmd
         .current_dir(dir)
         .env("KODACT_EVAL_TASK_DIR", task_dir)
         // Checks must see the files as they are now, never stale bytecode.
@@ -630,7 +641,14 @@ pub async fn run_task(task: &Task, run: u32, opts: &RunOptions) -> anyhow::Resul
     let task_dir = kodact_platform::path::canonicalize(&task.dir)?;
     sh(init, &ws, &task_dir, Duration::from_secs(60)).await;
     if let Some(setup) = &task.spec.setup {
-        let (ok, out) = sh(setup, &ws, &task_dir, Duration::from_secs(300)).await;
+        let (ok, out) = sh_with(
+            setup,
+            &ws,
+            &task_dir,
+            Duration::from_secs(300),
+            Some(&kodact_platform::path::canonicalize(&opts.kodact).unwrap_or(opts.kodact.clone())),
+        )
+        .await;
         if !ok {
             bail!("setup failed for {}: {out}", task.spec.id);
         }

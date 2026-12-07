@@ -145,7 +145,7 @@ async fn bad_commands_fail_with_exit_1() {
     assert!(err.contains("No background task nope."), "{err}");
     let (code, _, err) = kodact(&e, &api.url, &["-p", "/plugin install x"]).await;
     assert_eq!(code, 1);
-    assert!(err.contains("marketplaces aren't supported"), "{err}");
+    assert!(err.contains("kodact plugin add"), "{err}");
     assert!(api.requests().is_empty());
 
     // A path or a slash inside a name is a prompt, not a command.

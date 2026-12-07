@@ -234,8 +234,10 @@ These rows go past the reference CLI. Each names its pillar from `docs/GOALS.md`
 | `mcp` | done | `mcp::add_list_get_remove` | `serve`, `add`, `add-json`, `remove`, `list`, `get`, `approve` |
 | `doctor` | partial |  | Basic checks only |
 | `config` (get/set/list/add/remove) | partial |  | `list` and `get` only |
+| `plugin` marketplace: `kodact plugin add/list/update/remove`, and `kodact skill add/list/update/remove` | done | `install::a_marketplace_plugin_is_installed_with_only_what_its_entry_lists`, `install::a_skill_from_a_repository_is_reviewed_installed_used_updated_and_removed` | Reads the reference CLI's `.claude-plugin/marketplace.json` (relative, `github`, `url` and `git-subdir` sources; `strict: false` entries) from a repository or folder. Asks first and shows hooks, MCP servers and scripts; records the commit for `update`. KodAct names: `kodact plugin add` installs and adds to `pluginDirs` |
+| `mcp` from the registry: `kodact mcp search`, `kodact mcp install` | done | `install::an_mcp_server_from_the_registry_is_added_without_secrets_in_the_file`, `mcp_cmd::tests::*` | KodAct's own. Hosted endpoint first, else npm, PyPI or container package; a required secret is saved as `${NAME}` from the environment |
 | `agents` (list) | todo | | Background-session management is out |
-| `auth`, `setup-token`, `install`, `update`, `gateway`, `ultrareview`, `attach`, `logs`, `stop`, `rm`, `respawn`, `purge`, `import`, `auto-mode`, `plugin` marketplace | out | | Accounts, cloud, distribution or background-session services |
+| `auth`, `setup-token`, `install`, `update`, `gateway`, `ultrareview`, `attach`, `logs`, `stop`, `rm`, `respawn`, `purge`, `import`, `auto-mode` | out | | Accounts, cloud, distribution or background-session services |
 
 ## Slash commands (C17)
 

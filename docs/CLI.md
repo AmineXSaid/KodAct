@@ -395,6 +395,22 @@ Read-only. The output goes to stdout.
 | `kodact mcp get <name>` | Config (secret values hidden), status, server info and tools |
 | `kodact mcp approve <name>` / `--all` | Trusts servers from this project's `.mcp.json` (local settings) |
 | `kodact mcp serve` | KodAct's built-in tools as an MCP server on stdio |
+| `kodact mcp search <words>` | Searches the MCP registry (`KODACT_MCP_REGISTRY_URL`, else registry.modelcontextprotocol.io): each server's name, version, description and how it runs (hosted, npm, PyPI, container) |
+| `kodact mcp install <registry-name> [--as name] [-s scope] [-e K=V]... [-H "K: V"]... [--package] [--yes]` | Adds a registry server: its hosted endpoint, else (or with `--package`) its npm (`npx`), PyPI (`uvx`) or container (`docker run`) package. Shows what will run and asks first (`--yes` without a terminal). A required value you don't pass with `-e`/`-H` is saved as `${NAME}`, read from your environment when the server starts, so no secret is typed or saved; an optional one is left out |
+
+### `kodact skill ...` and `kodact plugin ...`: install from a repository
+
+| Command | Does |
+| --- | --- |
+| `kodact skill add <source> [--skill name]... [--all] [-s user\|project] [--yes] [--force]` | Installs skills. `<source>` is `owner/repo[/path][@ref]` (GitHub), a git URL, a GitHub link to a folder (`.../tree/<ref>/<path>`) or file, or a local folder. Every `SKILL.md` folder under it is offered; with several, name them with `--skill` or take `--all`. Shows each skill's files, the scripts among them and the tools it may use without asking, and asks first (`--yes` without a terminal). `user` installs to `<config>/skills`, `project` to `.kodact/skills` |
+| `kodact skill list` | Installed skills, by scope, with the repository and commit each came from (or "added by hand") |
+| `kodact skill update [name] [-s scope] [--yes]` | Fetches each installed skill's source again; when its commit moved, lists the files that changed and asks before replacing it |
+| `kodact skill remove <name> [-s scope] [--force]` | Removes a skill `skill add` installed; one added by hand needs `--force` |
+| `kodact plugin add <source> [--plugin name]... [--all] [-s user\|project] [--yes] [--force]` | Installs plugins from a marketplace (`.claude-plugin/marketplace.json` or `.kodact-plugin/marketplace.json`: pick with `--plugin`) or a plugin folder. Shows each plugin's commands, agents, skills, hooks (they run on their own) and MCP servers (what each runs), and asks first. An entry that describes its plugin itself (`strict: false`) gets only the skills, commands and agents it lists. Installs to `<config>/plugins/<name>` or `.kodact/plugins/<name>` and adds it to that scope's `pluginDirs` |
+| `kodact plugin list` / `update [name]` / `remove <name>` | As for skills; `remove` also takes it out of `pluginDirs` |
+
+A repository is cloned at one commit (`git` is needed); the commit and source are recorded
+in `.kodact-source.json` beside what was installed. Links in a source are not copied.
 
 **Config shapes:**
 - `{"command": "...", "args": [...], "env": {...}}`

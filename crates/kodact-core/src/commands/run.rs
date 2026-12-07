@@ -245,7 +245,7 @@ pub async fn execute(d: &mut Driver, text: &str) -> Exec {
         Builtin::ReleaseNotes => ok(release_notes()),
         Builtin::Plugin => match args {
             "" | "list" => ok(plugins(d)),
-            _ => err("Plugin marketplaces aren't supported. Load a plugin directory with --plugin-dir or the pluginDirs setting."),
+            _ => err("Install plugins from the shell: `kodact plugin add <owner/repo>` (a marketplace or a plugin), then /reload-plugins. A folder loads with --plugin-dir or the pluginDirs setting."),
         },
         Builtin::Subtask => subtask(d, args),
         Builtin::Model => super::settings::model(d, args).await,
@@ -428,7 +428,7 @@ fn release_notes() -> String {
 
 fn plugins(d: &Driver) -> String {
     if d.catalog.plugins.is_empty() {
-        return "No plugins loaded. Load one with --plugin-dir <dir> or the pluginDirs setting.".into();
+        return "No plugins loaded. Install one with `kodact plugin add <owner/repo>`, or load a folder with --plugin-dir <dir> or the pluginDirs setting.".into();
     }
     let mut s = String::from("Plugins:\n");
     for p in &d.catalog.plugins {
