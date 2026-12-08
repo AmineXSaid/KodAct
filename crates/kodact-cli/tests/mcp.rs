@@ -176,3 +176,87 @@ async fn project_servers_wait_for_approval() {
     let init: Value = serde_json::from_str(out.lines().next().unwrap()).unwrap();
     assert_eq!(init["mcp_servers"], json!([]));
 }
+
+/// Send a control request and return its answer.
+async fn control(h: &mut Host, id: &str, request: Value) -> Value {
+    h.send(json!({"type": "control_request", "request_id": id, "request": request})).await;
+    h.until(|v| v["type"] == "control_response" && v["response"]["request_id"] == id).await["response"].clone()
+}
+
+/// A host adds an MCP server while the session runs (`mcp_set_servers`), the model uses its
+/// tool in the next turn, and leaving it out of the next list stops it. A configured server's
+/// name can't be taken, and a bad config is refused.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn host_adds_an_mcp_server_and_uses_it() {
+    let e = env();
+    std::fs::write(e.cwd.join("notes.txt"), "HOST-SERVER-READ-OK").unwrap();
+    std::fs::create_dir_all(e.cwd.join(".kodact")).unwrap();
+    std::fs::write(
+        e.cwd.join(".kodact/settings.local.json"),
+        json!({"mcpServers": {"configured": self_server()}}).to_string(),
+    )
+    .unwrap();
+    let api = MockApi::start(vec![
+        MockTurn::tool("mcp__ide__Read", json!({"file_path": e.cwd.join("notes.txt")})),
+        MockTurn::text("read it"),
+        MockTurn::text("again"),
+    ])
+    .await;
+    let mut h = Host::spawn(command(
+        &kodact_bin(),
+        &e.cwd,
+        &e.home,
+        &api.url,
+        &[
+            "-p",
+            "--input-format",
+            "stream-json",
+            "--output-format",
+            "stream-json",
+            "--verbose",
+            "--permission-mode",
+            "bypassPermissions",
+            "--allow-dangerously-skip-permissions",
+        ],
+    ));
+    control(&mut h, "i", json!({"subtype": "initialize"})).await;
+
+    let bad = control(&mut h, "b", json!({"subtype": "mcp_set_servers", "servers": {"x": {"type": "http"}}})).await;
+    assert_eq!(bad["subtype"], "error", "{bad}");
+    let r = control(
+        &mut h,
+        "s",
+        json!({"subtype": "mcp_set_servers", "servers": {"ide": self_server(), "configured": self_server()}}),
+    )
+    .await;
+    assert_eq!(r["subtype"], "success", "{r}");
+    assert_eq!(r["response"]["added"], json!(["ide"]), "{r}");
+    assert!(r["response"]["errors"]["configured"].as_str().unwrap().contains("already"), "{r}");
+    let st = control(&mut h, "st", json!({"subtype": "mcp_status"})).await;
+    let ide = st["response"]["mcpServers"].as_array().unwrap().iter().find(|s| s["name"] == "ide").cloned().unwrap();
+    assert_eq!((ide["status"].as_str(), ide["scope"].as_str()), (Some("connected"), Some("dynamic")), "{st}");
+
+    h.send_user("read the notes").await;
+    let tr = h.until(|v| v["type"] == "user").await;
+    assert!(tr.to_string().contains("HOST-SERVER-READ-OK"), "{tr}");
+    h.until_type("result").await;
+    assert!(api.requests()[0].to_string().contains("mcp__ide__Read"), "the tool was not offered");
+
+    let r = control(&mut h, "s2", json!({"subtype": "mcp_set_servers", "servers": {}})).await;
+    assert_eq!(r["response"]["removed"], json!(["ide"]), "{r}");
+    let st = control(&mut h, "st2", json!({"subtype": "mcp_status"})).await;
+    let names: Vec<&str> =
+        st["response"]["mcpServers"].as_array().unwrap().iter().filter_map(|s| s["name"].as_str()).collect();
+    assert_eq!(names, ["configured"], "{st}");
+    // Its tools are gone from the next request.
+    h.send_user("again").await;
+    h.until_type("result").await;
+    let last = api.requests().last().unwrap()["tools"].to_string();
+    assert!(
+        !last.contains("mcp__ide__Read") && last.contains("mcp__configured__Read"),
+        "the removed server's tools are still offered"
+    );
+    h.close_stdin();
+    let (code, _) = h.wait().await;
+    assert_eq!(code, 0);
+}

@@ -158,7 +158,8 @@ async fn failures_are_reported_not_fatal() {
         warnings: vec![],
     };
     let m = McpManager::connect(&resolved, &opts).await;
-    let st: Vec<(&str, Status)> = m.servers.iter().map(|s| (s.name.as_str(), s.status())).collect();
+    let list = m.servers();
+    let st: Vec<(&str, Status)> = list.iter().map(|s| (s.name.as_str(), s.status())).collect();
     assert!(matches!(&st[0].1, Status::Failed(e) if e.contains("could not start `/no/such/binary`")), "{st:?}");
     assert!(matches!(&st[1].1, Status::Failed(e) if e.contains("fatal: bad token")), "stderr is shown: {st:?}");
     assert!(matches!(&st[2].1, Status::Failed(e) if e.contains("KODACT_TEST_SURELY_UNSET_VAR")), "{st:?}");
@@ -433,7 +434,7 @@ async fn servers_turn_off_on_and_reconnect() {
     let visible = |tools: &[Arc<dyn kodact_tools::Tool>]| {
         tools.iter().filter(|t| t.is_enabled()).map(|t| t.name().to_string()).collect::<Vec<_>>()
     };
-    let pid = |mm: &McpManager| mm.servers[0].client().unwrap().server_info["version"].as_str().unwrap().to_string();
+    let pid = |mm: &McpManager| mm.servers()[0].client().unwrap().server_info["version"].as_str().unwrap().to_string();
     assert_eq!(visible(&tools), ["mcp__flip__alpha", "mcp__flip__beta"]);
     let first = pid(&m);
 

@@ -184,6 +184,9 @@ pub enum Input {
     },
     /// An MCP server was reconnected, enabled or disabled: refresh what the session derives from them.
     McpChanged,
+    /// `apply_flag_settings` or `update_settings` chose an output style: the system prompt is
+    /// rebuilt before the next turn.
+    OutputStyle(String),
     Eof,
 }
 
@@ -205,6 +208,31 @@ pub struct ControlContext {
     pub host_hooks: kodact_hooks::HostHooks,
     /// Numbers `hook_callback` requests.
     pub hook_counter: Arc<AtomicU64>,
+    /// The settings files as loaded at launch (and as `update_settings` changed them).
+    pub settings: Mutex<kodact_config::LoadedSettings>,
+    /// The host's flag layer (`apply_flag_settings`): above every file but managed policy, kept
+    /// only for this process.
+    pub flag: Mutex<serde_json::Map<String, Value>>,
+    /// How the session was launched: `list_permission_rules` re-reads the rule files with it.
+    pub launch: kodact_core::LaunchOptions,
+    /// The project's settings folder, for `update_settings` to `localSettings`.
+    pub project_dir: std::path::PathBuf,
+}
+
+/// Keys `apply_flag_settings` checks before it stores anything; any other key is kept as given.
+fn check_flag_setting(key: &str, value: &Value) -> Result<(), String> {
+    let ok = match key {
+        _ if value.is_null() => true,
+        "effortLevel" => value.as_str().is_some_and(|e| kodact_engine::request::EFFORT_LEVELS.contains(&e)),
+        "model" | "outputStyle" => value.is_string(),
+        "ultracode" | "fastMode" | "alwaysThinkingEnabled" => value.is_boolean(),
+        _ => true,
+    };
+    if ok {
+        Ok(())
+    } else {
+        Err(format!("invalid value for {key}: {value}"))
+    }
 }
 
 impl ControlContext {
@@ -247,6 +275,137 @@ impl ControlContext {
             out.line(&SdkMessage::Result(Box::new(msg)));
         });
         self.tasks.lock().unwrap().push(task);
+    }
+
+    /// The settings the session runs with: every file layer, then the flag layer, whose
+    /// top-level keys replace the files' (as the SDK's `applyFlagSettings` documents).
+    fn effective_settings(&self) -> Value {
+        let mut merged = self.settings.lock().unwrap().merged.clone();
+        if !merged.is_object() {
+            merged = json!({});
+        }
+        let obj = merged.as_object_mut().unwrap();
+        for (k, v) in self.flag.lock().unwrap().iter() {
+            obj.insert(k.clone(), v.clone());
+        }
+        // Managed policy is above the flag layer.
+        if let Some(Value::Object(m)) = self.settings.lock().unwrap().managed() {
+            for (k, v) in m {
+                obj.insert(k.clone(), v.clone());
+            }
+        }
+        merged
+    }
+
+    /// `get_settings`: what each layer holds, the merged result, and what the next request uses.
+    fn get_settings(&self) -> Value {
+        let loaded = self.settings.lock().unwrap().clone();
+        let mut sources: Vec<Value> = loaded
+            .layers
+            .iter()
+            .map(|l| json!({"source": l.source.as_str(), "path": l.path, "settings": l.value}))
+            .collect();
+        let flag = self.flag.lock().unwrap().clone();
+        if !flag.is_empty() {
+            sources.push(json!({"source": "flagSettings", "path": null, "settings": flag}));
+        }
+        let rt = self.live.handle().runtime();
+        let effort = rt.effort.filter(|e| kodact_engine::request::EFFORT_LEVELS.contains(&e.as_str()));
+        json!({
+            "effective": self.effective_settings(),
+            "sources": sources,
+            "applied": {
+                "model": rt.model,
+                "effort": effort,
+                "ultracode": flag.get("ultracode").and_then(Value::as_bool).unwrap_or(false),
+            },
+            "errors": loaded.errors,
+        })
+    }
+
+    /// `apply_flag_settings`: merge into the flag layer (`null` clears a key) and switch the
+    /// running session at once. Nothing is stored when any value is invalid.
+    fn apply_flag_settings(
+        &self,
+        settings: &serde_json::Map<String, Value>,
+        tx: &mpsc::UnboundedSender<Input>,
+    ) -> Result<(), String> {
+        for (k, v) in settings {
+            check_flag_setting(k, v)?;
+        }
+        let handle = self.live.handle();
+        {
+            let mut flag = self.flag.lock().unwrap();
+            for (k, v) in settings {
+                if v.is_null() {
+                    flag.remove(k);
+                } else {
+                    flag.insert(k.clone(), v.clone());
+                }
+            }
+        }
+        let file = |key: &str| self.settings.lock().unwrap().merged.get(key).cloned();
+        for (k, v) in settings {
+            match k.as_str() {
+                // Cleared: back to the files' value, or the model's default.
+                "effortLevel" => handle.set_effort(
+                    v.as_str().or(file("effortLevel").as_ref().and_then(Value::as_str)).map(str::to_string),
+                ),
+                "model" => {
+                    handle.set_model(v.as_str().or(file("model").as_ref().and_then(Value::as_str)).unwrap_or("default"))
+                }
+                // Ultracode runs at the highest effort below max; off keeps the current effort.
+                "ultracode" if v.as_bool() == Some(true) => handle.set_effort(Some("xhigh".into())),
+                "fastMode" => handle.set_fast(v.as_bool().unwrap_or(false)),
+                "alwaysThinkingEnabled" => {
+                    handle.set_max_thinking_tokens(if v.as_bool() == Some(false) { Some(0) } else { None })
+                }
+                "outputStyle" => {
+                    let name = v
+                        .as_str()
+                        .map(str::to_string)
+                        .or(file("outputStyle").and_then(|v| v.as_str().map(str::to_string)));
+                    let _ = tx.send(Input::OutputStyle(name.unwrap_or_else(|| "default".into())));
+                }
+                _ => {}
+            }
+        }
+        Ok(())
+    }
+
+    /// `update_settings`: write the project's local settings file, then apply. Only `outputStyle`,
+    /// a string, as the SDK documents; deleting is not supported.
+    fn update_settings(&self, b: &ControlRequestBody, tx: &mpsc::UnboundedSender<Input>) -> Result<(), String> {
+        if b.get_str("source") != Some("localSettings") {
+            return Err(format!("update_settings writes only localSettings, not {:?}", b.data.get("source")));
+        }
+        let Some(settings) = b.data.get("settings").and_then(Value::as_object) else {
+            return Err("settings must be an object".into());
+        };
+        for (k, v) in settings {
+            if k != "outputStyle" {
+                return Err(format!("update_settings cannot write {k}"));
+            }
+            if !v.is_string() {
+                return Err(format!("{k} must be a string"));
+            }
+        }
+        let path = kodact_config::project_dir(&self.project_dir).join("settings.local.json");
+        for (k, v) in settings {
+            kodact_config::write_setting(&path, &[k.as_str()], v.clone())
+                .map_err(|e| format!("{}: {e}", path.display()))?;
+            self.settings.lock().unwrap().apply(
+                kodact_config::SettingSource::Local,
+                &path,
+                &[k.as_str()],
+                Some(v.clone()),
+            );
+            // A flag value would still win over the file; the write is what the host asked for.
+            if !self.flag.lock().unwrap().contains_key(k) {
+                let _ = tx.send(Input::OutputStyle(v.as_str().unwrap_or("default").to_string()));
+            }
+        }
+        Ok(())
     }
 
     /// Handle one control request from the host.
@@ -319,6 +478,23 @@ impl ControlContext {
                 self.live.handle().set_max_thinking_tokens(n);
                 self.answer(id, Ok(None));
             }
+            "list_permission_rules" => {
+                let handle = self.live.handle();
+                let state = kodact_core::rules::rules_state(&self.launch, &mut handle.permissions.write().unwrap());
+                self.answer(id, Ok(Some(json!({"state": state}))))
+            }
+            "get_settings" => self.answer(id, Ok(Some(self.get_settings()))),
+            "apply_flag_settings" => {
+                let r = match b.data.get("settings").and_then(Value::as_object) {
+                    Some(settings) => self.apply_flag_settings(settings, tx),
+                    None => Err("settings must be an object".into()),
+                };
+                self.answer(id, r.map(|()| None));
+            }
+            "update_settings" => {
+                let r = self.update_settings(b, tx);
+                self.answer(id, r.map(|()| None));
+            }
             "mcp_status" => {
                 let servers = self.mcp.as_ref().map(|m| m.status_json()).unwrap_or_else(|| json!([]));
                 self.answer(id, Ok(Some(json!({"mcpServers": servers}))))
@@ -339,6 +515,33 @@ impl ControlContext {
                     }
                     Err(e) => self.answer(id, Ok(Some(json!({"canRewind": false, "error": e})))),
                 }
+            }
+            // The host's own servers: started, restarted or stopped to match the list it sends.
+            "mcp_set_servers" => {
+                let Some(m) = self.mcp.clone() else {
+                    return self.answer(id, Err("MCP is not available in this session".into()));
+                };
+                let Some(list) = b.data.get("servers").and_then(Value::as_object) else {
+                    return self.answer(id, Err("servers must be an object".into()));
+                };
+                let mut wanted = vec![];
+                for (name, v) in list {
+                    // SDK servers live in the host's own process: it calls them directly.
+                    if v.get("type").and_then(Value::as_str) == Some("sdk") {
+                        return self.answer(id, Err(format!("{name}: sdk servers are not supported")));
+                    }
+                    match kodact_mcp::config::parse_server(v) {
+                        Ok(c) => wanted.push((name.clone(), c)),
+                        Err(e) => return self.answer(id, Err(format!("{name}: {e}"))),
+                    }
+                }
+                let (out, tx, id) = (self.out.clone(), tx.clone(), id.to_string());
+                let task = tokio::spawn(async move {
+                    let result = m.set_servers(wanted).await;
+                    let _ = tx.send(Input::McpChanged);
+                    out.line(&SdkMessage::success(&id, Some(result)));
+                });
+                self.tasks.lock().unwrap().push(task);
             }
             "mcp_reconnect" | "mcp_toggle" => {
                 let Some(m) = self.mcp.clone() else {

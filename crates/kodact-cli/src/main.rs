@@ -306,6 +306,7 @@ async fn run_print(cli_prompt: Option<String>, o: Opts) -> Result<i32, Fail> {
     // Filled by the host's `initialize`; every engine built from `lo` shares it.
     let host_hooks = lo.host_hooks.clone();
     let rebuild = (lo.clone(), sink.clone(), prompter.clone());
+    let launch = lo.clone();
     let mut session = match build_session(lo, sink, prompter) {
         Ok(s) => s,
         Err(e) => {
@@ -384,6 +385,10 @@ async fn run_print(cli_prompt: Option<String>, o: Opts) -> Result<i32, Fail> {
             view: driver.view(),
             host_hooks,
             hook_counter: Default::default(),
+            settings: Mutex::new(driver.info.settings.clone()),
+            launch: launch.clone(),
+            flag: Default::default(),
+            project_dir: driver.info.cwd.clone(),
         });
         control = Some(ctx.clone());
         tokio::spawn(host::read_stdin(ctx, tx));
@@ -512,6 +517,11 @@ async fn run_print(cli_prompt: Option<String>, o: Opts) -> Result<i32, Fail> {
                 }
                 Some(Input::SystemPrompt { replace, append }) => driver.set_system_prompt(replace, append),
                 Some(Input::McpChanged) => driver.refresh_mcp(),
+                Some(Input::OutputStyle(name)) => {
+                    if let Err(e) = kodact_core::commands::set_output_style(&mut driver, &name) {
+                        tracing::warn!("output style: {e}");
+                    }
+                }
                 Some(Input::Eof) | None => closed = true,
             }
         }
@@ -626,6 +636,26 @@ fn use_tui(o: &Opts, t: term::Term) -> bool {
         .map(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "0" | "false" | "off" | "no"))
         .unwrap_or(false);
     t.stdin_tty && t.stdout_tty && !o.no_tui && !env_off
+}
+
+/// `kodact edit-permission-rules --json`: one rule edit on stdin, `{ok, warnings, stored}` on
+/// stdout; a refusal is the message on stderr and exit code 1.
+fn edit_permission_rules() -> Result<i32, Fail> {
+    let mut text = String::new();
+    std::io::Read::read_to_string(&mut std::io::stdin(), &mut text).map_err(|e| Fail::usage(e.to_string()))?;
+    let edit: serde_json::Value =
+        serde_json::from_str(&text).map_err(|e| Fail::usage(format!("the edit is not JSON: {e}")))?;
+    let cwd = std::env::current_dir().map_err(|e| Fail::usage(e.to_string()))?;
+    match kodact_core::rules::edit_rules(&edit, &cwd) {
+        Ok(v) => {
+            println!("{v}");
+            Ok(exit::OK)
+        }
+        Err(e) => {
+            eprintln!("Error: {e}");
+            Ok(1)
+        }
+    }
 }
 
 async fn run_doctor(probe: bool) -> Result<i32, Fail> {
@@ -775,6 +805,7 @@ fn main() {
             Some(Command::Skill { action }) => install::run_skill(action),
             Some(Command::Plugin { action }) => install::run_plugin(action),
             Some(Command::Relay { port }) => relay::run(port).await,
+            Some(Command::EditPermissionRules { json: _ }) => edit_permission_rules(),
             None if cli.opts.print => run_print(cli.prompt, cli.opts).await,
             None => {
                 let t = term::get();

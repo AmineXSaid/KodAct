@@ -16,7 +16,7 @@ use kodact_tools::Tool;
 use serde_json::{json, Value};
 
 use crate::client::{ConnectOptions, McpClient, ToolInfo};
-use crate::config::{self, NamedServer, Resolved, Scope};
+use crate::config::{self, NamedServer, Resolved, Scope, ServerConfig};
 use crate::tools::{tool_name, ListResources, McpTool, ReadResource};
 
 #[derive(Debug, Clone, PartialEq)]
@@ -187,7 +187,8 @@ impl ServerEntry {
 
 #[derive(Default)]
 pub struct McpManager {
-    pub servers: Vec<Arc<ServerEntry>>,
+    /// Every server: the configured ones, then any a host set (`mcp_set_servers`).
+    servers: RwLock<Vec<Arc<ServerEntry>>>,
     /// How the servers were connected; restarts use the same.
     opts: Option<ConnectOptions>,
     /// Set by [`McpManager::shutdown`]: a restart that ends later stops its server at once.
@@ -215,7 +216,7 @@ async fn start(s: &NamedServer, opts: &ConnectOptions) -> Result<(McpClient, Vec
 /// `disabledMcpjsonServers` in the launch project's local settings.
 /// `--mcp-config` and plugin servers are chosen per run: nothing is saved.
 fn save(s: &NamedServer, opts: &ConnectOptions, disable: bool) -> std::io::Result<Option<PathBuf>> {
-    if s.scope == Scope::Flag {
+    if matches!(s.scope, Scope::Flag | Scope::Dynamic) {
         return Ok(None);
     }
     let file = kodact_config::project_dir(&opts.cwd).join("settings.local.json");
@@ -260,12 +261,17 @@ impl McpManager {
             let state = ServerState::off(Status::Skipped(s.reason.clone()));
             servers.push(Arc::new(ServerEntry::new(s.name.clone(), scope, transport, s.config.clone(), state)));
         }
-        McpManager { servers, opts: Some(opts.clone()), closed: AtomicBool::new(false) }
+        McpManager { servers: RwLock::new(servers), opts: Some(opts.clone()), closed: AtomicBool::new(false) }
+    }
+
+    /// Every server, configured or set by a host, in order.
+    pub fn servers(&self) -> Vec<Arc<ServerEntry>> {
+        self.servers.read().unwrap().clone()
     }
 
     /// The connected servers' clients.
     pub fn clients(&self) -> Vec<Arc<McpClient>> {
-        self.servers.iter().filter_map(|s| s.client()).collect()
+        self.servers().iter().filter_map(|s| s.client()).collect()
     }
 
     /// A tool object for every tool a server has listed (hidden while it is
@@ -273,7 +279,7 @@ impl McpManager {
     /// resources).
     pub fn tools(&self) -> Vec<Arc<dyn Tool>> {
         let mut out: Vec<Arc<dyn Tool>> = vec![];
-        for s in &self.servers {
+        for s in &self.servers() {
             let list = {
                 let mut st = s.state.write().unwrap();
                 st.offered = st.tools.iter().map(|t| tool_name(&s.name, &t.name)).collect();
@@ -282,7 +288,7 @@ impl McpManager {
             out.extend(list.into_iter().map(|t| Arc::new(McpTool::new(s.clone(), t)) as Arc<dyn Tool>));
         }
         // Servers that could offer resources: any with a config (a disabled one may come back).
-        let servers: Vec<Arc<ServerEntry>> = self.servers.iter().filter(|s| s.config.is_some()).cloned().collect();
+        let servers: Vec<Arc<ServerEntry>> = self.servers().iter().filter(|s| s.config.is_some()).cloned().collect();
         if !servers.is_empty() {
             out.push(Arc::new(ListResources { servers: servers.clone() }));
             out.push(Arc::new(ReadResource { servers }));
@@ -292,7 +298,7 @@ impl McpManager {
 
     /// Slash-command names of every connected server's prompts: `mcp__<server>__<prompt>`.
     pub fn prompt_names(&self) -> Vec<String> {
-        self.servers
+        self.servers()
             .iter()
             .filter(|s| s.status() == Status::Connected)
             .flat_map(|s| {
@@ -308,7 +314,7 @@ impl McpManager {
     /// Run `/mcp__<server>__<prompt> args`: the prompt's messages as one text. Arguments
     /// fill the prompt's declared arguments in order; the last one takes the rest.
     pub async fn get_prompt(&self, command: &str, args: &str) -> Option<Result<String, String>> {
-        for s in &self.servers {
+        for s in &self.servers() {
             let Some(c) = s.client() else { continue };
             for p in &s.prompts() {
                 let Some(name) = p.get("name").and_then(Value::as_str) else { continue };
@@ -356,13 +362,13 @@ impl McpManager {
 
     /// `[{name, status}]` for `system/init` and `mcp_status`.
     pub fn status(&self) -> Vec<(String, String)> {
-        self.servers.iter().map(|s| (s.name.clone(), s.status().as_str().to_string())).collect()
+        self.servers().iter().map(|s| (s.name.clone(), s.status().as_str().to_string())).collect()
     }
 
     /// The `mcp_status` control response's `mcpServers` list.
     pub fn status_json(&self) -> Value {
         json!(self
-            .servers
+            .servers()
             .iter()
             .map(|s| {
                 let st = s.snapshot();
@@ -382,7 +388,7 @@ impl McpManager {
     /// Server instructions for the system prompt, from connected servers only.
     pub fn instructions(&self) -> Option<String> {
         let parts: Vec<String> = self
-            .servers
+            .servers()
             .iter()
             .filter_map(|s| {
                 let c = s.client()?;
@@ -395,7 +401,7 @@ impl McpManager {
 
     /// Warnings for the person: servers that failed or were skipped.
     pub fn warnings(&self) -> Vec<String> {
-        self.servers
+        self.servers()
             .iter()
             .filter_map(|s| match s.status() {
                 Status::Failed(e) => Some(format!("MCP server {} failed to start: {e}", s.name)),
@@ -408,12 +414,13 @@ impl McpManager {
     /// The servers `target` names: one by name, or all of them for `all`.
     fn find(&self, target: &str) -> Result<Vec<Arc<ServerEntry>>, String> {
         if target == "all" {
-            return Ok(self.servers.clone());
+            return Ok(self.servers());
         }
-        if let Some(s) = self.servers.iter().find(|s| s.name == target) {
+        if let Some(s) = self.servers().iter().find(|s| s.name == target) {
             return Ok(vec![s.clone()]);
         }
-        let names: Vec<&str> = self.servers.iter().map(|s| s.name.as_str()).collect();
+        let list = self.servers();
+        let names: Vec<&str> = list.iter().map(|s| s.name.as_str()).collect();
         Err(if names.is_empty() {
             format!("No MCP server named {target:?}: none are configured.")
         } else {
@@ -497,9 +504,80 @@ impl McpManager {
         Ok(outcome(s, false, saved))
     }
 
+    /// `mcp_set_servers`: make `wanted` the host's servers. A new name is started, a changed
+    /// config is restarted, and a host server left out is stopped; configured servers are
+    /// never touched, and a host server can't take a configured one's name.
+    /// Returns `{added, removed, errors}` (the SDK's `McpSetServersResult`).
+    pub async fn set_servers(&self, wanted: Vec<(String, ServerConfig)>) -> Value {
+        let Some(opts) = self.opts.clone() else {
+            return json!({"added": [], "removed": [], "errors": {"*": "MCP servers can't be started here."}});
+        };
+        let mut errors = serde_json::Map::new();
+        let current = self.servers();
+        let host = |s: &&Arc<ServerEntry>| s.config.as_ref().is_some_and(|c| c.scope == Scope::Dynamic);
+        // Stopped: host servers no longer wanted, or wanted with another config.
+        let mut stop: Vec<Arc<ServerEntry>> = vec![];
+        let mut start_list: Vec<NamedServer> = vec![];
+        let named: Vec<String> = wanted.iter().map(|(n, _)| n.clone()).collect();
+        for (name, config) in wanted {
+            match current.iter().find(|s| s.name == name) {
+                Some(s) if !host(&s) => {
+                    errors.insert(name.clone(), json!(format!("{name} is already a configured MCP server")));
+                }
+                Some(s) if s.config.as_ref().is_some_and(|c| c.config == config) => {}
+                found => {
+                    if let Some(s) = found {
+                        stop.push(s.clone());
+                    }
+                    start_list.push(NamedServer { name, scope: Scope::Dynamic, config });
+                }
+            }
+        }
+        // A host server whose name the request leaves out is stopped.
+        let mut removed = vec![];
+        for s in current.iter().filter(host) {
+            if !named.contains(&s.name) {
+                stop.push(s.clone());
+                removed.push(s.name.clone());
+            }
+        }
+        for s in &stop {
+            let client = {
+                let mut st = s.state.write().unwrap();
+                st.status = Status::Skipped("removed by the host".into());
+                st.client.take()
+            };
+            if let Some(c) = client {
+                c.close().await;
+            }
+        }
+        let started = futures::future::join_all(start_list.iter().map(|n| {
+            let opts = opts.clone();
+            async move {
+                let state = match start(n, &opts).await {
+                    Ok((c, tools, prompts)) => ServerState::connected(c, tools, prompts),
+                    Err(e) => ServerState::off(Status::Failed(e)),
+                };
+                ServerEntry::new(n.name.clone(), n.scope.as_str(), n.config.transport(), Some(n.clone()), state)
+            }
+        }))
+        .await;
+        let mut added = vec![];
+        let mut list = self.servers.write().unwrap();
+        list.retain(|s| !stop.iter().any(|x| Arc::ptr_eq(x, s)));
+        for entry in started {
+            if let Status::Failed(e) = entry.status() {
+                errors.insert(entry.name.clone(), json!(e));
+            }
+            added.push(entry.name.clone());
+            list.push(Arc::new(entry));
+        }
+        json!({"added": added, "removed": removed, "errors": errors})
+    }
+
     pub async fn shutdown(&self) {
         self.closed.store(true, Ordering::SeqCst);
-        for s in &self.servers {
+        for s in &self.servers() {
             let client = s.state.write().unwrap().client.take();
             if let Some(c) = client {
                 c.close().await;

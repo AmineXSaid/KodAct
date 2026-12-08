@@ -391,7 +391,7 @@ pub(super) fn doctor_checks(d: &Driver) -> Vec<crate::doctor::Check> {
             note: false,
             ok: failed.is_empty(),
             name: "mcp",
-            detail: if failed.is_empty() { format!("{} server(s) fine", m.servers.len()) } else { failed.join("; ") },
+            detail: if failed.is_empty() { format!("{} server(s) fine", m.servers().len()) } else { failed.join("; ") },
         });
     }
     let model = d.handle().model();

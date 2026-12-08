@@ -1055,3 +1055,202 @@ async fn http_hook_from_settings_blocks_a_tool_call() {
     assert!(seen.lock().unwrap().iter().any(|r| r.contains(r#""tool_name":"Bash""#)), "the hook was never called");
     assert!(api.requests()[1].to_string().contains("HTTP-GUARD said no"), "the reason did not reach the model");
 }
+
+/// Send a control request and return its answer (`control_response`).
+async fn control(h: &mut Host, id: &str, request: Value) -> Value {
+    h.send(json!({"type": "control_request", "request_id": id, "request": request})).await;
+    h.until(|v| v["type"] == "control_response" && v["response"]["request_id"] == id).await["response"].clone()
+}
+
+/// A host changes effort mid-session through the flag layer (`apply_flag_settings`), reads it back
+/// with `get_settings`, and clears it to fall back to the user's settings file. The model's next
+/// requests carry each effort; an invalid level is refused and changes nothing.
+#[tokio::test]
+async fn host_changes_effort_mid_session() {
+    let e = env();
+    std::fs::create_dir_all(e.home.join(".kodact")).unwrap();
+    std::fs::write(e.home.join(".kodact/settings.json"), r#"{"effortLevel": "low"}"#).unwrap();
+    let api = MockApi::start(vec![MockTurn::text("one"), MockTurn::text("two"), MockTurn::text("three")]).await;
+    let mut h =
+        Host::spawn(command(&kodact_bin(), &e.cwd, &e.home, &api.url, &stream_args(&["--model", "claude-opus-4-7"])));
+    control(&mut h, "i", json!({"subtype": "initialize"})).await;
+    h.send_user("first").await;
+    h.until_type("result").await;
+
+    let r = control(&mut h, "a", json!({"subtype": "apply_flag_settings", "settings": {"effortLevel": "high"}})).await;
+    assert_eq!(r["subtype"], "success", "{r}");
+    let s = control(&mut h, "g", json!({"subtype": "get_settings"})).await;
+    assert_eq!(s["response"]["applied"]["effort"], "high", "{s}");
+    assert_eq!(s["response"]["effective"]["effortLevel"], "high");
+    let sources: Vec<&str> =
+        s["response"]["sources"].as_array().unwrap().iter().map(|l| l["source"].as_str().unwrap()).collect();
+    assert_eq!(sources, ["userSettings", "flagSettings"]);
+
+    let bad =
+        control(&mut h, "b", json!({"subtype": "apply_flag_settings", "settings": {"effortLevel": "huge"}})).await;
+    assert_eq!(bad["subtype"], "error", "{bad}");
+    h.send_user("second").await;
+    h.until_type("result").await;
+
+    control(&mut h, "c", json!({"subtype": "apply_flag_settings", "settings": {"effortLevel": null}})).await;
+    let s = control(&mut h, "g2", json!({"subtype": "get_settings"})).await;
+    assert_eq!(s["response"]["applied"]["effort"], "low", "{s}");
+    h.send_user("third").await;
+    h.until_type("result").await;
+
+    let efforts: Vec<Value> = api.requests().iter().map(|r| r["output_config"]["effort"].clone()).collect();
+    assert_eq!(efforts, [json!("low"), json!("high"), json!("low")]);
+    h.close_stdin();
+    let (code, _) = h.wait().await;
+    assert_eq!(code, 0);
+}
+
+/// `update_settings` writes the project's local settings file (only `outputStyle`, as the SDK
+/// documents) and the next request runs with that style; other keys are refused.
+#[tokio::test]
+async fn host_writes_output_style_to_local_settings() {
+    let e = env();
+    std::fs::create_dir_all(e.cwd.join(".kodact/output-styles")).unwrap();
+    std::fs::write(
+        e.cwd.join(".kodact/output-styles/terse.md"),
+        "---\nname: terse\ndescription: short\n---\nANSWER-IN-ONE-LINE-STYLE",
+    )
+    .unwrap();
+    let api = MockApi::start(vec![MockTurn::text("ok")]).await;
+    let mut h = Host::spawn(command(&kodact_bin(), &e.cwd, &e.home, &api.url, &stream_args(&[])));
+    control(&mut h, "i", json!({"subtype": "initialize"})).await;
+    let bad = control(
+        &mut h,
+        "x",
+        json!({"subtype": "update_settings", "source": "localSettings", "settings": {"effortLevel": "low"}}),
+    )
+    .await;
+    assert_eq!(bad["subtype"], "error", "{bad}");
+    let r = control(
+        &mut h,
+        "u",
+        json!({"subtype": "update_settings", "source": "localSettings", "settings": {"outputStyle": "terse"}}),
+    )
+    .await;
+    assert_eq!(r["subtype"], "success", "{r}");
+    let file: Value =
+        serde_json::from_str(&std::fs::read_to_string(e.cwd.join(".kodact/settings.local.json")).unwrap()).unwrap();
+    assert_eq!(file, json!({"outputStyle": "terse"}));
+    h.send_user("hi").await;
+    h.until_type("result").await;
+    assert!(api.requests()[0].to_string().contains("ANSWER-IN-ONE-LINE-STYLE"), "the style did not reach the model");
+    h.close_stdin();
+    let (code, _) = h.wait().await;
+    assert_eq!(code, 0);
+}
+
+/// Run `kodact edit-permission-rules --json` as an IDE does: the edit on stdin.
+async fn edit_rules(e: &Env, api: &str, edit: Value) -> (i32, String, String) {
+    use tokio::io::AsyncWriteExt;
+    let mut c = command(&kodact_bin(), &e.cwd, &e.home, api, &["edit-permission-rules", "--json"]);
+    c.stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped());
+    let mut child = c.spawn().unwrap();
+    child.stdin.take().unwrap().write_all(edit.to_string().as_bytes()).await.unwrap();
+    let out = child.wait_with_output().await.unwrap();
+    (
+        out.status.code().unwrap_or(-1),
+        String::from_utf8_lossy(&out.stdout).into_owned(),
+        String::from_utf8_lossy(&out.stderr).into_owned(),
+    )
+}
+
+fn listed(state: &Value) -> Vec<(String, String, String)> {
+    state["rules"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| {
+            (
+                r["behavior"].as_str().unwrap().into(),
+                r["source"].as_str().unwrap().into(),
+                r["rule"].as_str().unwrap().into(),
+            )
+        })
+        .collect()
+}
+
+/// A host lists the session's rules with where each comes from; an IDE saves a rule with
+/// `edit-permission-rules`, the running session lists it and lets the call it allows run
+/// unasked; removing it takes it away again. A bad edit is refused and writes nothing.
+#[tokio::test]
+async fn host_lists_rules_by_source() {
+    let e = env();
+    std::fs::create_dir_all(e.home.join(".kodact")).unwrap();
+    std::fs::write(e.home.join(".kodact/settings.json"), r#"{"permissions": {"allow": ["Bash(ls *)"]}}"#).unwrap();
+    std::fs::create_dir_all(e.cwd.join(".kodact")).unwrap();
+    std::fs::write(e.cwd.join(".kodact/settings.local.json"), r#"{"permissions": {"deny": ["Read(./secret.txt)"]}}"#)
+        .unwrap();
+    let api =
+        MockApi::start(vec![MockTurn::tool("Bash", json!({"command": "touch made.txt"})), MockTurn::text("made")])
+            .await;
+    let mut h = Host::spawn(command(
+        &kodact_bin(),
+        &e.cwd,
+        &e.home,
+        &api.url,
+        &stream_args(&["--permission-prompt-tool", "stdio", "--allowedTools", "Grep"]),
+    ));
+    control(&mut h, "i", json!({"subtype": "initialize"})).await;
+    let r = control(&mut h, "l1", json!({"subtype": "list_permission_rules"})).await;
+    let state = &r["response"]["state"];
+    assert_eq!(
+        listed(state),
+        [
+            ("allow".into(), "userSettings".into(), "Bash(ls *)".into()),
+            ("deny".into(), "localSettings".into(), "Read(./secret.txt)".into()),
+            ("allow".into(), "cliArg".into(), "Grep".into()),
+        ],
+        "{r}"
+    );
+    assert_eq!(state["rules"][0]["editability"], "persistent");
+    assert_eq!(state["rules"][2]["editability"], "session");
+    assert_eq!(state["originalCwd"].as_str().map(std::path::PathBuf::from), Some(e.cwd.clone()));
+
+    let bad = edit_rules(
+        &e,
+        &api.url,
+        json!({"op": "add", "rules": ["Bash(x)"], "behavior": "maybe", "destination": "localSettings"}),
+    )
+    .await;
+    assert_eq!(bad.0, 1, "{bad:?}");
+    assert!(bad.2.contains("behavior"), "{bad:?}");
+    let add = edit_rules(
+        &e,
+        &api.url,
+        json!({"op": "add", "rules": ["Bash(touch made.txt)"], "behavior": "allow", "destination": "localSettings"}),
+    )
+    .await;
+    assert_eq!(add.0, 0, "{add:?}");
+    let answer: Value = serde_json::from_str(add.1.trim().lines().last().unwrap()).unwrap();
+    assert_eq!(answer["stored"], json!(["Bash(touch made.txt)"]));
+
+    let r = control(&mut h, "l2", json!({"subtype": "list_permission_rules"})).await;
+    assert!(listed(&r["response"]["state"]).contains(&(
+        "allow".into(),
+        "localSettings".into(),
+        "Bash(touch made.txt)".into()
+    )));
+    // Saved by the IDE, so in effect: the call runs without a permission prompt.
+    h.send_user("make it").await;
+    let next = h.until(|v| v["type"] == "result" || v["type"] == "control_request").await;
+    assert_eq!(next["type"], "result", "the saved rule was not in effect: {next}");
+    assert!(e.cwd.join("made.txt").exists());
+
+    let rm = edit_rules(
+        &e,
+        &api.url,
+        json!({"op": "remove", "rule": "Bash(touch made.txt)", "behavior": "allow", "source": "localSettings"}),
+    )
+    .await;
+    assert_eq!(rm.0, 0, "{rm:?}");
+    let r = control(&mut h, "l3", json!({"subtype": "list_permission_rules"})).await;
+    assert!(!r["response"]["state"].to_string().contains("touch made.txt"), "{r}");
+    h.close_stdin();
+    let (code, _) = h.wait().await;
+    assert_eq!(code, 0);
+}

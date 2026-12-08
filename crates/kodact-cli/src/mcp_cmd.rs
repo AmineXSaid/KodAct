@@ -530,7 +530,7 @@ async fn list(cwd: &std::path::Path, opts: &Opts) -> Result<i32, Fail> {
     outln!("Checking MCP server health...\n");
     let m = kodact_mcp::McpManager::connect(&resolved, &kodact_mcp::ConnectOptions::new(cwd)).await;
     let mut failed = false;
-    for s in &m.servers {
+    for s in &m.servers() {
         // From the entry's own config: a disabled settings server isn't in `resolved.servers`.
         let summary = s.config.as_ref().map(|n| n.config.summary()).unwrap_or_else(|| ".mcp.json".into());
         let status = match s.status() {
@@ -569,7 +569,8 @@ async fn get(cwd: &std::path::Path, opts: &Opts, name: &str) -> Result<i32, Fail
     };
     resolved.servers.retain(|s| s.name == name);
     let m = kodact_mcp::McpManager::connect(&resolved, &kodact_mcp::ConnectOptions::new(cwd)).await;
-    let entry = &m.servers[0];
+    let list = m.servers();
+    let entry = &list[0];
     outln!("{name}:");
     outln!("  Scope: {}", server.scope.as_str());
     outln!("  Config: {}", serde_json::to_string(&redacted(&server.config)).unwrap_or_default());

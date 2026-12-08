@@ -1230,6 +1230,20 @@ impl Engine {
         &self.shared.tools
     }
 
+    /// Offer tools that joined between turns (an MCP server a host added): each one the
+    /// registry doesn't have yet. Returns how many joined; none while a turn's tools still run.
+    pub fn add_tools(&mut self, tools: Vec<Arc<dyn kodact_tools::Tool>>) -> usize {
+        let Some(shared) = Arc::get_mut(&mut self.shared) else { return 0 };
+        let mut added = 0;
+        for t in tools {
+            if shared.tools.get(t.name()).is_none() {
+                shared.tools.register(t);
+                added += 1;
+            }
+        }
+        added
+    }
+
     /// The model provider, for side requests (titles, summaries) outside the conversation.
     pub fn provider(&self) -> Arc<dyn Provider> {
         self.shared.provider.clone()

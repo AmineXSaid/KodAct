@@ -277,6 +277,13 @@ pub enum Command {
         #[command(subcommand)]
         action: PluginAction,
     },
+    /// Apply one permission-rule edit read as JSON from stdin (used by IDE extensions)
+    #[command(hide = true)]
+    EditPermissionRules {
+        /// Read the edit as JSON and answer with one JSON line (the only form)
+        #[arg(long)]
+        json: bool,
+    },
     /// Carry connections to a localhost port over stdin/stdout (for a host
     /// app that reaches this machine only through a process channel)
     #[command(hide = true)]

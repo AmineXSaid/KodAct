@@ -552,7 +552,8 @@ pub(super) fn config(d: &mut Driver, args: &str) -> Exec {
     ok(out.join("\n"))
 }
 
-fn set_style(d: &mut Driver, name: &str) -> Result<(), String> {
+/// Switch the output style: the system prompt is rebuilt, and it applies from the next request.
+pub fn set_style(d: &mut Driver, name: &str) -> Result<(), String> {
     let style = kodact_agents::styles::find(&d.catalog.styles, name)
         .ok_or_else(|| format!("No output style named {name:?}. /output-style lists them."))?
         .clone();

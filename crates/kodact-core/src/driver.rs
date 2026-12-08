@@ -1218,6 +1218,8 @@ impl Driver {
     /// and the `system/init` facts follow the servers.
     pub fn refresh_mcp(&mut self) {
         let Some(m) = self.catalog.mcp.clone() else { return };
+        // A server a host added brings its tools; a stopped one's tools hide themselves.
+        self.engine.add_tools(m.tools());
         let instructions = m.instructions();
         if instructions != self.prompt.mcp_instructions {
             self.prompt.mcp_instructions = instructions;

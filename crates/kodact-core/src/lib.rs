@@ -11,6 +11,7 @@ pub mod glyphs;
 pub mod goal;
 pub mod import;
 pub mod prompt;
+pub mod rules;
 pub mod schedule;
 pub mod schedule_tools;
 pub mod subtask;

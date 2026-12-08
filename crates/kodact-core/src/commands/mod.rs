@@ -34,7 +34,7 @@ pub(crate) use run::{duration, expand_inline};
 pub use run::{execute, Exec};
 pub use session::{clean_title, render_conversation};
 pub(crate) use session::{goal_model, side_request_within};
-pub use settings::{Scope, STYLES, THEMES};
+pub use settings::{set_style as set_output_style, Scope, STYLES, THEMES};
 
 use std::path::Path;
 use std::sync::Arc;
