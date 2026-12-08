@@ -174,3 +174,94 @@ async fn a_host_hook_that_never_answers_times_out_and_is_withdrawn() {
     assert!(o.blocked.is_none());
     assert!(seen.lock().unwrap()[0].cancel.is_cancelled(), "the request must be withdrawn");
 }
+
+/// A one-request-at-a-time HTTP server: each request is recorded (head and body) and answered
+/// with `status` and `body`.
+async fn http_server(status: u16, body: &'static str) -> (String, Arc<std::sync::Mutex<Vec<String>>>) {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/hook", listener.local_addr().unwrap());
+    let seen: Arc<std::sync::Mutex<Vec<String>>> = Default::default();
+    let log = seen.clone();
+    tokio::spawn(async move {
+        loop {
+            let Ok((mut sock, _)) = listener.accept().await else { return };
+            let mut buf = Vec::new();
+            let mut chunk = [0u8; 4096];
+            // Read the head, then as many body bytes as content-length says.
+            loop {
+                let n = sock.read(&mut chunk).await.unwrap_or(0);
+                if n == 0 {
+                    break;
+                }
+                buf.extend_from_slice(&chunk[..n]);
+                let text = String::from_utf8_lossy(&buf).to_string();
+                if let Some(end) = text.find("\r\n\r\n") {
+                    let len = text[..end]
+                        .lines()
+                        .find_map(|l| {
+                            l.to_ascii_lowercase().strip_prefix("content-length:").map(|v| v.trim().to_string())
+                        })
+                        .and_then(|v| v.parse::<usize>().ok())
+                        .unwrap_or(0);
+                    if buf.len() >= end + 4 + len {
+                        break;
+                    }
+                }
+            }
+            log.lock().unwrap().push(String::from_utf8_lossy(&buf).to_string());
+            let reply = format!(
+                "HTTP/1.1 {status} X\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            let _ = sock.write_all(reply.as_bytes()).await;
+        }
+    });
+    (url, seen)
+}
+
+#[tokio::test]
+async fn http_hooks_post_the_event_and_read_the_answer_like_hook_json() {
+    let (url, seen) = http_server(
+        200,
+        r#"{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"GUARD over http"}}"#,
+    )
+    .await;
+    std::env::set_var("KODACT_TEST_HOOK_TOKEN", "t0k3n");
+    let hooks = json!({"PreToolUse": [{"matcher": "Bash", "hooks": [{
+        "type": "http", "url": url,
+        "headers": {"Authorization": "Bearer $KODACT_TEST_HOOK_TOKEN", "X-Leak": "${HOME}"},
+        "allowedEnvVars": ["KODACT_TEST_HOOK_TOKEN"], "timeout": 5
+    }]}]});
+    let (r, _d) = runner(hooks);
+    let o = r
+        .run(HookEvent::PreToolUse, Some("Bash"), "default", json!({"tool_name": "Bash"}), &CancellationToken::new())
+        .await;
+    assert_eq!(o.ran, 1);
+    assert_eq!(o.permission, Some(("deny".into(), "GUARD over http".into())));
+    let req = seen.lock().unwrap()[0].clone();
+    assert!(req.starts_with("POST /hook "), "{req}");
+    assert!(req.to_ascii_lowercase().contains("authorization: bearer t0k3n"), "{req}");
+    // A variable the hook did not list is never read into a request.
+    assert!(req.to_ascii_lowercase().contains("x-leak: \r\n"), "{req}");
+    assert!(req.contains(r#""hook_event_name":"PreToolUse""#) && req.contains(r#""tool_name":"Bash""#), "{req}");
+}
+
+#[tokio::test]
+async fn an_http_hook_that_fails_is_a_non_blocking_error() {
+    let (url, _seen) = http_server(500, "boom").await;
+    let hooks = json!({"Stop": [{"hooks": [{"type": "http", "url": url, "timeout": 5}]}]});
+    let (r, _d) = runner(hooks);
+    let o = r.run(HookEvent::Stop, None, "default", json!({}), &CancellationToken::new()).await;
+    assert!(o.blocked.is_none() && o.stop.is_none());
+    assert!(o.user_messages[0].contains("answered 500"), "{:?}", o.user_messages);
+}
+
+#[test]
+fn header_values_read_only_the_listed_variables() {
+    let env = |n: &str| Some(format!("<{n}>"));
+    let allowed = vec!["A".to_string()];
+    assert_eq!(expand_header("x $A ${A} $B ${B}", &allowed, env), "x <A> <A>  ");
+    let (_, errs) = HooksConfig::from_settings(Some(&json!({"Stop": [{"hooks": [{"type": "http"}]}]})));
+    assert_eq!(errs, ["Stop: an http hook needs a url"]);
+}

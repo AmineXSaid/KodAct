@@ -985,3 +985,73 @@ async fn host_hook_blocks_a_tool_call() {
     let (code, _) = h.wait().await;
     assert_eq!(code, 0);
 }
+
+/// An HTTP hook from `--settings` (how an IDE's terminal launch passes its guards): the event is
+/// POSTed to the hook's URL, and its JSON answer is applied, here a PreToolUse deny.
+#[tokio::test]
+async fn http_hook_from_settings_blocks_a_tool_call() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let e = env();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let hook_url = format!("http://{}/guard", listener.local_addr().unwrap());
+    let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    let log = seen.clone();
+    tokio::spawn(async move {
+        while let Ok((mut sock, _)) = listener.accept().await {
+            let mut buf = Vec::new();
+            let mut chunk = [0u8; 8192];
+            loop {
+                let n = sock.read(&mut chunk).await.unwrap_or(0);
+                if n == 0 {
+                    break;
+                }
+                buf.extend_from_slice(&chunk[..n]);
+                let text = String::from_utf8_lossy(&buf).to_string();
+                let Some(end) = text.find("\r\n\r\n") else { continue };
+                let len = text[..end]
+                    .lines()
+                    .find_map(|l| l.to_ascii_lowercase().strip_prefix("content-length:").map(|v| v.trim().to_string()))
+                    .and_then(|v| v.parse::<usize>().ok())
+                    .unwrap_or(0);
+                if buf.len() >= end + 4 + len {
+                    break;
+                }
+            }
+            let req = String::from_utf8_lossy(&buf).to_string();
+            let answer = if req.contains(r#""hook_event_name":"PreToolUse""#) {
+                r#"{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"HTTP-GUARD said no"}}"#
+            } else {
+                "{}"
+            };
+            log.lock().unwrap().push(req);
+            let reply = format!(
+                "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{answer}",
+                answer.len()
+            );
+            let _ = sock.write_all(reply.as_bytes()).await;
+        }
+    });
+    let settings = e.home.join("guards.json");
+    std::fs::write(
+        &settings,
+        json!({"hooks": {"PreToolUse": [{"hooks": [{"type": "http", "url": hook_url, "timeout": 10}]}]}}).to_string(),
+    )
+    .unwrap();
+    let api = MockApi::start(vec![
+        MockTurn::tool("Bash", json!({"command": "touch hooked.txt"})),
+        MockTurn::text("understood"),
+    ])
+    .await;
+    let (code, out, err) = run(
+        &e,
+        &api,
+        &["-p", "make the file", "--allowedTools", "Bash", "--settings", settings.to_str().unwrap()],
+        None,
+    )
+    .await;
+    assert_eq!(code, 0, "{err}");
+    assert!(out.contains("understood"), "{out}");
+    assert!(!e.cwd.join("hooked.txt").exists(), "a denied call ran");
+    assert!(seen.lock().unwrap().iter().any(|r| r.contains(r#""tool_name":"Bash""#)), "the hook was never called");
+    assert!(api.requests()[1].to_string().contains("HTTP-GUARD said no"), "the reason did not reach the model");
+}

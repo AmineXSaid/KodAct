@@ -486,6 +486,23 @@ async fn hooks_in_the_loop() {
     assert!(third.messages.last().unwrap().text().contains("run the tests first"));
 }
 
+/// A Stop hook that answers with `additionalContext` keeps the turn going with it, once: the hook
+/// reads the reply it is checking from `last_assistant_message`, and sees `stop_hook_active` on the
+/// next stop.
+#[tokio::test]
+async fn stop_hook_context_continues_the_turn_and_sees_the_reply() {
+    let script = r#"in=$(cat); case "$in" in *'"stop_hook_active":false'*'"last_assistant_message":"Done: tests pass."'*|*'"last_assistant_message":"Done: tests pass."'*'"stop_hook_active":false'*) echo '{"hookSpecificOutput":{"hookEventName":"Stop","additionalContext":"Before you finish: which command showed the tests pass?"}}';; *) echo '{}';; esac"#;
+    let hooks = json!({"Stop": [{"hooks": [{"type": "command", "command": script}]}]});
+    let h = Harness::new(vec![MockTurn::text("Done: tests pass."), MockTurn::text("Correction: I ran nothing.")]);
+    let mut e =
+        h.engine_with(EngineConfig::default(), PermissionMode::BypassPermissions, Arc::new(DenyPrompter), hooks);
+    let r = e.submit(prompt("go")).await;
+    assert_eq!(r.result.as_deref(), Some("Correction: I ran nothing."));
+    let reqs = h.provider.requests();
+    assert_eq!(reqs.len(), 2, "the hook asked once, then let the turn end");
+    assert!(reqs[1].messages.last().unwrap().text().contains("which command showed the tests pass?"));
+}
+
 #[tokio::test]
 async fn user_prompt_hook_can_block() {
     let hooks = json!({"UserPromptSubmit": [{"hooks": [{"type": "command", "command": "echo 'no secrets in prompts' >&2; exit 2"}]}]});

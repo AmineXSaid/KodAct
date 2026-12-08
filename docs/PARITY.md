@@ -158,6 +158,8 @@ These rows go past the reference CLI. Each names its pillar from `docs/GOALS.md`
 | Hooks: PreToolUse, PostToolUse, PostToolUseFailure, UserPromptSubmit, Stop, SubagentStop, SessionStart, SessionEnd, PreCompact, Notification | partial | `engine::hooks_in_the_loop`, `engine::user_prompt_hook_can_block` | All events run except Notification, which waits for the TUI; SubagentStop: `agents::unknown_agent_is_rejected_and_subagent_stop_hook_runs` |
 | Hook exit-code semantics per event | done | `hooks::c11_exit2_semantics_per_event` | Contract C11 |
 | Hook JSON output (decision, reason, `updatedInput`, `additionalContext`) | done | `hooks::c11_json_permission_decision` | Contract C11 |
+| HTTP hooks (`type: "http"`: `url`, `headers`, `allowedEnvVars`, `timeout`) | done | `e2e::http_hook_from_settings_blocks_a_tool_call`, `hooks::tests::http_hooks_post_the_event_and_read_the_answer_like_hook_json`, `hooks::tests::an_http_hook_that_fails_is_a_non_blocking_error`, `hooks::tests::header_values_read_only_the_listed_variables` | The event's JSON is POSTed; a 2xx body is read like a command hook's stdout. Any other status or no answer is a non-blocking error. `$VAR`/`${VAR}` in a header value are filled only for names in `allowedEnvVars`. Used by IDE hosts to pass guards to a terminal session |
+| Stop hook: `last_assistant_message` in the input; `additionalContext` continues the turn | done | `engine::stop_hook_context_continues_the_turn_and_sees_the_reply` | The reply the turn would end on is in the input. Context from a Stop hook goes to the model as Stop hook feedback and the turn goes on, with `stop_hook_active: true` at the next stop |
 
 ## Sessions (kodact-session)
 

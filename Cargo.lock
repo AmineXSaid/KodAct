@@ -1456,6 +1456,7 @@ dependencies = [
  "futures",
  "kodact-platform",
  "regex",
+ "reqwest",
  "serde",
  "serde_json",
  "tempfile",

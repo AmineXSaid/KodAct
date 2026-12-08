@@ -4211,11 +4211,10 @@ impl Engine {
 
             // Stop / SubagentStop hook (contract C11: exit 2 makes the model keep going).
             let stop_event = if self.cfg.is_subagent { HookEvent::SubagentStop } else { HookEvent::Stop };
-            let o = self
-                .shared
-                .hooks
-                .run(stop_event, None, self.mode_str(), json!({"stop_hook_active": stop_hook_active}), &cancel)
-                .await;
+            // `last_assistant_message`: the reply the turn would end on, so a hook can check what it
+            // claims without reading the transcript.
+            let fields = json!({"stop_hook_active": stop_hook_active, "last_assistant_message": last_text.clone().unwrap_or_default()});
+            let o = self.shared.hooks.run(stop_event, None, self.mode_str(), fields, &cancel).await;
             for m in &o.user_messages {
                 self.notice(NoticeLevel::Warning, m.clone());
             }
@@ -4225,6 +4224,15 @@ impl Engine {
                     self.push_user(Message::user_text(format!("Stop hook feedback:\n{feedback}")), true, None, true);
                     continue;
                 }
+            }
+            // `additionalContext` from a Stop hook keeps the turn going with it, as the reference CLI
+            // does: the hook has something the model must answer before it finishes. The hook sees
+            // `stop_hook_active` on the next stop, which is how it avoids asking forever.
+            if o.stop.is_none() && !o.additional_context.is_empty() {
+                stop_hook_active = true;
+                let context = o.additional_context.join("\n");
+                self.push_user(Message::user_text(format!("Stop hook feedback:\n{context}")), true, None, true);
+                continue;
             }
             // `continue: false` from a Stop hook: the run stops here, nothing follows it.
             if let Some(reason) = o.stop.clone() {
