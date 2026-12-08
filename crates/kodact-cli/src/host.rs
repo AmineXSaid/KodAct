@@ -137,6 +137,43 @@ impl Drop for Withdrawn<'_> {
     }
 }
 
+/// Sends each host hook callback as a `hook_callback` control request and waits for the
+/// host's answer: the hook's JSON output. A call dropped or cancelled before the answer
+/// (timeout, interrupt) is withdrawn with `control_cancel_request`.
+pub fn host_hook_caller(out: Arc<Out>, pending: Pending, counter: Arc<AtomicU64>) -> kodact_hooks::HostCaller {
+    Arc::new(move |call: kodact_hooks::HostHookCall| {
+        let (out, pending) = (out.clone(), pending.clone());
+        let id = format!("kodact-hook-{}", counter.fetch_add(1, Ordering::SeqCst) + 1);
+        Box::pin(async move {
+            let (tx, rx) = oneshot::channel();
+            {
+                let mut w = pending.lock().unwrap();
+                if w.closed {
+                    return Err("the host's input has ended".to_string());
+                }
+                w.map.insert(id.clone(), tx);
+            }
+            out.line(&SdkMessage::ControlRequest(ControlRequest {
+                request_id: id.clone(),
+                request: ControlRequestBody::new(
+                    "hook_callback",
+                    json!({"callback_id": call.callback_id, "input": call.input, "tool_use_id": call.tool_use_id}),
+                ),
+            }));
+            let mut withdrawn = Withdrawn { out: &out, pending: &pending, id: Some(id.clone()) };
+            let answer = tokio::select! {
+                a = rx => a,
+                _ = call.cancel.cancelled() => return Err("hook cancelled".to_string()),
+            };
+            withdrawn.id = None;
+            match answer {
+                Ok(r) => r,
+                Err(_) => Err("the host withdrew the hook request".to_string()),
+            }
+        })
+    })
+}
+
 /// What the reader forwards to the turn loop.
 pub enum Input {
     User(MessageContent),
@@ -164,6 +201,10 @@ pub struct ControlContext {
     pub tasks: Mutex<Vec<tokio::task::JoinHandle<()>>>,
     /// What immediate commands read (C17): they are answered here, beside the turn.
     pub view: kodact_core::view::SessionView,
+    /// The host's own hooks, registered by `initialize` and run by every engine.
+    pub host_hooks: kodact_hooks::HostHooks,
+    /// Numbers `hook_callback` requests.
+    pub hook_counter: Arc<AtomicU64>,
 }
 
 impl ControlContext {
@@ -218,6 +259,14 @@ impl ControlContext {
                 let append = b.get_str("appendSystemPrompt").map(str::to_string);
                 if replace.is_some() || append.is_some() {
                     let _ = tx.send(Input::SystemPrompt { replace, append });
+                }
+                // The host's hooks (`{event: [{matcher, hookCallbackIds, timeout}]}`): each
+                // matching callback becomes a `hook_callback` request, read like a hook's JSON.
+                if let Some(hooks) = b.data.get("hooks").filter(|h| h.as_object().is_some_and(|o| !o.is_empty())) {
+                    let caller = host_hook_caller(self.out.clone(), self.pending.clone(), self.hook_counter.clone());
+                    for e in self.host_hooks.register(hooks, caller) {
+                        tracing::warn!("initialize hooks: {e}");
+                    }
                 }
                 self.answer(id, Ok(Some(self.init_response.clone())));
             }

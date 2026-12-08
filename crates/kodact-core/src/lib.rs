@@ -71,6 +71,11 @@ pub struct LaunchOptions {
     pub model: Option<String>,
     pub fallback_models: Vec<String>,
     pub effort: Option<String>,
+    /// `--thinking disabled` (0) or `--max-thinking-tokens`: the session's thinking budget,
+    /// ahead of `KODACT_MAX_THINKING_TOKENS` and `alwaysThinkingEnabled`.
+    pub max_thinking_tokens: Option<u32>,
+    /// Hooks the stream-json host registers in `initialize`, shared by every engine.
+    pub host_hooks: kodact_hooks::HostHooks,
     pub permission_mode: Option<String>,
     pub dangerously_skip_permissions: bool,
     pub allow_dangerously_skip_permissions: bool,
@@ -1185,6 +1190,7 @@ pub fn build_session(
     );
     hooks.disabled = opts.bare || settings.bool("/disableAllHooks") == Some(true);
     hooks.shell = Some(shell.clone());
+    hooks.host = opts.host_hooks.clone();
     if let Some(agent) = &main_agent {
         if let Some(allowed) = &agent.tools {
             tools.retain(|n| allowed.iter().any(|a| a == n));
@@ -1321,8 +1327,9 @@ pub fn build_session(
         fallback_models,
         max_output_tokens: env_nonempty("KODACT_MAX_OUTPUT_TOKENS").and_then(|v| v.parse().ok()).unwrap_or(32_000),
         effort: opts.effort.clone().or_else(|| settings.str("/effortLevel").map(str::to_string)),
-        max_thinking_tokens: env_nonempty("KODACT_MAX_THINKING_TOKENS")
-            .and_then(|v| v.parse().ok())
+        max_thinking_tokens: opts
+            .max_thinking_tokens
+            .or_else(|| env_nonempty("KODACT_MAX_THINKING_TOKENS").and_then(|v| v.parse().ok()))
             .or_else(|| (settings.bool("/alwaysThinkingEnabled") == Some(false)).then_some(0)),
         max_turns: opts.max_turns,
         max_budget_usd: opts.max_budget_usd,

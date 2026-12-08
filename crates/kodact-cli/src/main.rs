@@ -113,6 +113,12 @@ fn launch_options(o: &Opts) -> Result<LaunchOptions, Fail> {
         model: o.model.clone(),
         fallback_models: o.fallback_model.iter().cloned().collect(),
         effort: o.effort.clone(),
+        max_thinking_tokens: match (o.thinking, o.max_thinking_tokens) {
+            (Some(crate::args::ThinkingArg::Disabled), _) => Some(0),
+            (_, Some(n)) => Some(n),
+            _ => None,
+        },
+        host_hooks: Default::default(),
         permission_mode: o.permission_mode.clone(),
         dangerously_skip_permissions: o.dangerously_skip_permissions,
         allow_dangerously_skip_permissions: o.allow_dangerously_skip_permissions,
@@ -154,7 +160,7 @@ fn launch_options(o: &Opts) -> Result<LaunchOptions, Fail> {
 }
 
 fn init_tracing(o: &Opts) {
-    if o.debug.is_some() || o.debug_file.is_some() || std::env::var_os("KODACT_LOG").is_some() {
+    if o.debug.is_some() || o.debug_file.is_some() || o.debug_to_stderr || std::env::var_os("KODACT_LOG").is_some() {
         let filter = std::env::var("KODACT_LOG").unwrap_or_else(|_| "debug".into());
         let builder = tracing_subscriber::fmt().with_env_filter(filter).with_ansi(false);
         match &o.debug_file {
@@ -297,6 +303,8 @@ async fn run_print(cli_prompt: Option<String>, o: Opts) -> Result<i32, Fail> {
 
     let (mcp, mcp_warnings) = kodact_core::connect_mcp(&lo).await;
     lo.mcp = Some(mcp.clone());
+    // Filled by the host's `initialize`; every engine built from `lo` shares it.
+    let host_hooks = lo.host_hooks.clone();
     let rebuild = (lo.clone(), sink.clone(), prompter.clone());
     let mut session = match build_session(lo, sink, prompter) {
         Ok(s) => s,
@@ -374,6 +382,8 @@ async fn run_print(cli_prompt: Option<String>, o: Opts) -> Result<i32, Fail> {
             }),
             tasks: Mutex::new(vec![]),
             view: driver.view(),
+            host_hooks,
+            hook_counter: Default::default(),
         });
         control = Some(ctx.clone());
         tokio::spawn(host::read_stdin(ctx, tx));
@@ -731,7 +741,12 @@ fn adopt_forgecli_env() {
 fn main() {
     adopt_forgecli_env();
     // clap prints help and version and exits (0) or reports usage errors (2) before anything else starts.
-    let cli = Cli::parse();
+    let mut cli = Cli::parse();
+    // Stream-json input is a host on the other end of a pipe, never a person: print mode.
+    // The Agent SDK launches the CLI with `--input-format stream-json` and no `-p`.
+    if cli.opts.input_format == InputFormat::StreamJson {
+        cli.opts.print = true;
+    }
     if let Some(word) = cli.mistyped_flag() {
         let msg = format!("unexpected argument '{word}' found (text that starts with a dash needs a space in it)");
         Cli::command().error(clap::error::ErrorKind::UnknownArgument, msg).exit();

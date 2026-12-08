@@ -874,3 +874,114 @@ fn kodact_tools_sandbox_missing() -> bool {
         .map(|s| s.success())
         .unwrap_or(false)
 }
+
+/// The command line the Agent SDK (0.3.274) builds for an IDE host: its fixed
+/// stream-json flags, `--thinking disabled` from `thinking: {type: "disabled"}`,
+/// `--resume=`/`--setting-sources=` written with `=`, and the host's own extras.
+/// Every flag must parse, and `--thinking disabled` must reach the request.
+#[tokio::test]
+async fn sdk_launch_line_is_accepted() {
+    let e = env();
+    let api = MockApi::start(vec![MockTurn::text("ready")]).await;
+    let settings = e.home.join("host-flags.json");
+    std::fs::write(&settings, "{}").unwrap();
+    let args = [
+        "--output-format",
+        "stream-json",
+        "--verbose",
+        "--input-format",
+        "stream-json",
+        "--thinking",
+        "disabled",
+        "--model",
+        "sonnet",
+        "--permission-prompt-tool",
+        "stdio",
+        "--setting-sources=user,project,local",
+        "--permission-mode",
+        "default",
+        "--allow-dangerously-skip-permissions",
+        "--include-partial-messages",
+        "--await-initialize",
+        "--debug",
+        "--debug-to-stderr",
+        "--replay-user-messages",
+        "--settings",
+        settings.to_str().unwrap(),
+    ];
+    let mut h = Host::spawn(command(&kodact_bin(), &e.cwd, &e.home, &api.url, &args));
+    h.send(json!({"type": "control_request", "request_id": "i", "request": {"subtype": "initialize"}})).await;
+    let r = h.until(|v| v["type"] == "control_response" && v["response"]["request_id"] == "i").await;
+    assert_eq!(r["response"]["subtype"], "success");
+    h.send_user("hello").await;
+    assert_eq!(h.until_type("result").await["result"], "ready");
+    // The same request `set_max_thinking_tokens: 0` gives (host_sets_thinking_tokens).
+    assert_eq!(api.requests()[0]["thinking"]["type"], "between_tools");
+    let (code, _) = h.wait().await;
+    assert_eq!(code, 0);
+}
+
+/// A host registers hooks in `initialize` (the SDK's `hooks` option). KodAct asks the
+/// host through `hook_callback` with the hook's input, and applies the answer as a
+/// command hook's JSON: here a PreToolUse deny, so the Bash call never runs.
+#[tokio::test]
+async fn host_hook_blocks_a_tool_call() {
+    let e = env();
+    let api = MockApi::start(vec![
+        MockTurn::tool("Bash", json!({"command": "touch hooked.txt"})),
+        MockTurn::text("understood"),
+    ])
+    .await;
+    let mut h = Host::spawn(command(
+        &kodact_bin(),
+        &e.cwd,
+        &e.home,
+        &api.url,
+        &stream_args(&[
+            "--permission-prompt-tool",
+            "stdio",
+            "--permission-mode",
+            "bypassPermissions",
+            "--allow-dangerously-skip-permissions",
+        ]),
+    ));
+    h.send(json!({"type": "control_request", "request_id": "i", "request": {"subtype": "initialize", "hooks": {
+        "UserPromptSubmit": [{"hookCallbackIds": ["hook_0"]}],
+        "PreToolUse": [{"matcher": "Edit|Write", "hookCallbackIds": ["hook_1"]}, {"matcher": "Bash", "hookCallbackIds": ["hook_2"], "timeout": 30}],
+    }}})).await;
+    h.until(|v| v["type"] == "control_response" && v["response"]["request_id"] == "i").await;
+    h.send_user("make the file").await;
+
+    // UserPromptSubmit first, with the prompt; its context reaches the model.
+    let ups = h.until(|v| v["type"] == "control_request").await;
+    assert_eq!(ups["request"]["subtype"], "hook_callback");
+    assert_eq!(ups["request"]["callback_id"], "hook_0");
+    assert_eq!(ups["request"]["input"]["hook_event_name"], "UserPromptSubmit");
+    assert_eq!(ups["request"]["input"]["prompt"], "make the file");
+    let id = ups["request_id"].as_str().unwrap().to_string();
+    h.send(json!({"type": "control_response", "response": {"subtype": "success", "request_id": id, "response":
+        {"hookSpecificOutput": {"hookEventName": "UserPromptSubmit", "additionalContext": "HOST-RULES-v1"}}}}))
+        .await;
+
+    // PreToolUse for Bash only: the Edit|Write matcher is skipped.
+    let pre = h.until(|v| v["type"] == "control_request").await;
+    assert_eq!(pre["request"]["subtype"], "hook_callback");
+    assert_eq!(pre["request"]["callback_id"], "hook_2");
+    assert_eq!(pre["request"]["input"]["tool_name"], "Bash");
+    assert_eq!(pre["request"]["input"]["tool_input"]["command"], "touch hooked.txt");
+    assert!(pre["request"]["tool_use_id"].is_string());
+    let id = pre["request_id"].as_str().unwrap().to_string();
+    h.send(json!({"type": "control_response", "response": {"subtype": "success", "request_id": id, "response":
+        {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
+         "permissionDecisionReason": "the host's guard said no"}}}}))
+        .await;
+
+    let tr = h.until(|v| v["type"] == "user").await;
+    assert_eq!(tr["message"]["content"][0]["is_error"], true);
+    assert!(tr["message"]["content"][0]["content"].as_str().unwrap().contains("the host's guard said no"), "{tr}");
+    assert_eq!(h.until_type("result").await["result"], "understood");
+    assert!(!e.cwd.join("hooked.txt").exists(), "a denied call ran");
+    assert!(api.requests()[0].to_string().contains("HOST-RULES-v1"), "UserPromptSubmit context missing");
+    let (code, _) = h.wait().await;
+    assert_eq!(code, 0);
+}

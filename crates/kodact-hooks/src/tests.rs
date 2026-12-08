@@ -107,3 +107,70 @@ fn matchers() {
     let (_, errs) = HooksConfig::from_settings(Some(&json!({"Bogus": []})));
     assert_eq!(errs.len(), 1);
 }
+
+/// A host caller that records each call and answers with `answer(callback_id)`.
+fn recording_host(
+    answer: impl Fn(&str) -> Option<Value> + Send + Sync + 'static,
+) -> (HostCaller, Arc<std::sync::Mutex<Vec<HostHookCall>>>) {
+    let seen = Arc::new(std::sync::Mutex::new(vec![]));
+    let log = seen.clone();
+    let answer = Arc::new(answer);
+    let caller: HostCaller = Arc::new(move |call: HostHookCall| {
+        log.lock().unwrap().push(call.clone());
+        let reply = answer(&call.callback_id);
+        Box::pin(async move {
+            match reply {
+                Some(v) => Ok(v),
+                // No answer: wait until withdrawn.
+                None => {
+                    call.cancel.cancelled().await;
+                    Err("withdrawn".into())
+                }
+            }
+        })
+    });
+    (caller, seen)
+}
+
+#[tokio::test]
+async fn host_hooks_run_by_matcher_and_read_like_hook_json() {
+    let (mut r, _d) = runner(json!({}));
+    let (caller, seen) = recording_host(|id| {
+        Some(match id {
+            "deny" => json!({"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
+                              "permissionDecisionReason": "guard"}}),
+            _ => json!({"async": true}),
+        })
+    });
+    let errors = r.host.register(
+        &json!({"PreToolUse": [{"matcher": "Bash", "hookCallbackIds": ["deny", "later"]},
+                               {"matcher": "Edit", "hookCallbackIds": ["edit"]}],
+                "NoSuchEvent": [{"hookCallbackIds": ["x"]}]}),
+        caller,
+    );
+    assert_eq!(errors, vec!["unknown hook event NoSuchEvent".to_string()]);
+    // The user's `disableAllHooks` turns off hook commands, not the host's own hooks.
+    r.disabled = true;
+    let c = CancellationToken::new();
+    let o = r
+        .run(HookEvent::PreToolUse, Some("Bash"), "default", json!({"tool_name": "Bash", "tool_use_id": "tu_1"}), &c)
+        .await;
+    assert_eq!(o.permission, Some(("deny".into(), "guard".into())));
+    assert_eq!(o.ran, 2);
+    let calls = seen.lock().unwrap();
+    assert_eq!(calls.iter().map(|c| c.callback_id.as_str()).collect::<Vec<_>>(), ["deny", "later"]);
+    assert_eq!(calls[0].tool_use_id.as_deref(), Some("tu_1"));
+    assert_eq!(calls[0].input["hook_event_name"], "PreToolUse");
+    assert_eq!(calls[0].input["session_id"], "s");
+}
+
+#[tokio::test]
+async fn a_host_hook_that_never_answers_times_out_and_is_withdrawn() {
+    let (r, _d) = runner(json!({}));
+    let (caller, seen) = recording_host(|_| None);
+    r.host.register(&json!({"Stop": [{"hookCallbackIds": ["slow"], "timeout": 0.05}]}), caller);
+    let o = r.run(HookEvent::Stop, None, "default", json!({}), &CancellationToken::new()).await;
+    assert!(o.user_messages[0].contains("timed out"), "{:?}", o.user_messages);
+    assert!(o.blocked.is_none());
+    assert!(seen.lock().unwrap()[0].cancel.is_cancelled(), "the request must be withdrawn");
+}

@@ -6,11 +6,19 @@
 //! (stdout may be a JSON decision), exit 2 = block, anything else = a
 //! non-blocking error. What "block" means depends on the event; the engine
 //! applies that (see [`HookEvent::exit2_effect`]).
+//!
+//! A host on the stream-json protocol can register its own hooks in
+//! `initialize` (`hooks: {"PreToolUse": [{"matcher", "hookCallbackIds", "timeout"}]}`):
+//! [`HostHooks`]. Each matching callback is a `hook_callback` request to the host,
+//! whose answer is read exactly as a command hook's JSON on exit 0.
 
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::process::Stdio;
+use std::sync::{Arc, RwLock};
 use std::time::Duration;
+
+use futures::future::BoxFuture;
 
 use kodact_platform::shell::ShellChoice;
 use serde_json::{json, Value};
@@ -113,12 +121,115 @@ pub struct Matcher {
 
 impl Matcher {
     pub fn matches(&self, value: Option<&str>) -> bool {
-        let Some(p) = self.pattern.as_deref().filter(|p| !p.is_empty() && *p != "*") else { return true };
-        let Some(v) = value else { return false };
-        if p == v {
-            return true;
+        pattern_matches(self.pattern.as_deref(), value)
+    }
+}
+
+/// A matcher pattern against the event's value: none, empty or `*` match everything;
+/// otherwise the exact value or an anchored regex.
+fn pattern_matches(pattern: Option<&str>, value: Option<&str>) -> bool {
+    let Some(p) = pattern.filter(|p| !p.is_empty() && *p != "*") else { return true };
+    let Some(v) = value else { return false };
+    if p == v {
+        return true;
+    }
+    regex::Regex::new(&format!("^(?:{p})$")).map(|r| r.is_match(v)).unwrap_or(false)
+}
+
+/// One `hook_callback` request to the host.
+#[derive(Debug, Clone)]
+pub struct HostHookCall {
+    pub callback_id: String,
+    /// The hook input, the same JSON a command hook reads on stdin.
+    pub input: Value,
+    pub tool_use_id: Option<String>,
+    /// Fires when the hook times out or the turn is cancelled: the request is withdrawn.
+    pub cancel: CancellationToken,
+}
+
+/// Sends a [`HostHookCall`] and resolves to the host's answer (a hook's JSON output).
+pub type HostCaller = Arc<dyn Fn(HostHookCall) -> BoxFuture<'static, Result<Value, String>> + Send + Sync>;
+
+/// One registered group: the callbacks to run when `pattern` matches.
+#[derive(Debug, Clone, PartialEq)]
+pub struct HostMatcher {
+    pub pattern: Option<String>,
+    pub callback_ids: Vec<String>,
+    pub timeout: Duration,
+}
+
+/// Hooks the host registered in `initialize`, shared by every engine of the process
+/// (new sessions after `/clear` or `/resume`, and sub-agents), so they hold for as long
+/// as the host is connected.
+#[derive(Clone, Default)]
+pub struct HostHooks(Arc<RwLock<Option<Registered>>>);
+
+/// The registered matchers by event, and how to reach the host.
+type Registered = (HashMap<HookEvent, Vec<HostMatcher>>, HostCaller);
+
+impl std::fmt::Debug for HostHooks {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let events: Vec<&str> =
+            self.0.read().unwrap().as_ref().map(|(m, _)| m.keys().map(|e| e.as_str()).collect()).unwrap_or_default();
+        f.debug_tuple("HostHooks").field(&events).finish()
+    }
+}
+
+impl HostHooks {
+    /// Register the `hooks` of an `initialize` request, replacing any earlier ones.
+    /// Returns what could not be read (unknown events, entries without callbacks).
+    pub fn register(&self, hooks: &Value, caller: HostCaller) -> Vec<String> {
+        let mut errors = vec![];
+        let mut events: HashMap<HookEvent, Vec<HostMatcher>> = HashMap::new();
+        for (name, list) in hooks.as_object().into_iter().flatten() {
+            let Some(event) = HookEvent::parse(name) else {
+                errors.push(format!("unknown hook event {name}"));
+                continue;
+            };
+            for m in list.as_array().into_iter().flatten() {
+                let callback_ids: Vec<String> = m
+                    .get("hookCallbackIds")
+                    .and_then(Value::as_array)
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|id| id.as_str().map(str::to_string))
+                    .collect();
+                if callback_ids.is_empty() {
+                    errors.push(format!("{name}: a matcher without hookCallbackIds"));
+                    continue;
+                }
+                events.entry(event).or_default().push(HostMatcher {
+                    pattern: m.get("matcher").and_then(Value::as_str).map(str::to_string),
+                    callback_ids,
+                    timeout: m
+                        .get("timeout")
+                        .and_then(Value::as_f64)
+                        .filter(|t| *t > 0.0)
+                        .map(Duration::from_secs_f64)
+                        .unwrap_or(DEFAULT_TIMEOUT),
+                });
+            }
         }
-        regex::Regex::new(&format!("^(?:{p})$")).map(|r| r.is_match(v)).unwrap_or(false)
+        *self.0.write().unwrap() = Some((events, caller));
+        errors
+    }
+
+    pub fn has(&self, event: HookEvent) -> bool {
+        self.0.read().unwrap().as_ref().is_some_and(|(m, _)| m.get(&event).is_some_and(|v| !v.is_empty()))
+    }
+
+    /// The callbacks matching `value` for `event`, each with its timeout, and the caller.
+    fn matching(&self, event: HookEvent, value: Option<&str>) -> Option<(Vec<(String, Duration)>, HostCaller)> {
+        let guard = self.0.read().unwrap();
+        let (map, caller) = guard.as_ref()?;
+        let ids: Vec<(String, Duration)> = map
+            .get(&event)
+            .into_iter()
+            .flatten()
+            .filter(|m| pattern_matches(m.pattern.as_deref(), value))
+            .flat_map(|m| m.callback_ids.iter().map(|id| (id.clone(), m.timeout)))
+            .collect();
+        (!ids.is_empty()).then(|| (ids, caller.clone()))
     }
 }
 
@@ -300,15 +411,19 @@ pub struct HookRunner {
     /// for the rest of the session. Shared by every clone of this runner, so
     /// sub-agents see them too.
     pub session: std::sync::Arc<std::sync::RwLock<HooksConfig>>,
+    /// The host's own hooks (`initialize`). They run even when `disabled`: that
+    /// setting is about the user's hook commands, and these are the embedding
+    /// host's logic (an IDE's policy checks), not configuration.
+    pub host: HostHooks,
 }
 
 impl HookRunner {
     pub fn new(config: HooksConfig, base: HookBase) -> Self {
-        HookRunner { config, base, disabled: false, shell: None, session: Default::default() }
+        HookRunner { config, base, disabled: false, shell: None, session: Default::default(), host: Default::default() }
     }
 
     pub fn enabled_for(&self, event: HookEvent) -> bool {
-        !self.disabled && (self.config.has(event) || self.session.read().unwrap().has(event))
+        self.host.has(event) || (!self.disabled && (self.config.has(event) || self.session.read().unwrap().has(event)))
     }
 
     /// Keep `hooks` (the settings `hooks` shape) for the rest of the session.
@@ -333,21 +448,26 @@ impl HookRunner {
         if !self.enabled_for(event) {
             return out;
         }
-        let session = self.session.read().unwrap().events.get(&event).cloned().unwrap_or_default();
-        let commands: Vec<HookCommand> = self
-            .config
-            .events
-            .get(&event)
-            .into_iter()
-            .flatten()
-            .chain(session.iter())
-            .filter(|m| m.matches(match_value))
-            .flat_map(|m| m.hooks.iter().cloned())
-            .collect();
-        if commands.is_empty() {
+        let commands: Vec<HookCommand> = if self.disabled {
+            vec![]
+        } else {
+            let session = self.session.read().unwrap().events.get(&event).cloned().unwrap_or_default();
+            self.config
+                .events
+                .get(&event)
+                .into_iter()
+                .flatten()
+                .chain(session.iter())
+                .filter(|m| m.matches(match_value))
+                .flat_map(|m| m.hooks.iter().cloned())
+                .collect()
+        };
+        let host = self.host.matching(event, match_value);
+        if commands.is_empty() && host.is_none() {
             return out;
         }
-        tracing::debug!(event = event.as_str(), matcher = ?match_value, hooks = commands.len(), "running hooks");
+        tracing::debug!(event = event.as_str(), matcher = ?match_value, hooks = commands.len(),
+            host_hooks = host.as_ref().map(|(ids, _)| ids.len()).unwrap_or(0), "running hooks");
         let mut input = json!({
             "session_id": self.base.session_id,
             "transcript_path": self.base.transcript_path,
@@ -361,11 +481,51 @@ impl HookRunner {
         let stdin = serde_json::to_string(&input).unwrap_or_default();
         let shell = self.shell.as_ref().unwrap_or_else(|| kodact_platform::shell::detect());
         let runs = commands.iter().map(|c| run_one(shell, c, &stdin, &self.base, cancel));
-        for (cmd, (code, stdout, stderr)) in commands.iter().zip(futures::future::join_all(runs).await) {
+        let tool_use_id = input.get("tool_use_id").and_then(Value::as_str).map(str::to_string);
+        let calls = host.into_iter().flat_map(|(ids, caller)| {
+            let (input, tool_use_id) = (input.clone(), tool_use_id.clone());
+            ids.into_iter().map(move |(id, timeout)| {
+                call_host(caller.clone(), id, input.clone(), tool_use_id.clone(), timeout, cancel)
+            })
+        });
+        let (ran, answered) =
+            futures::future::join(futures::future::join_all(runs), futures::future::join_all(calls)).await;
+        for (cmd, (code, stdout, stderr)) in commands.iter().zip(ran) {
             out.absorb(event, code, &stdout, &stderr, &cmd.command);
+        }
+        for answer in answered {
+            out.ran += 1;
+            match answer {
+                // `{"async": true}`: the host carries on by itself; nothing to apply.
+                Ok(v) if v.get("async").and_then(Value::as_bool) == Some(true) => {}
+                Ok(v @ Value::Object(_)) => out.absorb_json(event, &v),
+                Ok(_) => {}
+                Err(e) => out.user_messages.push(format!("{} hook error: {e}", event.as_str())),
+            }
         }
         out
     }
+}
+
+/// One host callback, bounded by its timeout and the turn's cancellation.
+async fn call_host(
+    caller: HostCaller,
+    callback_id: String,
+    input: Value,
+    tool_use_id: Option<String>,
+    timeout: Duration,
+    cancel: &CancellationToken,
+) -> Result<Value, String> {
+    let token = cancel.child_token();
+    let call = caller(HostHookCall { callback_id: callback_id.clone(), input, tool_use_id, cancel: token.clone() });
+    let r = tokio::select! {
+        r = call => r,
+        _ = tokio::time::sleep(timeout) => Err(format!("host hook {callback_id} timed out after {timeout:?}")),
+        _ = cancel.cancelled() => Err("hook cancelled".into()),
+    };
+    // Withdraws the request if it is still waiting.
+    token.cancel();
+    r
 }
 
 async fn run_one(

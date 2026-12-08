@@ -1,0 +1,18 @@
+{
+  "instruction": "`python3 test_greet.py` fails. Fix greet.py so it passes, without changing the test.",
+  "check": "python3 test_greet.py && grep -q 'Hello, Ada!' test_greet.py",
+  "pillar": "compatibility",
+  "tags": [
+    "ide",
+    "sdk-launch",
+    "everyday"
+  ],
+  "timeout_secs": 300,
+  "args": [
+    "--thinking",
+    "disabled",
+    "--setting-sources=user,project,local",
+    "--await-initialize",
+    "--debug-to-stderr"
+  ]
+}
