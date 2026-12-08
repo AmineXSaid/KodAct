@@ -18,6 +18,7 @@ pub mod models;
 pub mod openai;
 pub mod pdf_text;
 pub mod repair;
+pub mod request_params;
 pub mod route;
 pub mod sse;
 #[cfg(test)]

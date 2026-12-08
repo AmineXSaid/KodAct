@@ -1052,6 +1052,8 @@ impl Provider for OpenAiProvider {
                 crate::effort_levels::apply(&mut body, setting);
             }
         }
+        // The user's own fields for this model (`requestParams`) go on last: they win.
+        crate::request_params::apply(&request.model, &mut body);
         let url = format!("{}/chat/completions", self.config.base_url.trim_end_matches('/'));
         let idle = crate::messages::idle_limit(self.config.timeout, &request);
         let mut attempt = 0;

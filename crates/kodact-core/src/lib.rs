@@ -709,6 +709,24 @@ fn apply_model_limits(s: &LoadedSettings) -> Vec<String> {
     warnings
 }
 
+/// `requestParams`: `{"<model id, prefix/* or *>": {"reasoning_budget": 16384}}`, fields added to
+/// every request to an OpenAI-compatible endpoint for that model. Returns warnings for entries
+/// that can't be used.
+fn apply_request_params(s: &LoadedSettings) -> Vec<String> {
+    let mut warnings = vec![];
+    let mut entries = vec![];
+    if let Some(m) = s.get("/requestParams").and_then(Value::as_object) {
+        for (pattern, v) in m {
+            match v.as_object() {
+                Some(fields) => entries.push((pattern.clone(), fields.clone())),
+                None => warnings.push(format!("requestParams.{pattern}: set an object of request fields")),
+            }
+        }
+    }
+    warnings.extend(kodact_api::request_params::configure(entries));
+    warnings
+}
+
 /// How [`unknown_model_notice`] starts, so `/doctor` can tell it apart.
 pub const UNKNOWN_MODEL_PREFIX: &str = "KodAct doesn't know the model ";
 
@@ -1200,6 +1218,7 @@ pub fn build_session(
         None => settings.get("/autoCompactWindow").and_then(Value::as_u64),
     };
     warnings.extend(apply_model_limits(&settings));
+    warnings.extend(apply_request_params(&settings));
     // Limits this endpoint stated by refusing a request in an earlier session: the endpoint's own
     // word, below modelLimits. Only for the endpoint KodAct itself connects to.
     if opts.provider.is_none() {

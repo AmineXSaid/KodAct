@@ -429,3 +429,83 @@ async fn rate_limits_are_waited_out_and_reported() {
     );
     assert_eq!(api.requests().len(), 2);
 }
+
+/// A one-request OpenAI-compatible server: records the body, streams "ok".
+fn chat_server() -> (String, std::sync::mpsc::Receiver<serde_json::Value>) {
+    use std::io::{BufRead, BufReader, Read, Write};
+    let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}/v1", l.local_addr().unwrap());
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        for s in l.incoming().flatten() {
+            let mut r = BufReader::new(s.try_clone().unwrap());
+            let (mut line, mut len, mut post) = (String::new(), 0usize, false);
+            loop {
+                line.clear();
+                if r.read_line(&mut line).unwrap_or(0) == 0 || line == "\r\n" {
+                    break;
+                }
+                post |= line.starts_with("POST ");
+                if let Some(v) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                    len = v.trim().parse().unwrap_or(0);
+                }
+            }
+            let mut body = vec![0; len];
+            let _ = r.read_exact(&mut body);
+            let mut s = s;
+            if !post {
+                let _ = s.write_all(b"HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: 11\r\nconnection: close\r\n\r\n{\"data\":[]}");
+                continue;
+            }
+            let _ = tx.send(serde_json::from_slice(&body).unwrap_or_default());
+            let sse = "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"ok\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n";
+            let _ = write!(
+                s,
+                "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{sse}",
+                sse.len()
+            );
+        }
+    });
+    (url, rx)
+}
+
+/// `requestParams` adds a server's own fields (NVIDIA's `reasoning_budget`) to the requests for
+/// the models it names, the most specific entry winning, and never to other models.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn request_params_reach_the_openai_endpoint_for_the_models_they_name() {
+    let e = env();
+    std::fs::create_dir_all(e.cwd.join(".kodact")).unwrap();
+    std::fs::write(
+        e.cwd.join(".kodact/settings.json"),
+        serde_json::json!({"requestParams": {
+            "*": {"top_p": 0.9},
+            "nvidia/*": {"chat_template_kwargs": {"thinking": true}},
+            "nvidia/nemotron-x": {"reasoning_budget": 16384, "top_p": 0.95, "messages": []}
+        }})
+        .to_string(),
+    )
+    .unwrap();
+    for (model, want) in [
+        (
+            "nvidia/nemotron-x",
+            serde_json::json!({"reasoning_budget": 16384, "top_p": 0.95, "chat_template_kwargs": {"thinking": true}}),
+        ),
+        ("gpt-4o", serde_json::json!({"top_p": 0.9})),
+    ] {
+        let (url, bodies) = chat_server();
+        let mut c = kodact(&e, &["-p", "hello", "--model", model]);
+        c.env("KODACT_OPENAI_BASE_URL", &url).env("KODACT_OPENAI_API_KEY", "sk-x").env("KODACT_MAX_RETRIES", "0");
+        let (code, out, err) = tokio::task::spawn_blocking(move || run(c)).await.unwrap();
+        assert_eq!(code, 0, "{err}");
+        assert_eq!(out.trim(), "ok");
+        assert!(err.contains("requestParams.nvidia/nemotron-x.messages"), "a reserved field is refused: {err}");
+        let body = bodies.recv_timeout(Duration::from_secs(5)).unwrap();
+        for (k, v) in want.as_object().unwrap() {
+            assert_eq!(&body[k], v, "{model}: {k} in {body}");
+        }
+        assert!(body["messages"].as_array().is_some_and(|m| !m.is_empty()), "the conversation stays");
+        if model == "gpt-4o" {
+            assert!(body.get("reasoning_budget").is_none() && body.get("chat_template_kwargs").is_none(), "{body}");
+        }
+    }
+}

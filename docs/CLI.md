@@ -350,6 +350,25 @@ Each request goes to, in this order:
   KodAct stops sending it to that model. A
   gateway may also take it and ignore it: compare a reply's output tokens or
   time with and without `--effort low` to see whether yours honors it.
+- `requestParams` adds a server's own request fields, the ones KodAct doesn't
+  know, to every request for a model to an OpenAI-compatible endpoint:
+  NVIDIA's `reasoning_budget` (a hard cap on reasoning tokens), vLLM's
+  `chat_template_kwargs`, `top_p`, `repetition_penalty`…
+  ```json
+  {"requestParams": {
+    "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning": {"reasoning_budget": 16384},
+    "nvidia/*": {"top_p": 0.95},
+    "*": {"seed": 7}
+  }}
+  ```
+  Keys are a model id, a prefix pattern (`nvidia/*`) or `*`. Every match
+  applies, the most specific last, so it wins. The fields go on over what
+  KodAct set (`temperature`, `reasoning_effort`, `max_tokens`); an object merges
+  field by field; `null` removes a field KodAct sends. `model`, `messages`,
+  `tools`, `stream` and `stream_options` can't be set (a warning says so). A
+  field the endpoint refuses is taken out of the retry like any refused
+  field. A budget set too low cuts the reasoning short and can make the answer
+  wrong.
 - The OpenAI-compatible endpoint may need no key (a local server): KodAct
   starts without one, silently for `localhost` and private addresses, with a
   warning otherwise. The Messages API always needs one.
