@@ -472,7 +472,8 @@ impl Engine {
     /// It asks before a command `mode::auto_mode_allows` refuses (deletes, `sudo`, pushes,
     /// history rewrites, publishing, uploads, `ssh`, remote `curl`, changes through `docker`),
     /// a write outside the working directories and the temp folder, a read of a secret
-    /// (`~/.ssh`, cloud credentials), and an MCP tool, which can do anything. Deny and ask
+    /// (`~/.ssh`, cloud credentials), and an MCP tool its server marks destructive. Other MCP
+    /// tools run: the user installed the server to use it. Deny and ask
     /// rules and dangerous commands were decided before.
     fn auto_allows(&self, req: &Request) -> bool {
         match &req.subject {
@@ -491,7 +492,8 @@ impl Engine {
                 !*write || self.in_working_dirs(&p) || self.in_temp(&p)
             }
             Subject::Url(_) => true,
-            Subject::Name(_) | Subject::None => !req.tool.starts_with("mcp__"),
+            Subject::Name(n) if req.tool.starts_with("mcp__") => n != "destructive",
+            Subject::Name(_) | Subject::None => true,
         }
     }
 

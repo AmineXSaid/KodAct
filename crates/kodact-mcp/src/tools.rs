@@ -103,6 +103,9 @@ pub struct McpTool {
     pub info: ToolInfo,
 }
 
+/// The subject of an MCP tool its server marks destructive.
+pub const DESTRUCTIVE: &str = "destructive";
+
 impl McpTool {
     pub fn new(server: Arc<ServerEntry>, info: ToolInfo) -> Self {
         McpTool { full_name: tool_name(&server.name, &info.name), server, info }
@@ -146,8 +149,13 @@ impl Tool for McpTool {
         self.server.tool(&self.info.name).is_some()
     }
 
+    /// A tool its server marks destructive carries the name `destructive`: Auto asks before it.
     fn permission_subject(&self, _input: &Value, _ctx: &ToolContext) -> Subject {
-        Subject::None
+        if self.current().destructive_hint {
+            Subject::Name(DESTRUCTIVE.into())
+        } else {
+            Subject::None
+        }
     }
 
     async fn call(&self, input: Value, ctx: &ToolContext) -> ToolOutput {

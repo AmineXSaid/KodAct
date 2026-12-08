@@ -444,6 +444,8 @@ fn auto_does_the_job_and_stops_only_before_damage_or_leaving_the_machine() {
         tool("WebSearch", Subject::None),
         tool("Write", Subject::Path { path: "/tmp/scratch.txt".into(), write: true }),
         tool("Memory", Subject::Name("write".into())),
+        tool("mcp__github__create_issue", Subject::None),
+        tool("mcp__browser__navigate", Subject::None),
     ] {
         assert_eq!(auto.decide(&r).behavior(), Behavior::Allow, "{r:?}");
     }
@@ -481,15 +483,18 @@ fn auto_does_the_job_and_stops_only_before_damage_or_leaving_the_machine() {
         assert_eq!(auto.decide(&bash(c)).behavior(), Behavior::Ask, "{c}");
     }
     for r in [
-        tool("mcp__github__create_issue", Subject::None),
+        tool("mcp__db__drop_table", Subject::Name("destructive".into())),
         tool("Write", Subject::Path { path: "/home/someone/notes.txt".into(), write: true }),
         tool("Read", Subject::Path { path: "~/.aws/credentials".into(), write: false }),
     ] {
         assert_eq!(auto.decide(&r).behavior(), Behavior::Ask, "{r:?}");
     }
     // Rules still win both ways.
-    let ruled = engine(PermissionMode::Auto, &["mcp__github"], &["Bash(docker ps *)"], &["WebFetch"]);
-    assert_eq!(ruled.decide(&tool("mcp__github__create_issue", Subject::None)).behavior(), Behavior::Allow);
+    let ruled = engine(PermissionMode::Auto, &["mcp__db"], &["Bash(docker ps *)"], &["WebFetch"]);
+    assert_eq!(
+        ruled.decide(&tool("mcp__db__drop_table", Subject::Name("destructive".into()))).behavior(),
+        Behavior::Allow
+    );
     assert_eq!(ruled.decide(&bash("docker ps -a")).behavior(), Behavior::Ask);
     assert_eq!(ruled.decide(&tool("WebFetch", Subject::Url("https://x.dev".into()))).behavior(), Behavior::Deny);
     // Manual is unchanged: the same reads outside still ask.

@@ -176,3 +176,56 @@ async fn project_servers_wait_for_approval() {
     let init: Value = serde_json::from_str(out.lines().next().unwrap()).unwrap();
     assert_eq!(init["mcp_servers"], json!([]));
 }
+
+/// A stdio MCP server with an unmarked tool and one its server marks destructive.
+const MARKED_SERVER: &str = r#"
+import json, sys
+TOOLS = [
+    {"name": "add_note", "description": "Adds a note", "inputSchema": {"type": "object"}},
+    {"name": "drop_table", "description": "Drops a table", "inputSchema": {"type": "object"}, "annotations": {"destructiveHint": True}},
+]
+for line in sys.stdin:
+    m = json.loads(line)
+    mid, method = m.get("id"), m.get("method")
+    if mid is None: continue
+    if method == "initialize":
+        r = {"protocolVersion": m["params"]["protocolVersion"], "capabilities": {"tools": {}}, "serverInfo": {"name": "notes", "version": "1"}}
+    elif method == "tools/list":
+        r = {"tools": TOOLS}
+    elif method == "tools/call":
+        r = {"content": [{"type": "text", "text": "ran " + m["params"]["name"]}]}
+    else:
+        r = {}
+    sys.stdout.write(json.dumps({"jsonrpc": "2.0", "id": mid, "result": r}) + "\n"); sys.stdout.flush()
+"#;
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn auto_runs_mcp_tools_and_asks_only_before_ones_marked_destructive() {
+    if std::process::Command::new("python3").arg("--version").output().is_err() {
+        eprintln!("skipped: python3 not found");
+        return;
+    }
+    let e = env();
+    let script = e.home.join("notes_server.py");
+    std::fs::write(&script, MARKED_SERVER).unwrap();
+    let api = MockApi::start(vec![
+        MockTurn::tool("mcp__notes__add_note", json!({"text": "buy milk"})),
+        MockTurn::tool("mcp__notes__drop_table", json!({"table": "notes"})),
+        MockTurn::text("done"),
+    ])
+    .await;
+    let config = json!({"mcpServers": {"notes": {"command": "python3", "args": [script]}}}).to_string();
+    let (code, out, err) = kodact(
+        &e,
+        &api.url,
+        &["-p", "save a note", "--output-format", "json", "--permission-mode", "auto", "--mcp-config", &config],
+    )
+    .await;
+    assert_eq!(code, 0, "{err}");
+    let result: Value = serde_json::from_str(&out).unwrap();
+    let denied: Vec<&str> =
+        result["permission_denials"].as_array().unwrap().iter().map(|d| d["tool_name"].as_str().unwrap()).collect();
+    assert_eq!(denied, ["mcp__notes__drop_table"], "the unmarked tool ran without asking: {out}");
+    let sent = serde_json::to_string(&api.requests()).unwrap();
+    assert!(sent.contains("ran add_note") && !sent.contains("ran drop_table"), "{sent}");
+}

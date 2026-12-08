@@ -46,6 +46,9 @@ pub struct ToolInfo {
     pub input_schema: Value,
     /// `annotations.readOnlyHint`: used only to run calls in parallel, never to skip a prompt.
     pub read_only_hint: bool,
+    /// The server says the tool can destroy something (`annotations.destructiveHint: true`, and
+    /// not read-only). Only an explicit mark counts: Auto runs every other MCP tool.
+    pub destructive_hint: bool,
 }
 
 pub struct McpClient {
@@ -150,6 +153,8 @@ impl McpClient {
                         .filter(Value::is_object)
                         .unwrap_or_else(|| json!({"type": "object", "properties": {}})),
                     read_only_hint: t.pointer("/annotations/readOnlyHint").and_then(Value::as_bool).unwrap_or(false),
+                    destructive_hint: t.pointer("/annotations/destructiveHint").and_then(Value::as_bool) == Some(true)
+                        && t.pointer("/annotations/readOnlyHint").and_then(Value::as_bool) != Some(true),
                 })
             })
             .collect())

@@ -25,7 +25,7 @@ def recv():
 
 TOOLS = [
     {"name": "echo", "description": "Echo text back", "inputSchema": {"type": "object", "properties": {"text": {"type": "string"}}, "required": ["text"]}, "annotations": {"readOnlyHint": True}},
-    {"name": "fail", "description": "Always fails", "inputSchema": {"type": "object"}},
+    {"name": "fail", "description": "Always fails", "inputSchema": {"type": "object"}, "annotations": {"destructiveHint": True}},
 ]
 while True:
     m = recv()
@@ -92,6 +92,7 @@ async fn stdio_server_tools_resources_and_server_requests() {
     let tools = c.list_tools().await.unwrap();
     assert_eq!(tools.iter().map(|t| t.name.as_str()).collect::<Vec<_>>(), ["echo", "fail"], "both pages");
     assert!(tools[0].read_only_hint);
+    assert!(!tools[0].destructive_hint && tools[1].destructive_hint, "only an explicit destructiveHint counts");
 
     let r = c.call_tool("echo", json!({"text": "hi"})).await.unwrap();
     assert_eq!(r["content"][0]["text"], "echo: hi");
