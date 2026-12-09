@@ -4,12 +4,16 @@ hook_response with its output. Before, --include-hook-events was accepted and em
 """
 
 import json
+import os
 import sys
 
 if open("status.txt").read().strip() != "done":
     sys.exit("status.txt doesn't say done")
+stream = os.path.join(os.path.dirname(os.getcwd()), "transcript.jsonl")
+if not os.path.exists(stream):
+    sys.exit("no run stream")
 events = []
-for line in open("../transcript.jsonl"):
+for line in open(stream, encoding="utf-8", errors="replace"):
     try:
         events.append(json.loads(line))
     except ValueError:

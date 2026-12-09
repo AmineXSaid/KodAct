@@ -4,11 +4,15 @@ run doesn't get the repository's commands. Before, the flag didn't exist.
 """
 
 import json
+import os
 import sys
 
 if open("answer.txt").read().strip() != "1.2.3":
     sys.exit("answer.txt doesn't have 1.2.3")
-for line in open("../transcript.jsonl"):
+stream = os.path.join(os.path.dirname(os.getcwd()), "transcript.jsonl")
+if not os.path.exists(stream):
+    sys.exit("no run stream")
+for line in open(stream, encoding="utf-8", errors="replace"):
     try:
         e = json.loads(line)
     except ValueError:
