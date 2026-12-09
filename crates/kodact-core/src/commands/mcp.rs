@@ -10,7 +10,7 @@ use super::run::{err, ok};
 use super::{Exec, Surface};
 use crate::view::{Effect, SessionView, ViewState};
 
-const USAGE: &str = "Usage: /mcp [reconnect|enable|disable <server|all>]";
+const USAGE: &str = "Usage: /mcp [reconnect|enable|disable <server|all>] | /mcp login|logout <server>";
 
 /// `/mcp`, from the session view: it runs mid-turn too. The manager serializes each server's
 /// changes, so tool calls in flight see a consistent state; what the session derives from the
@@ -22,6 +22,9 @@ pub(super) async fn run(v: &SessionView, args: &str) -> Exec {
         return ok(listing(d));
     }
     let words: Vec<&str> = args.split_whitespace().collect();
+    if let ["login" | "logout", name] = words.as_slice() {
+        return sign_in(v, d, words[0] == "login", name).await;
+    }
     let (Some(action), [_, target]) = (words.first().copied().and_then(ServerAction::parse), words.as_slice()) else {
         return err(USAGE);
     };
@@ -130,4 +133,59 @@ fn listing(d: &ViewState) -> String {
     }
     s.push_str("\nManage them with /mcp reconnect, enable or disable <server|all>.");
     s
+}
+
+/// `/mcp login <server>`: the OAuth sign-in `kodact mcp login` runs, from the session; the URL
+/// shows at once, and the server reconnects with the token once you've signed in.
+/// `/mcp logout <server>` forgets the token.
+async fn sign_in(v: &SessionView, d: &ViewState, login: bool, name: &str) -> Exec {
+    let Some(m) = d.mcp.clone() else { return err("No MCP servers configured. Add one with `kodact mcp add`.") };
+    let Some(entry) = m.servers.iter().find(|s| s.name == name) else {
+        return err(format!("No MCP server named {name}."));
+    };
+    let url = match entry.config.as_ref().map(|c| &c.config) {
+        Some(kodact_mcp::ServerConfig::Http { url, .. }) => url.clone(),
+        Some(_) => return err(format!("{name} isn't an http server: sign-in works with http servers only.")),
+        None => return err(format!("{name} needs your approval first: `kodact mcp approve {name}`.")),
+    };
+    let store = kodact_mcp::oauth::store_at(None);
+    if !login {
+        let had = store.get(&url).is_some();
+        if let Err(e) = store.put(&url, None) {
+            return err(format!("Couldn't update the saved tokens: {e}"));
+        }
+        if !had {
+            return ok(format!("No sign-in saved for {name}."));
+        }
+        let _ = m.apply(ServerAction::Reconnect, name).await;
+        v.record(Effect::RefreshMcp);
+        return ok(format!("Signed out of {name}."));
+    }
+    let handle = d.handle.clone();
+    let open: Box<dyn Fn(&str) + Send + Sync> = Box::new(move |u: &str| {
+        let how = if kodact_mcp::oauth::open_browser(u) {
+            "Opened the browser to sign in"
+        } else {
+            "Open this URL to sign in"
+        };
+        handle.notice(
+            kodact_engine::NoticeLevel::Info,
+            format!("{how} to {}. If it didn't open, go to:\n{u}", u.split('?').next().unwrap_or(u)),
+        );
+    });
+    let lo =
+        kodact_mcp::oauth::LoginOptions { client_id: None, port: 0, open, wait: std::time::Duration::from_secs(300) };
+    if let Err(e) = kodact_mcp::oauth::login(&url, &store, lo).await {
+        return err(format!("Couldn't sign in to {name}: {e}"));
+    }
+    let results = m.apply(ServerAction::Reconnect, name).await.unwrap_or_default();
+    v.record(Effect::RefreshMcp);
+    match results.first() {
+        Some(Ok(o)) if matches!(o.status, Status::Connected) => {
+            ok(format!("Signed in to {name}: connected, {} tools.", o.tools))
+        }
+        Some(Ok(o)) => err(format!("Signed in to {name}, but it didn't connect: {:?}", o.status)),
+        Some(Err(e)) => err(format!("Signed in to {name}, but it didn't connect: {e}")),
+        None => ok(format!("Signed in to {name}.")),
+    }
 }

@@ -397,8 +397,8 @@ impl HttpTransport {
             let hint = match status.as_u16() {
                 401 if self.oauth.is_some() => {
                     return Err(McpError::Transport(format!(
-                        "HTTP 401: the server needs you to sign in: run `kodact mcp login {}`",
-                        self.name
+                        "HTTP 401: the server needs you to sign in: `/mcp login {}` in a session, or `kodact mcp login {}`",
+                        self.name, self.name
                     )));
                 }
                 401 | 403 => " (check the server's credentials: `headers` in its config)",

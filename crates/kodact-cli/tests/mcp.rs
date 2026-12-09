@@ -393,3 +393,41 @@ async fn login_signs_in_to_an_oauth_server_and_refreshes_its_token() {
     let (_, out, _) = kodact(&e, "http://unused", &["mcp", "get", "vault"]).await;
     assert!(out.contains("kodact mcp login vault"), "{out}");
 }
+
+/// `/mcp login <server>` in a session: the sign-in URL shows at once, and once you've signed in
+/// the server reconnects with its tools; `/mcp logout` forgets the token.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn mcp_login_from_a_session_signs_in_and_reconnects() {
+    use tokio::io::AsyncBufReadExt;
+    let e = env();
+    let accepted = std::sync::Arc::new(std::sync::Mutex::new("none".to_string()));
+    let base = oauth_server(accepted.clone());
+    let (code, _, err) =
+        kodact(&e, "http://unused", &["mcp", "add", "-t", "http", "vault", &format!("{base}/mcp")]).await;
+    assert_eq!(code, 0, "{err}");
+    let mut c = command(&kodact_bin(), &e.cwd, &e.home, "http://unused", &["-p", "--verbose", "/mcp login vault"]);
+    c.env("BROWSER", "true").stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    let mut child = c.spawn().unwrap();
+    let mut lines = tokio::io::BufReader::new(child.stderr.take().unwrap()).lines();
+    let url = tokio::time::timeout(Duration::from_secs(30), async {
+        while let Some(l) = lines.next_line().await.unwrap() {
+            if let Some(u) = l.trim().strip_prefix(&format!("{base}/authorize?")) {
+                return format!("{base}/authorize?{u}");
+            }
+        }
+        panic!("no sign-in URL");
+    })
+    .await
+    .unwrap();
+    let page = reqwest::get(&url).await.unwrap().text().await.unwrap();
+    assert!(page.contains("Signed in"), "{page}");
+    let out = tokio::time::timeout(Duration::from_secs(30), child.wait_with_output()).await.unwrap().unwrap();
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(out.status.success() && stdout.contains("Signed in to vault: connected, 1 tools."), "{stdout}");
+
+    let (code, out, _) = kodact(&e, "http://unused", &["-p", "/mcp logout vault"]).await;
+    assert_eq!(code, 0);
+    assert!(out.contains("Signed out of vault"), "{out}");
+    let (_, out, _) = kodact(&e, "http://unused", &["mcp", "get", "vault"]).await;
+    assert!(out.contains("mcp login vault"), "{out}");
+}

@@ -546,6 +546,8 @@ pub struct Runtime {
 /// A cloneable handle for controlling a running engine (interrupt, mode, model).
 #[derive(Clone)]
 pub struct EngineHandle {
+    /// Where notices go (a command running beside the turn tells the person something now).
+    sink: Arc<dyn EventSink>,
     /// The session's provider, to tell whether a model shorthand can be served.
     provider: Arc<dyn Provider>,
     /// The models the session's endpoints list, once the listing came (`set_known_models`).
@@ -622,6 +624,11 @@ impl Drop for AgentRegistration {
 }
 
 impl EngineHandle {
+    /// Show the person a notice now.
+    pub fn notice(&self, level: NoticeLevel, text: impl Into<String>) {
+        self.sink.emit(EngineEvent::Notice { level, text: text.into() });
+    }
+
     /// Register a running Task agent under its Task call's `tool_use_id`. The returned
     /// token fires when the user stops it; the entry goes when the registration drops.
     pub fn register_agent(&self, id: &str) -> AgentRegistration {
@@ -1134,6 +1141,7 @@ impl Engine {
             turn_running: Default::default(),
             turn_restore: Default::default(),
             skills_loaded: Default::default(),
+            sink: parts.sink.clone(),
         };
         let mut tools = parts.tools;
         if cfg.autonomous && !cfg.is_subagent {
