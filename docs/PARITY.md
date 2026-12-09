@@ -222,13 +222,14 @@ These rows go past the reference CLI. Each names its pillar from `docs/GOALS.md`
 | `-c/--continue`, `-r/--resume`, `--fork-session`, `--session-id`, `--no-session-persistence`, `-n/--name` | partial | `core::continue_and_fork`, `e2e::max_turns_and_continue` | `--name` is accepted but not shown anywhere until the TUI |
 | `--max-turns`, `--max-budget-usd`, `--json-schema` | done | `e2e::max_turns_and_continue`, `engine::c7_budget_and_max_turns_stop_the_run` | `--json-schema` sends `output_config.format`; a final reply that isn't JSON (fenced JSON counts) or doesn't fit is sent back with what's wrong, twice at most, then the run ends `error_max_structured_output_retries` (`e2e::json_schema_replies_that_dont_fit_are_sent_back`) |
 | `--mcp-config`, `--strict-mcp-config` | done | `mcp::session_uses_mcp_tools_and_reports_status`, `mcp::project_servers_wait_for_approval` | |
-| `--settings`, `--setting-sources`, `--bare`, `--safe-mode`, `--restricted` | partial | `config::layers_merge_in_order` | `--restricted` not implemented yet |
+| `--settings`, `--setting-sources`, `--bare`, `--safe-mode`, `--restricted` | done | `config::layers_merge_in_order`, `e2e::restricted_mode_keeps_the_run_to_its_folder` | `--restricted`: no Bash, BashOutput, KillShell or WebFetch unless `--tools` names them; file tools confined to the working directories; only managed settings and `--settings`; only `--mcp-config` servers; no skill or command shell lines; bypassPermissions refused |
 | `--agents`, `--agent`, `--plugin-dir` | done | `agents::json_agents_and_precedence`, `core::sub_agents_are_offered_and_configurable`, `extend::commands_skills_styles_and_plugins` | |
 | `--disable-slash-commands` | done | `e2e::disable_slash_commands_drops_skills_and_custom_commands` | drops skills and custom commands; built-in commands stay |
 | `--debug`, `--debug-file`, `--verbose`, `-v/--version` | done | `e2e::version_and_help` |  |
 | `-w/--worktree` | done | `core::c10_worktree_flag_runs_the_session_in_a_new_worktree`, `git::c10_worktree_session_listed_from_main_repo` | Contract C10. The exit prompt to remove it waits for the TUI |
 | `--autocompact` | done | `core::autocompact_values` | Also `autoCompactWindow` and `autoCompactEnabled` in settings |
-| `--brief`, `--prompt-suggestions`, `--forward-subagent-text` | todo | | |
+| `--prompt-suggestions`, `--forward-subagent-text` | done | `e2e::prompt_suggestions_follow_the_turn`, `e2e::forward_subagent_text_adds_the_agents_text_to_the_stream` | A sub-agent's text and thinking stay out of the stream without `--forward-subagent-text` (tool calls and results are always there) |
+| `--brief` | todo | | Not in the reference's CLI reference: its behaviour isn't known |
 | `--cloud`, `--teleport`, `--remote-control*`, `--desktop`, `--chrome`/`--no-chrome`, `--ide`, `--from-pr`, `--environment`, `--file`, `--bg`, `--tmux`, `--plugin-url`, `--ax-screen-reader`, `--system-prompt-snapshot` | out | | Need a vendor's cloud, desktop or IDE services, or hosted infrastructure that a personal CLI doesn't have |
 
 ## Subcommands

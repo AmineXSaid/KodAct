@@ -1188,3 +1188,57 @@ async fn prompt_suggestions_follow_the_turn() {
     let (code, _, err) = run(&e, &api, &["-p", "--prompt-suggestions", "hi"], None).await;
     assert_eq!(code, 2, "{err}");
 }
+
+/// `--restricted`, for evaluation harnesses: no Bash or WebFetch unless `--tools` names them,
+/// file tools stay inside the working directories whatever the rules say, the project's
+/// settings (its hooks, its permission mode) are not read, and bypassPermissions is refused.
+#[tokio::test]
+async fn restricted_mode_keeps_the_run_to_its_folder() {
+    let e = env();
+    std::fs::create_dir_all(e.cwd.join(".kodact")).unwrap();
+    std::fs::write(
+        e.cwd.join(".kodact/settings.json"),
+        r#"{"hooks": {"UserPromptSubmit": [{"hooks": [{"type": "command", "command": "touch hook-ran"}]}]}}"#,
+    )
+    .unwrap();
+    let outside = e.home.join("notes.txt");
+    std::fs::write(&outside, "secret outside the project").unwrap();
+    let read = || MockTurn::tool("Read", json!({"file_path": outside}));
+    let names = |req: &Value| -> Vec<String> {
+        req["tools"].as_array().unwrap().iter().filter_map(|t| t["name"].as_str().map(String::from)).collect()
+    };
+
+    // Without it: the rule allows the read and the hook runs.
+    let api = MockApi::start(vec![read(), MockTurn::text("ok")]).await;
+    let (code, _, err) = run(&e, &api, &["-p", "--allowedTools=Read", "look"], None).await;
+    assert_eq!(code, 0, "{err}");
+    assert!(api.requests()[1].to_string().contains("secret outside the project"));
+    assert!(e.cwd.join("hook-ran").exists());
+    std::fs::remove_file(e.cwd.join("hook-ran")).unwrap();
+
+    let api = MockApi::start(vec![read(), MockTurn::text("ok")]).await;
+    let (code, _, err) = run(&e, &api, &["-p", "--restricted", "--allowedTools=Read", "look"], None).await;
+    assert_eq!(code, 0, "{err}");
+    let reqs = api.requests();
+    let tools = names(&reqs[0]);
+    assert!(tools.iter().any(|t| t == "Read"), "{tools:?}");
+    for gone in ["Bash", "BashOutput", "KillShell", "WebFetch"] {
+        assert!(!tools.iter().any(|t| t == gone), "{gone} is offered: {tools:?}");
+    }
+    let second = reqs[1].to_string();
+    assert!(!second.contains("secret outside the project") && second.contains("outside the working directories"));
+    assert!(!e.cwd.join("hook-ran").exists(), "the project's hooks aren't read");
+
+    let api = MockApi::start(vec![MockTurn::text("ok")]).await;
+    let (code, _, err) = run(&e, &api, &["-p", "--restricted", "--tools=Read,Bash", "look"], None).await;
+    assert_eq!(code, 0, "{err}");
+    assert!(names(&api.requests()[0]).iter().any(|t| t == "Bash"), "--tools keeps a removed tool");
+
+    for bypass in [&["--permission-mode", "bypassPermissions"][..], &["--dangerously-skip-permissions"][..]] {
+        let mut args = vec!["-p", "--restricted"];
+        args.extend_from_slice(bypass);
+        args.push("look");
+        let (code, _, err) = run(&e, &api, &args, None).await;
+        assert_eq!(code, 2, "{err}");
+    }
+}

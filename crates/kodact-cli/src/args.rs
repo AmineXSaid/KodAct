@@ -218,6 +218,9 @@ pub struct Opts {
     /// Minimal mode: no hooks or memory files
     #[arg(long)]
     pub bare: bool,
+    /// For evaluation harnesses: no tools that run commands or code (Bash, BashOutput, KillShell) and no WebFetch unless --tools names them; file tools only inside the working directories; only managed settings and --settings; no bypassPermissions
+    #[arg(long)]
+    pub restricted: bool,
     /// No skills and no custom slash commands this session (built-in commands stay)
     #[arg(long = "disable-slash-commands")]
     pub disable_slash_commands: bool,

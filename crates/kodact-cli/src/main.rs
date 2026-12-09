@@ -86,6 +86,9 @@ fn launch_options(o: &Opts) -> Result<LaunchOptions, Fail> {
             )));
         }
     }
+    if o.restricted && (o.dangerously_skip_permissions || o.permission_mode.as_deref() == Some("bypassPermissions")) {
+        return Err(Fail::usage("--restricted refuses bypassPermissions"));
+    }
     if let Some(e) = &o.effort {
         if !["low", "medium", "high", "xhigh", "max"].contains(&e.as_str()) {
             return Err(Fail::usage(format!("invalid --effort {e:?}: expected low, medium, high, xhigh or max")));
@@ -137,6 +140,7 @@ fn launch_options(o: &Opts) -> Result<LaunchOptions, Fail> {
         no_session_persistence: o.no_session_persistence,
         bare: o.bare || o.safe_mode,
         disable_slash_commands: o.disable_slash_commands,
+        restricted: o.restricted,
         tui_defaults: false,
         betas: o.betas.clone(),
         autocompact: o.autocompact.clone(),

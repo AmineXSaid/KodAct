@@ -103,6 +103,11 @@ pub struct LaunchOptions {
     pub bare: bool,
     /// `--disable-slash-commands`: no skills and no custom commands (built-in commands stay).
     pub disable_slash_commands: bool,
+    /// `--restricted`: for evaluation harnesses. No tools that run commands or code and no
+    /// WebFetch (unless `--tools` names them), file tools confined to the working directories,
+    /// only managed settings and `--settings`, only `--mcp-config` servers, no skill or command
+    /// shell lines, and no bypassPermissions.
+    pub restricted: bool,
     /// The terminal UI's defaults: the model's reasoning carried (`carryReasoning`) and the
     /// `constraints`, `clock` and `thinkingTimeBox` nudges on, unless the environment or the
     /// settings say otherwise. `-p` and the line REPL keep the measured defaults.
@@ -185,11 +190,18 @@ fn enter_worktree(cwd: &Path, name: &str, session_id: Option<&str>) -> Result<Wo
     Ok(Worktree { name, path: kodact_platform::path::canonicalize(&path).unwrap_or(path), main_repo: root })
 }
 
+/// The tools `--restricted` takes away: those that run commands or code, and WebFetch.
+const RESTRICTED_TOOLS: [&str; 4] = ["Bash", "BashOutput", "KillShell", "WebFetch"];
+
 /// Load the session's settings the way [`build_session`] does.
 fn session_settings(opts: &LaunchOptions, cwd: &Path) -> LoadedSettings {
     let mut sopts = SettingsOptions::new(cwd);
     if let Some(s) = &opts.setting_sources {
         sopts.sources = s.clone();
+    }
+    if opts.restricted {
+        // Managed settings always load; of the rest, only what the command line gave.
+        sopts.sources.retain(|s| *s == SettingSource::Flag);
     }
     sopts.flag = opts.settings.clone();
     load_settings(&sopts)
@@ -226,7 +238,7 @@ pub fn resolve_mcp(opts: &LaunchOptions) -> kodact_mcp::Resolved {
     let mut configs: Vec<String> =
         session_plugins(opts, &settings, &cwd, &mut vec![]).iter().filter_map(|p| p.mcp_config()).collect();
     configs.extend(opts.mcp_configs.iter().cloned());
-    kodact_mcp::resolve(&settings, &cwd, &configs, opts.strict_mcp_config || opts.bare)
+    kodact_mcp::resolve(&settings, &cwd, &configs, opts.strict_mcp_config || opts.bare || opts.restricted)
 }
 
 /// `--plugin-dir` plus the `pluginDirs` setting (relative to the project). None in `--bare`.
@@ -907,7 +919,13 @@ pub fn build_session(
     // Plugins, commands, skills and output styles (M5).
     let plugins = session_plugins(&opts, &settings, &cwd, &mut warnings);
     let no_custom = opts.bare || opts.disable_slash_commands;
-    let commands = if no_custom { vec![] } else { kodact_agents::load_commands(&cwd, &plugins, &mut warnings) };
+    let mut commands = if no_custom { vec![] } else { kodact_agents::load_commands(&cwd, &plugins, &mut warnings) };
+    if opts.restricted {
+        // A command's ``!`command` `` lines run only with its allowed-tools' leave: none here.
+        for c in &mut commands {
+            c.allowed_tools.clear();
+        }
+    }
     let mut skills = if no_custom { vec![] } else { kodact_agents::load_skills(&cwd, &plugins, &mut warnings) };
     apply_skill_settings(&mut skills, &settings);
     let styles = kodact_agents::load_styles(&cwd, &plugins, &mut warnings);
@@ -1038,6 +1056,11 @@ pub fn build_session(
         kodact_agents::skills::add_dir_skills(&mut skills, &ordered, &mut warnings);
         apply_skill_settings(&mut skills, &settings);
     }
+    if opts.restricted {
+        for s in &mut skills {
+            s.no_shell = true;
+        }
+    }
     add_dirs.sort();
     add_dirs.dedup();
     if !add_dirs.is_empty() {
@@ -1059,6 +1082,9 @@ pub fn build_session(
     let bypass_disabled =
         settings.managed().and_then(|m| m.pointer("/permissions/disableBypassPermissionsMode")).and_then(Value::as_str)
             == Some("disable");
+    if mode == PermissionMode::BypassPermissions && opts.restricted {
+        return Err(CoreError::Config("--restricted refuses bypassPermissions".into()));
+    }
     if mode == PermissionMode::BypassPermissions && bypass_disabled {
         warnings.push("bypassPermissions is disabled by managed settings; using default mode.".into());
         mode = PermissionMode::Default;
@@ -1073,6 +1099,7 @@ pub fn build_session(
     let (rules, rule_errors): (RuleSet, _) = RuleSet::from_strings(&allow, &ask, &deny);
     warnings.extend(rule_errors.iter().map(|e| e.to_string()));
     let mut permissions = kodact_permissions::Engine::new(mode, rules, &cwd, &add_dirs);
+    permissions.confined = opts.restricted;
     // Output too long for a tool result is saved here, and may be read back without a prompt.
     let spill_dir = kodact_config::cache_dir().join("tool-output").join(&session_id);
     permissions.add_read_dir(&spill_dir);
@@ -1158,6 +1185,16 @@ pub fn build_session(
     }
     let autonomous = opts.autonomous || settings.bool("/autonomous") == Some(true);
     let mut removed = removed_tools(&opts.disallowed_tools);
+    if opts.restricted {
+        // Kept only when `--tools` names it.
+        let named: Vec<String> =
+            opts.tools.iter().flatten().flat_map(|s| kodact_permissions::split_rule_list(s)).collect();
+        for t in RESTRICTED_TOOLS {
+            if !named.iter().any(|n| n == t) {
+                removed.push(t.to_string());
+            }
+        }
+    }
     if autonomous {
         // Nobody answers questions or approves plans in an unattended run.
         removed.extend(["AskUserQuestion", "EnterPlanMode", "ExitPlanMode"].map(String::from));

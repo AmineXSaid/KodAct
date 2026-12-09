@@ -457,6 +457,20 @@ Each request goes to, in this order:
 `set`, `add` and `remove` write only the file of the scope given (`user` by
 default) and keep its other keys. The output goes to stdout.
 
+### `--restricted`: for evaluation harnesses
+
+A run that can't step outside its folder or run code:
+- Bash, BashOutput, KillShell and WebFetch are not offered, unless `--tools`
+  names them;
+- file tools never reach outside the working directories (the folder and
+  `--add-dir`), whatever the permission mode or rules say;
+- only managed settings and `--settings` are read, so the repository's own
+  settings (its hooks, rules and permission mode) don't apply, and only
+  `--mcp-config` servers start;
+- skills' and commands' ``!`command` `` lines don't run;
+- bypassPermissions (`--permission-mode` or `--dangerously-skip-permissions`)
+  is refused with exit `2`.
+
 ### `kodact agents [--json]`
 
 Lists the sub-agents a session in this folder can use, grouped as project
