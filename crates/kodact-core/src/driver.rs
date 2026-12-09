@@ -702,7 +702,26 @@ impl Driver {
     }
 
     /// After a turn: check an active goal, then settle a self-paced loop iteration.
-    async fn after_turn(&mut self, result: TurnResult, engine_turn: bool, report: &mut Report<'_>) {
+    async fn after_turn(&mut self, mut result: TurnResult, engine_turn: bool, report: &mut Report<'_>) {
+        // EnterWorktree / ExitWorktree ended the step: move the session, then go on with the task there.
+        while let Some(to) = self.engine.take_pending_move() {
+            let note = match self.switch(Switch::Cd(to.clone())).await {
+                Ok(()) => format!(
+                    "This session now works in {}, as the worktree tool asked. Paths are relative to it. \
+                     Continue the task.",
+                    to.display()
+                ),
+                Err(e) => format!(
+                    "The session could not move to {} ({e}). Keep working where you are, and use absolute \
+                     paths for files there.",
+                    to.display()
+                ),
+            };
+            self.notice(NoticeLevel::Info, format!("Now working in {}", self.info.cwd.display()));
+            result = self.submit(MessageContent::Text(format!("<system-reminder>\n{note}\n</system-reminder>"))).await;
+            self.record(&result, false);
+            report(&result);
+        }
         let mut interrupted = result.stop_reason.as_deref() == Some("interrupted");
         // A turn that failed or was blocked before its first model call still counts for the goal.
         if engine_turn && (result.num_turns > 0 || result.is_error || result.prompt_blocked.is_some() || interrupted) {

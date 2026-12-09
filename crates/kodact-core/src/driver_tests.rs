@@ -2381,3 +2381,55 @@ async fn a_skills_claude_shorthand_no_endpoint_serves_keeps_the_model() {
     assert!(texts(first).contains("names a Claude model none of your endpoints serves"), "{}", texts(first));
     assert_eq!(first.output_config.as_ref().unwrap()["effort"], "low", "the effort still holds");
 }
+
+fn git(dir: &Path, args: &[&str]) {
+    let ok = std::process::Command::new("git").args(args).current_dir(dir).status().unwrap().success();
+    assert!(ok, "git {args:?}");
+}
+
+/// EnterWorktree moves the session into a new worktree and the task goes on there in the same
+/// input; ExitWorktree brings it back, and `remove` refuses to drop work unless told to.
+#[tokio::test]
+async fn worktree_tools_move_the_session_and_back() {
+    let mut t = driver_with(|_, o| {
+        for args in [
+            &["init", "-q", "-b", "main"][..],
+            &["config", "user.email", "t@t"],
+            &["config", "user.name", "t"],
+            &["commit", "-q", "--allow-empty", "-m", "first"],
+        ] {
+            git(&o.cwd, args);
+        }
+        o.allowed_tools = vec!["EnterWorktree".into(), "ExitWorktree".into()];
+    });
+    let wt = t.proj.join(".kodact/worktrees/feat");
+    t.p.push(MockTurn::tool("EnterWorktree", serde_json::json!({"name": "feat"})));
+    t.p.push(MockTurn::text("working in the worktree"));
+    let results = run_all(&mut t.d, "work on feat in a worktree").await;
+    assert_eq!(results.len(), 2, "the task goes on after the move: {results:?}");
+    assert_eq!(results[0].stop_reason.as_deref(), Some("moved"));
+    assert_eq!(results[1].result.as_deref(), Some("working in the worktree"));
+    let wt = wt.canonicalize().unwrap();
+    assert_eq!(t.d.info.cwd, wt);
+    assert_eq!(t.d.engine.tool_ctx().project_dir, wt);
+    assert_eq!(kodact_git::current_branch(&wt).as_deref(), Some("kodact/feat"));
+    let req = serde_json::to_string(&t.p.requests().last().unwrap().messages).unwrap();
+    assert!(req.contains("work on feat in a worktree") && req.contains("now works in"), "{req}");
+
+    // Uncommitted work: remove refuses, and the session stays.
+    std::fs::write(wt.join("new.txt"), "x").unwrap();
+    t.p.push(MockTurn::tool("ExitWorktree", serde_json::json!({"action": "remove"})));
+    t.p.push(MockTurn::text("kept it"));
+    run(&mut t.d, "done, remove it").await;
+    assert_eq!(t.d.info.cwd, wt);
+    let req = serde_json::to_string(&t.p.requests().last().unwrap().messages).unwrap();
+    assert!(req.contains("uncommitted changes"), "{req}");
+
+    t.p.push(MockTurn::tool("ExitWorktree", serde_json::json!({"action": "remove", "discard_changes": true})));
+    t.p.push(MockTurn::text("back"));
+    let results = run_all(&mut t.d, "discard it").await;
+    assert_eq!(results.last().unwrap().result.as_deref(), Some("back"));
+    assert_eq!(t.d.info.cwd, t.proj);
+    assert!(!wt.exists(), "the worktree is removed");
+    assert_eq!(kodact_git::current_branch(&t.proj).as_deref(), Some("main"));
+}

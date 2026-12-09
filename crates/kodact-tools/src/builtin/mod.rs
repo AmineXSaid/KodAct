@@ -14,6 +14,7 @@ mod omission;
 mod read;
 mod todo;
 mod web;
+mod worktree;
 mod write;
 
 use std::sync::Arc;
@@ -32,6 +33,7 @@ pub use notebook::NotebookEdit;
 pub use read::{Read, MAX_LINE_CHARS};
 pub use todo::TodoWrite;
 pub use web::{normalize_url, WebBackend, WebFetch, WebSearch};
+pub use worktree::{valid_worktree_name, EnterWorktree, ExitWorktree, WORKTREES_DIR};
 pub use write::Write;
 
 use crate::ToolRegistry;
@@ -53,6 +55,8 @@ pub fn register_core(reg: &mut ToolRegistry) {
     reg.register(Arc::new(AskUserQuestion));
     reg.register(Arc::new(EnterPlanMode));
     reg.register(Arc::new(ExitPlanMode));
+    reg.register(Arc::new(EnterWorktree));
+    reg.register(Arc::new(ExitWorktree));
 }
 
 /// Give the registry's Bash tool the session's shell (description and read-only rules).

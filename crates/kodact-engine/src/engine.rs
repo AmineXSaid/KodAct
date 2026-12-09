@@ -946,6 +946,8 @@ pub struct Engine {
     handle: EngineHandle,
     system: Vec<SystemBlock>,
     session_started: bool,
+    /// Where EnterWorktree / ExitWorktree asked the session to move (the driver moves it).
+    pending_move: Option<std::path::PathBuf>,
     /// Memory and environment context, re-attached after compaction.
     session_context: Option<String>,
     /// The person's requests from the parts of the conversation compaction replaced, oldest
@@ -1173,6 +1175,7 @@ impl Engine {
             handle,
             system: parts.system,
             session_started: false,
+            pending_move: None,
             session_context,
             verify: Default::default(),
             guard: Default::default(),
@@ -1297,6 +1300,11 @@ impl Engine {
     }
 
     /// Tell the model something with the next prompt (a system reminder).
+    /// The directory EnterWorktree or ExitWorktree asked the session to move to, taken once.
+    pub fn take_pending_move(&mut self) -> Option<std::path::PathBuf> {
+        self.pending_move.take()
+    }
+
     pub fn remind(&mut self, text: impl Into<String>) {
         self.reminders.push(text.into());
     }
@@ -3950,6 +3958,12 @@ impl Engine {
                     if let Some(s) = r.stop {
                         turn.stop = Some(s);
                     }
+                    // EnterWorktree / ExitWorktree: the session moves once this step's results are in.
+                    if let Some(to) = r.output.structured.as_ref().and_then(|s| s["moveTo"].as_str()) {
+                        if !r.output.is_error && !self.cfg.is_subagent {
+                            self.pending_move = Some(std::path::PathBuf::from(to));
+                        }
+                    }
                     if let Some(sub) = r.output.structured.as_ref().and_then(|s| s.get("subagentUsage")) {
                         self.record_subagent_usage(sub);
                     }
@@ -4022,6 +4036,9 @@ impl Engine {
                 // What you sent while it worked: the model reads it now, at its next step.
                 if !self.cfg.is_subagent {
                     self.deliver_steers();
+                }
+                if self.pending_move.is_some() && turn.stop.is_none() {
+                    return self.finish(started, turn, ResultSubtype::Success, last_text, Some("moved".into()), None);
                 }
                 if let Some(reason) = turn.stop.clone() {
                     self.notice(NoticeLevel::Info, format!("Stopped by hook: {reason}"));

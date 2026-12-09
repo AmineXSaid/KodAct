@@ -93,7 +93,7 @@ Test names are `<crate or file>::<test>`; `e2e` is `crates/kodact-cli/tests/e2e.
 | SlashCommand | todo | | |
 | ListMcpResources / ReadMcpResource | done | `mcp::stdio_server_tools_resources_and_server_requests` | Named `ListMcpResourcesTool` and `ReadMcpResourceTool`; offered only when a connected server has resources |
 | TaskCreate / TaskUpdate / TaskList / TaskGet | todo | | |
-| EnterWorktree / ExitWorktree | todo | | |
+| EnterWorktree / ExitWorktree | done | `core driver_tests::worktree_tools_move_the_session_and_back` | The session is rebuilt in the worktree (as `/cd` does) and the task continues in the same prompt; `remove` refuses to drop uncommitted or unmerged work unless `discard_changes`; not offered to sub-agents, forks or `--autonomous` runs |
 
 ## Engine
 

@@ -170,7 +170,7 @@ fn enter_worktree(cwd: &Path, name: &str, session_id: Option<&str>) -> Result<Wo
         }
         n => n.to_string(),
     };
-    if !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_' || c == '.') || name.starts_with('.') {
+    if !kodact_tools::builtin::valid_worktree_name(&name) {
         return Err(CoreError::Config(format!("--worktree name {name:?}: use letters, digits, '-', '_' and '.'")));
     }
     let path = root.join(".kodact").join("worktrees").join(&name);
@@ -1132,6 +1132,12 @@ pub fn build_session(
         // Nor does anyone come back later: a task scheduled for after the run never runs, and a
         // wake-up waits out the clock (rstan-to-pystan, 2026-11-17: one ScheduleWakeup, then the time limit).
         removed.extend(["CronCreate", "CronList", "CronDelete", "ScheduleWakeup"].map(String::from));
+        // And the work must land in the checkout the run was given, not in a worktree beside it.
+        removed.extend(["EnterWorktree", "ExitWorktree"].map(String::from));
+    }
+    if !kodact_git::is_repo(&cwd) {
+        // Outside a repository they can only refuse: not worth their place in every request.
+        removed.extend(["EnterWorktree", "ExitWorktree"].map(String::from));
     }
     tools.retain(|n| !removed.iter().any(|r| Rule::parse(r).map(|rule| rule.covers_tool(n)).unwrap_or(false)));
 

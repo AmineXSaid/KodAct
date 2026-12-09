@@ -193,7 +193,14 @@ the files as they are then). Other slash commands and `!shell` lines aren't scan
 - **Worktree:** `-w/--worktree [name]` runs the session in
   `.kodact/worktrees/<name>`, on a new branch `kodact/<name>` (the name is
   generated when left out). The worktree is kept afterwards, and the main
-  checkout is untouched.
+  checkout is untouched. Mid-session, the model can do the same with the
+  `EnterWorktree` tool (when asked to work in a worktree): the session moves
+  there when that step ends and the task goes on in the same prompt.
+  `ExitWorktree` moves it back, keeping the worktree (`action: "keep"`) or
+  removing it and its branch (`"remove"`, which refuses while they hold
+  uncommitted changes or unmerged commits unless `discard_changes` is true).
+  They are offered only inside a git repository, and not to sub-agents,
+  background subtasks or `--autonomous` runs.
 - **Web:**
   - `WebFetch` answers its `prompt` from the page with the small model
     (`smallFastModel` setting), so whole pages stay out of the context. The
