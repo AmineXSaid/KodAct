@@ -404,6 +404,8 @@ A worktree with uncommitted changes is never removed automatically. Test:
 | Stop, SubagentStop | Stopping is blocked. stderr goes to the model, which keeps working. |
 | PreCompact, Notification, SessionStart, SessionEnd | Nothing is blocked. stderr is shown to the user. |
 
+Notification gets `message` and `notification_type`: `permission_prompt`, `question` (AskUserQuestion, plan approval) or `idle_prompt` (the TUI waited a minute for your input). Its matcher matches the type.
+
 **Any other non-zero code** is a non-blocking error: stderr is shown to the
 user and execution continues.
 

@@ -545,6 +545,30 @@ async fn hooks_in_the_loop() {
     assert!(third.messages.last().unwrap().text().contains("run the tests first"));
 }
 
+/// A permission prompt tells Notification hooks the session waits on the person, with the
+/// message and its kind (which the matcher matches); a matcher for another kind stays quiet.
+#[tokio::test]
+async fn a_permission_prompt_fires_the_notification_hook() {
+    let dir = tempfile::tempdir().unwrap();
+    let (seen, other) = (dir.path().join("seen.json"), dir.path().join("other.json"));
+    let hooks = json!({"Notification": [
+        {"matcher": "permission_prompt", "hooks": [{"type": "command", "command": format!("cat > '{}'", seen.display())}]},
+        {"matcher": "idle_prompt", "hooks": [{"type": "command", "command": format!("cat > '{}'", other.display())}]}
+    ]});
+    let h = Harness::new(vec![MockTurn::tool("Mut", json!({"tag": "x"})), MockTurn::text("done")]);
+    let mut e = h.engine_with(EngineConfig::default(), PermissionMode::Default, Arc::new(DenyPrompter), hooks);
+    e.submit(prompt("go")).await;
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while std::fs::read_to_string(&seen).map(|s| s.is_empty()).unwrap_or(true) && Instant::now() < deadline {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let v: Value = serde_json::from_str(&std::fs::read_to_string(&seen).unwrap()).unwrap();
+    assert_eq!(v["hook_event_name"], "Notification");
+    assert_eq!(v["notification_type"], "permission_prompt");
+    assert_eq!(v["message"], "KodAct needs your permission to use Mut");
+    assert!(!other.exists(), "the idle matcher doesn't match a permission prompt");
+}
+
 #[tokio::test]
 async fn user_prompt_hook_can_block() {
     let hooks = json!({"UserPromptSubmit": [{"hooks": [{"type": "command", "command": "echo 'no secrets in prompts' >&2; exit 2"}]}]});

@@ -19,6 +19,9 @@ use tokio::sync::{mpsc, oneshot};
 
 use super::app::{CommandInfo, StatusView, UiEvent};
 
+/// How long the session waits for you before Notification hooks hear `idle_prompt`.
+const IDLE_NOTICE: std::time::Duration = std::time::Duration::from_secs(60);
+
 /// From the UI to the session task.
 #[derive(Debug, Clone, PartialEq)]
 pub enum ToSession {
@@ -521,11 +524,18 @@ pub async fn run(mut driver: Driver, mut rx: mpsc::UnboundedReceiver<ToSession>,
         let _ = ui.send(UiEvent::Status(status(&driver)));
         let _ = ui.send(UiEvent::Idle);
         let wait = driver.next_wait();
+        // Notification hooks hear once when the session has waited a minute for you.
+        let idle_since = tokio::time::Instant::now();
+        let mut idle_told = false;
         let msg = match queue.pop_front() {
             Some(m) => Some(m),
             None => loop {
                 tokio::select! {
                     msg = rx.recv() => break msg,
+                    _ = tokio::time::sleep_until(idle_since + IDLE_NOTICE), if !idle_told => {
+                        idle_told = true;
+                        driver.engine.notify_idle();
+                    }
                     // A scheduled task fires while idle; the UI shows the session busy until it ends.
                     _ = tokio::time::sleep(wait.unwrap_or(far)), if wait.is_some() => {
                         if driver.task_due() {

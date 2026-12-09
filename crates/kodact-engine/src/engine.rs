@@ -1397,6 +1397,11 @@ impl Engine {
         &self.shared.history
     }
 
+    /// Tell Notification hooks the session waits for the person's next prompt.
+    pub fn notify_idle(&self) {
+        crate::exec::notify(&self.shared, "idle_prompt", "KodAct is waiting for your input".into());
+    }
+
     pub fn hooks(&self) -> &HookRunner {
         &self.shared.hooks
     }

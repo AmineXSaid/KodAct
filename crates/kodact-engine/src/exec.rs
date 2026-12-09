@@ -315,6 +315,15 @@ async fn run_one(
                         // they are now in. One it allows runs without the answer (Auto lets a
                         // routine command through), one it denies (Plan, dontAsk) is not run, and
                         // the prompt is withdrawn either way. A hook's own decision stands.
+                        notify(
+                            shared,
+                            if tool.needs_user() { "question" } else { "permission_prompt" },
+                            if tool.needs_user() {
+                                "KodAct has a question for you".to_string()
+                            } else {
+                                format!("KodAct needs your permission to use {name}")
+                            },
+                        );
                         let ask = shared.prompter.ask(prompt);
                         tokio::pin!(ask);
                         let mut recheck = tokio::time::interval(MODE_RECHECK);
@@ -541,4 +550,26 @@ pub(crate) fn apply_permission_update(shared: &Shared, upd: &Value) {
             f(upd);
         }
     }
+}
+
+/// The Notification hook: KodAct waits on the person (`permission_prompt`, `question`,
+/// `idle_prompt`). Its hooks run beside the wait, never holding it up; the matcher matches the kind.
+pub(crate) fn notify(shared: &Shared, kind: &str, message: String) {
+    if !shared.hooks.enabled_for(HookEvent::Notification) {
+        return;
+    }
+    let hooks = shared.hooks.clone();
+    let mode = shared.permissions.read().unwrap().mode.as_str();
+    let kind = kind.to_string();
+    tokio::spawn(async move {
+        hooks
+            .run(
+                HookEvent::Notification,
+                Some(&kind),
+                mode,
+                json!({"message": message, "notification_type": kind}),
+                &CancellationToken::new(),
+            )
+            .await;
+    });
 }
