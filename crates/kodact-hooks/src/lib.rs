@@ -118,6 +118,19 @@ pub trait HookCallbacks: Send + Sync {
 #[derive(Clone, Default)]
 pub struct CallbackSlot(pub std::sync::Arc<std::sync::RwLock<Option<std::sync::Arc<dyn HookCallbacks>>>>);
 
+/// Told when each hook starts and ends (`hook_started`, `hook_response`), for hosts that show
+/// hook activity (`--include-hook-events`).
+pub type HookObserver = std::sync::Arc<dyn Fn(&str, Value) + Send + Sync>;
+
+#[derive(Clone, Default)]
+pub struct ObserverSlot(pub Option<HookObserver>);
+
+impl std::fmt::Debug for ObserverSlot {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("ObserverSlot")
+    }
+}
+
 impl std::fmt::Debug for CallbackSlot {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(if self.0.read().unwrap().is_some() { "CallbackSlot(set)" } else { "CallbackSlot(empty)" })
@@ -322,6 +335,8 @@ pub struct HookRunner {
     pub session: std::sync::Arc<std::sync::RwLock<HooksConfig>>,
     /// The SDK host's hook callbacks, once `initialize` registered some.
     pub callbacks: CallbackSlot,
+    /// Hears each hook start and end.
+    pub observer: ObserverSlot,
 }
 
 impl HookRunner {
@@ -333,6 +348,7 @@ impl HookRunner {
             shell: None,
             session: Default::default(),
             callbacks: Default::default(),
+            observer: Default::default(),
         }
     }
 
@@ -428,14 +444,36 @@ impl HookRunner {
         let shell = self.shell.as_ref().unwrap_or_else(|| kodact_platform::shell::detect());
         let cb = self.callbacks.0.read().unwrap().clone();
         let tool_use_id = input.get("tool_use_id").and_then(Value::as_str).map(str::to_string);
+        let observer = self.observer.0.clone();
         let runs = commands.iter().map(|c| {
             let (cb, input, tool_use_id, stdin) = (cb.clone(), input.clone(), tool_use_id.clone(), &stdin);
+            let observer = observer.clone();
             async move {
-                match (&c.callback, cb) {
+                let hook_id = uuid::Uuid::new_v4().to_string();
+                let about = json!({"hook_id": hook_id, "hook_name": c.command, "hook_event": event.as_str()});
+                if let Some(o) = &observer {
+                    o("hook_started", about.clone());
+                }
+                let r = match (&c.callback, cb) {
                     (Some(id), Some(cb)) => run_callback(&*cb, id, input, tool_use_id, c.timeout, cancel).await,
                     (Some(id), None) => (Some(1), String::new(), format!("SDK hook {id}: the host isn't connected")),
                     (None, _) => run_one(shell, c, stdin, &self.base, cancel).await,
+                };
+                if let Some(o) = &observer {
+                    let (code, stdout, stderr) = &r;
+                    let mut v = about;
+                    v["output"] = json!(format!("{stdout}{stderr}"));
+                    v["stdout"] = json!(stdout);
+                    v["stderr"] = json!(stderr);
+                    v["exit_code"] = json!(code);
+                    v["outcome"] = json!(match code {
+                        Some(0) => "success",
+                        Some(2) => "blocking",
+                        _ => "error",
+                    });
+                    o("hook_response", v);
                 }
+                r
             }
         });
         for (cmd, (code, stdout, stderr)) in commands.iter().zip(futures::future::join_all(runs).await) {

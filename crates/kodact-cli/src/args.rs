@@ -212,6 +212,9 @@ pub struct Opts {
     /// Minimal mode: no hooks or memory files
     #[arg(long)]
     pub bare: bool,
+    /// No skills and no custom slash commands this session (built-in commands stay)
+    #[arg(long = "disable-slash-commands")]
+    pub disable_slash_commands: bool,
     /// Attach an image file to the prompt (repeatable, up to 4 images, max 5 MB each)
     #[arg(long = "image", value_name = "PATH")]
     pub images: Vec<PathBuf>,

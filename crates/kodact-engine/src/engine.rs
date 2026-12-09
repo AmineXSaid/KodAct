@@ -1167,7 +1167,16 @@ impl Engine {
             tools,
             tool_ctx,
             permissions,
-            hooks: parts.hooks,
+            hooks: {
+                // Hook activity reaches hosts as `hook_started` / `hook_response` system lines
+                // (shown with --include-hook-events).
+                let sink = parts.sink.clone();
+                let mut hooks = parts.hooks;
+                hooks.observer = kodact_hooks::ObserverSlot(Some(Arc::new(move |subtype: &str, data: Value| {
+                    sink.emit(EngineEvent::System { subtype: subtype.into(), data })
+                })));
+                hooks
+            },
             prompter: parts.prompter,
             prompt_lock,
             sink: parts.sink,

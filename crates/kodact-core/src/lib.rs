@@ -100,6 +100,8 @@ pub struct LaunchOptions {
     pub no_session_persistence: bool,
     /// `--bare` / `--safe-mode`: no hooks, no memory files.
     pub bare: bool,
+    /// `--disable-slash-commands`: no skills and no custom commands (built-in commands stay).
+    pub disable_slash_commands: bool,
     /// The terminal UI's defaults: the model's reasoning carried (`carryReasoning`) and the
     /// `constraints`, `clock` and `thinkingTimeBox` nudges on, unless the environment or the
     /// settings say otherwise. `-p` and the line REPL keep the measured defaults.
@@ -892,8 +894,9 @@ pub fn build_session(
 
     // Plugins, commands, skills and output styles (M5).
     let plugins = session_plugins(&opts, &settings, &cwd, &mut warnings);
-    let commands = if opts.bare { vec![] } else { kodact_agents::load_commands(&cwd, &plugins, &mut warnings) };
-    let mut skills = if opts.bare { vec![] } else { kodact_agents::load_skills(&cwd, &plugins, &mut warnings) };
+    let no_custom = opts.bare || opts.disable_slash_commands;
+    let commands = if no_custom { vec![] } else { kodact_agents::load_commands(&cwd, &plugins, &mut warnings) };
+    let mut skills = if no_custom { vec![] } else { kodact_agents::load_skills(&cwd, &plugins, &mut warnings) };
     apply_skill_settings(&mut skills, &settings);
     let styles = kodact_agents::load_styles(&cwd, &plugins, &mut warnings);
     let style_name = settings.str("/outputStyle").unwrap_or("default").to_string();

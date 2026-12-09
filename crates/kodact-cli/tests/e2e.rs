@@ -1013,3 +1013,66 @@ async fn sdk_mcp_servers_run_in_the_host() {
         "the host's tool is offered"
     );
 }
+
+/// `--include-hook-events`: each hook's start and end come out as `hook_started` /
+/// `hook_response` system lines (with its output and exit code); without the flag, none do.
+#[tokio::test]
+async fn include_hook_events_reports_each_hook() {
+    for include in [true, false] {
+        let e = env();
+        std::fs::create_dir_all(e.cwd.join(".kodact")).unwrap();
+        std::fs::write(
+            e.cwd.join(".kodact/settings.json"),
+            r#"{"hooks": {"UserPromptSubmit": [{"hooks": [{"type": "command", "command": "echo checked"}]}]}}"#,
+        )
+        .unwrap();
+        let api = MockApi::start(vec![MockTurn::text("hi")]).await;
+        let mut args = vec!["-p", "--output-format", "stream-json", "--verbose"];
+        if include {
+            args.push("--include-hook-events");
+        }
+        args.push("hello");
+        let (code, out, err) = run(&e, &api, &args, None).await;
+        assert_eq!(code, 0, "{err}");
+        let lines: Vec<Value> = out.lines().filter_map(|l| serde_json::from_str(l).ok()).collect();
+        let sub = |s: &str| lines.iter().find(|v| v["type"] == "system" && v["subtype"] == s).cloned();
+        if include {
+            let started = sub("hook_started").expect("hook_started");
+            assert_eq!(started["hook_event"], "UserPromptSubmit");
+            assert_eq!(started["hook_name"], "echo checked");
+            let done = sub("hook_response").expect("hook_response");
+            assert_eq!(done["hook_id"], started["hook_id"]);
+            assert_eq!(done["exit_code"], 0);
+            assert_eq!(done["outcome"], "success");
+            assert_eq!(done["stdout"].as_str().map(str::trim), Some("checked"));
+        } else {
+            assert!(sub("hook_started").is_none() && sub("hook_response").is_none(), "{out}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn disable_slash_commands_drops_skills_and_custom_commands() {
+    for disable in [false, true] {
+        let e = env();
+        std::fs::create_dir_all(e.cwd.join(".kodact/commands")).unwrap();
+        std::fs::write(e.cwd.join(".kodact/commands/greet.md"), "---\ndescription: Say hi\n---\nSay hi.").unwrap();
+        let api = MockApi::start(vec![MockTurn::text("hi")]).await;
+        let mut args = vec!["-p", "--output-format", "stream-json", "--verbose"];
+        if disable {
+            args.push("--disable-slash-commands");
+        }
+        args.push("hello");
+        let (code, out, err) = run(&e, &api, &args, None).await;
+        assert_eq!(code, 0, "{err}");
+        let init: Value = out
+            .lines()
+            .filter_map(|l| serde_json::from_str::<Value>(l).ok())
+            .find(|v| v["type"] == "system" && v["subtype"] == "init")
+            .expect("init");
+        let cmds = init["slash_commands"].to_string();
+        let tools = init["tools"].to_string();
+        assert_eq!(cmds.contains("\"greet\""), !disable, "{cmds}");
+        assert_eq!(tools.contains("\"Skill\""), !disable, "{tools}");
+    }
+}

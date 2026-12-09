@@ -85,6 +85,8 @@ pub struct StreamSink {
     pub include_partial: bool,
     pub replay_user_messages: bool,
     pub verbose: bool,
+    /// `--include-hook-events`: pass on `hook_started` / `hook_response`.
+    pub include_hook_events: bool,
 }
 
 impl EventSink for StreamSink {
@@ -137,6 +139,9 @@ impl EventSink for StreamSink {
                 })
             }
             EngineEvent::System { subtype, mut data } => {
+                if !self.include_hook_events && matches!(subtype.as_str(), "hook_started" | "hook_response") {
+                    return;
+                }
                 if let Value::Object(m) = &mut data {
                     m.insert("session_id".into(), Value::String(sid));
                     m.insert("uuid".into(), Value::String(new_uuid()));

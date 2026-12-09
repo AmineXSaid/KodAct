@@ -213,7 +213,7 @@ These rows go past the reference CLI. Each names its pillar from `docs/GOALS.md`
 | Flag | Status | Test | Notes |
 | --- | --- | --- | --- |
 | `-p/--print`, `--output-format`, `--input-format` | done | `e2e::print_text_and_request_shape`, `e2e::print_json_and_piped_stdin`, `e2e::stream_json_golden_basic`, `args::tests::text_that_starts_with_a_dash_is_text` | A prompt, `--system-prompt` or `--append-system-prompt` that starts with a dash is text when it has a space in it (`- fix the tests`, a skill's `---` front matter); one dash word with no space (`--modle`) is still a flag error |
-| `--include-partial-messages`, `--replay-user-messages`, `--include-hook-events` | partial | `e2e::host_controls_mode_model_and_interrupt`, `e2e::replay_uuid_drives_rewind_files` | `--include-hook-events` is accepted but emits nothing yet |
+| `--include-partial-messages`, `--replay-user-messages`, `--include-hook-events` | done | `e2e::host_controls_mode_model_and_interrupt`, `e2e::replay_uuid_drives_rewind_files`, `e2e::include_hook_events_reports_each_hook` | hook events are `system/hook_started` and `system/hook_response` |
 | `--model`, `--fallback-model`, `--effort`, `--betas` | done | `core::builds_from_settings_and_flags`, `engine::c6_fallback_on_overload_for_this_turn_only`, `snapshot::tests::an_openai_compatible_endpoint_gets_the_effort_for_any_model` | `--effort` reaches an OpenAI-compatible endpoint as `reasoning_effort` for any model, one KodAct doesn't know included; a refused level becomes the closest one the endpoint lists (`openai::tests::a_refused_level_is_sent_as_the_closest_one_the_endpoint_takes`) |
 | `--permission-mode`, `--dangerously-skip-permissions`, `--allow-dangerously-skip-permissions`, `--permission-prompts`, `--permission-prompt-tool` | done | `core::skip_permissions_flag_beats_settings_mode`, `e2e::host_permission_prompt_allow_and_deny`, `e2e::print_errors` |  |
 | `--allowedTools`, `--disallowedTools`, `--tools`, `--add-dir` | done | `core::builds_from_settings_and_flags`, `e2e::headless_denies_and_reports` |  |
@@ -223,7 +223,7 @@ These rows go past the reference CLI. Each names its pillar from `docs/GOALS.md`
 | `--mcp-config`, `--strict-mcp-config` | done | `mcp::session_uses_mcp_tools_and_reports_status`, `mcp::project_servers_wait_for_approval` | |
 | `--settings`, `--setting-sources`, `--bare`, `--safe-mode`, `--restricted` | partial | `config::layers_merge_in_order` | `--restricted` not implemented yet |
 | `--agents`, `--agent`, `--plugin-dir` | done | `agents::json_agents_and_precedence`, `core::sub_agents_are_offered_and_configurable`, `extend::commands_skills_styles_and_plugins` | |
-| `--disable-slash-commands` | todo | | |
+| `--disable-slash-commands` | done | `e2e::disable_slash_commands_drops_skills_and_custom_commands` | drops skills and custom commands; built-in commands stay |
 | `--debug`, `--debug-file`, `--verbose`, `-v/--version` | done | `e2e::version_and_help` |  |
 | `-w/--worktree` | done | `core::c10_worktree_flag_runs_the_session_in_a_new_worktree`, `git::c10_worktree_session_listed_from_main_repo` | Contract C10. The exit prompt to remove it waits for the TUI |
 | `--autocompact` | done | `core::autocompact_values` | Also `autoCompactWindow` and `autoCompactEnabled` in settings |

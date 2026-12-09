@@ -136,6 +136,7 @@ fn launch_options(o: &Opts) -> Result<LaunchOptions, Fail> {
         session_id: o.session_id.clone(),
         no_session_persistence: o.no_session_persistence,
         bare: o.bare || o.safe_mode,
+        disable_slash_commands: o.disable_slash_commands,
         tui_defaults: false,
         betas: o.betas.clone(),
         autocompact: o.autocompact.clone(),
@@ -290,6 +291,7 @@ async fn run_print(cli_prompt: Option<String>, o: Opts) -> Result<i32, Fail> {
             include_partial: o.include_partial_messages,
             replay_user_messages: o.replay_user_messages,
             verbose: o.verbose,
+            include_hook_events: o.include_hook_events,
         })
     } else {
         Arc::new(QuietSink { verbose: o.verbose, quiet: o.quiet })
