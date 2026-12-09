@@ -285,3 +285,28 @@ async fn memory_edit_opens_the_editor_and_the_next_message_uses_it() {
     let sent = api.requests()[0].to_string();
     assert!(sent.contains("Always indent with tabs."), "the edited memory is sent: {sent}");
 }
+
+/// `/plugin add` from the session: the install's own review and question run on the terminal,
+/// your answer reaches it (not the UI), and the plugin's command is there once it's done.
+#[tokio::test(flavor = "multi_thread")]
+async fn plugin_add_from_the_session_asks_installs_and_reloads() {
+    let d = dirs();
+    let plug = d.home.join("greeter");
+    std::fs::create_dir_all(plug.join(".claude-plugin")).unwrap();
+    std::fs::create_dir_all(plug.join("commands")).unwrap();
+    std::fs::write(plug.join(".claude-plugin/plugin.json"), r#"{"name": "greeter", "description": "Greets"}"#).unwrap();
+    std::fs::write(plug.join("commands/greet.md"), "---\ndescription: Say hello\n---\nSay hello to $ARGUMENTS\n")
+        .unwrap();
+    let api = MockApi::start(vec![]).await;
+    let mut tui = Pty::spawn(&kodact_bin(), &d.cwd, &d.home, &api.url, &[], 100, 30);
+    tui.wait_for("What shall we build?", WAIT).unwrap_or_else(|s| panic!("no front page:\n{s}"));
+    tui.keys(&format!("/plugin add {} -s project\r", plug.display()));
+    tui.wait_for("[y/N]", WAIT).unwrap_or_else(|s| panic!("no question:\n{s}"));
+    tui.keys("y\r");
+    tui.wait_for("Press Enter", WAIT).unwrap_or_else(|s| panic!("no pause:\n{s}"));
+    assert!(d.cwd.join(".kodact/plugins/greeter/commands/greet.md").exists(), "installed:\n{}", tui.screen());
+    tui.keys("\r");
+    tui.wait_for("Reloaded", WAIT).unwrap_or_else(|s| panic!("no reload:\n{s}"));
+    tui.keys("/plugin\r");
+    tui.wait_for("greeter", WAIT).unwrap_or_else(|s| panic!("the plugin isn't loaded:\n{s}"));
+}

@@ -31,7 +31,7 @@ mod switching;
 pub use immediate::{context_usage, execute_immediate, immediate};
 pub(crate) use looping::scheduled_prompt;
 pub(crate) use run::{duration, expand_inline};
-pub use run::{execute, memory_target, run_editor, Exec};
+pub use run::{execute, memory_target, plugin_cli_args, run_editor, run_kodact, Exec};
 pub use session::{clean_title, render_conversation};
 pub(crate) use session::{goal_model, side_request_within};
 pub use settings::{Scope, STYLES, THEMES};
@@ -244,7 +244,7 @@ builtins! {
         "Show the permission rules and working directories, or change the rules"
     ),
     (Plan, "plan", [], "[description]", "Enter plan mode; with a description, start planning it"),
-    (Plugin, "plugin", ["plugins"], "[list]", "List loaded plugins"),
+    (Plugin, "plugin", ["plugins"], "[list | add <source> | update [name] | remove <name> | installed]", "List loaded plugins, or install, update and remove them"),
     (Recap, "recap", [], "", "Summarize the session in one line"),
     (ReleaseNotes, "release-notes", [], "", "Show what changed in each version"),
     (ReloadPlugins, "reload-plugins", [], "", "Reload plugins without restarting"),

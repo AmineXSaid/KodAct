@@ -245,7 +245,11 @@ pub async fn execute(d: &mut Driver, text: &str) -> Exec {
         Builtin::ReleaseNotes => ok(release_notes()),
         Builtin::Plugin => match args {
             "" | "list" => ok(plugins(d)),
-            _ => err("Install plugins from the shell: `kodact plugin add <owner/repo>` (a marketplace or a plugin), then /reload-plugins. A folder loads with --plugin-dir or the pluginDirs setting."),
+            _ => match plugin_cli_args(args) {
+                Some(Ok(cli)) => plugin_from_session(d, cli).await,
+                Some(Err(e)) => err(e),
+                None => err("Usage: /plugin [list | add <source> [--plugin <name>] [-s user|project] | update [name] | remove <name> | installed]"),
+            },
         },
         Builtin::Subtask => subtask(d, args),
         Builtin::Model => super::settings::model(d, args).await,
@@ -521,6 +525,53 @@ pub(super) fn doctor_checks(d: &Driver) -> Vec<crate::doctor::Check> {
 
 fn release_notes() -> String {
     include_str!(env!("KODACT_CHANGELOG")).trim().to_string()
+}
+
+/// `/plugin add|update|remove|installed ...` as `kodact plugin ...` arguments: the same
+/// install, review and confirmation as in the shell. `None` for another word.
+pub fn plugin_cli_args(args: &str) -> Option<Result<Vec<String>, String>> {
+    let words = match shlex::split(args) {
+        Some(w) => w,
+        None => return Some(Err("/plugin: unbalanced quotes".into())),
+    };
+    let verb = match words.first()?.as_str() {
+        "add" | "install" => "add",
+        "update" => "update",
+        "remove" | "uninstall" => "remove",
+        "installed" => "list",
+        _ => return None,
+    };
+    let mut out = vec!["plugin".to_string(), verb.to_string()];
+    out.extend(words.into_iter().skip(1));
+    Some(Ok(out))
+}
+
+/// Run `kodact <args>` on this terminal and wait for it: the install's own review and
+/// questions work as in the shell. The terminal must be in its normal mode (the terminal UI
+/// steps aside first).
+pub fn run_kodact(args: &[String]) -> Result<(), String> {
+    let exe = std::env::current_exe().map_err(|e| format!("can't find the kodact program: {e}"))?;
+    let status = std::process::Command::new(exe)
+        .args(args)
+        .status()
+        .map_err(|e| format!("could not run kodact {}: {e}", args.join(" ")))?;
+    if status.success() {
+        Ok(())
+    } else {
+        Err(format!("kodact {} ended with {status}", args.join(" ")))
+    }
+}
+
+async fn plugin_from_session(d: &mut Driver, cli: Vec<String>) -> Exec {
+    let listing = cli.get(1).map(String::as_str) == Some("list");
+    let run = cli.clone();
+    if let Err(e) = tokio::task::spawn_blocking(move || run_kodact(&run)).await.unwrap_or_else(|e| Err(e.to_string())) {
+        return err(e);
+    }
+    if listing {
+        return ok("");
+    }
+    super::switching::reload(d, "plugins").await
 }
 
 fn plugins(d: &Driver) -> String {

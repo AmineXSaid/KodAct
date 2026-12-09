@@ -105,6 +105,8 @@ pub enum UiEvent {
     Title(String),
     /// Open this file in the person's editor, then reload memory (`/memory edit`).
     EditMemory(std::path::PathBuf),
+    /// Run `kodact <args>` on the terminal, then reload plugins (`/plugin add`, ...).
+    PluginCommand(Vec<String>),
     /// Put this text on the clipboard (`/copy`).
     Copy(String),
     /// The `statusLine` command's output, or `None` when there is none.
@@ -468,6 +470,8 @@ pub struct App {
     pub pending_title: Option<String>,
     /// A memory file to open in the editor, with the UI suspended (`/memory edit`).
     pub pending_edit: Option<std::path::PathBuf>,
+    /// A `kodact plugin ...` command to run with the UI suspended (`/plugin add`, ...).
+    pub pending_plugin: Option<Vec<String>>,
     /// The plan's task in progress, as the spinner says it while the model works: its
     /// `activeForm` ("Running the tests"), or its content when it has none.
     pub todo_active: Option<String>,
@@ -580,6 +584,7 @@ impl App {
             todos: vec![],
             pending_title: None,
             pending_edit: None,
+            pending_plugin: None,
             todo_active: None,
             endpoint: String::new(),
             branch: String::new(),
@@ -1000,6 +1005,7 @@ impl App {
             UiEvent::Look(name) => self.look = super::look::Look::named(&name).unwrap_or_default(),
             UiEvent::Title(name) => self.pending_title = Some(name),
             UiEvent::EditMemory(path) => self.pending_edit = Some(path),
+            UiEvent::PluginCommand(args) => self.pending_plugin = Some(args),
             UiEvent::Copy(text) => self.clipboard = Some(text),
             UiEvent::StatusLine(text) => self.status_text = text,
             UiEvent::Picker(picker) => self.open_picker(picker),
