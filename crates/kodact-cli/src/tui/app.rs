@@ -1264,15 +1264,7 @@ impl App {
                     // The model's plan and the skills it uses, for the sidebar.
                     if let ContentBlock::ToolUse { name, input, .. } = b {
                         if name == "TodoWrite" {
-                            self.todos = todo_items(input);
-                            self.todo_active = active_task(input);
-                            let done = self.todos.iter().filter(|(st, _)| st == "completed").count();
-                            let what = match &self.todo_active {
-                                Some(a) => format!("plan {done}/{} · {a}", self.todos.len()),
-                                None => format!("plan {done}/{}", self.todos.len()),
-                            };
-                            let who = self.main_name();
-                            self.logged(LogEntry::new(&who, None, &what, "plan", LogTone::Plan));
+                            self.set_plan(input);
                         }
                         if let Some(skill) = skill_of(name, input) {
                             self.used_skill(&skill);
@@ -1336,6 +1328,12 @@ impl App {
                     if let ContentBlock::ToolResult { tool_use_id, content, is_error, .. } = b {
                         let (tool, input) = self.calls.remove(tool_use_id).unwrap_or_default();
                         let failed = *is_error == Some(true);
+                        // The task tools change the list one task at a time; their result holds all of it.
+                        if matches!(tool.as_str(), "TaskCreate" | "TaskUpdate") && !failed {
+                            if let Some(list) = tool_use_result.as_ref().filter(|r| r["todos"].is_array()) {
+                                self.set_plan(list);
+                            }
+                        }
                         if matches!(tool.as_str(), "Task" | "Agent") {
                             self.agents_done += 1;
                             if let Some(rec) = self.agent_log.iter_mut().find(|a| a.id == *tool_use_id) {
@@ -3410,6 +3408,19 @@ impl App {
         }
     }
 
+    /// The model's plan for the sidebar, from a TodoWrite call or a task tool's result (`todos`).
+    fn set_plan(&mut self, list: &Value) {
+        self.todos = todo_items(list);
+        self.todo_active = active_task(list);
+        let done = self.todos.iter().filter(|(st, _)| st == "completed").count();
+        let what = match &self.todo_active {
+            Some(a) => format!("plan {done}/{} · {a}", self.todos.len()),
+            None => format!("plan {done}/{}", self.todos.len()),
+        };
+        let who = self.main_name();
+        self.logged(LogEntry::new(&who, None, &what, "plan", LogTone::Plan));
+    }
+
     /// How the session log names the main session: its model, short.
     fn main_name(&self) -> String {
         let m = self.status.model.rsplit('/').next().unwrap_or("").trim();
@@ -4025,6 +4036,46 @@ mod tests {
             is_meta: false,
             parent_tool_use_id: None,
         }));
+    }
+
+    /// The task tools change the plan one task at a time: the sidebar takes the whole list from
+    /// each TaskCreate or TaskUpdate result.
+    #[test]
+    fn the_task_tools_results_fill_the_sidebar_plan() {
+        let mut a = app();
+        let call = |a: &mut App, id: &str, name: &str, input: Value| {
+            a.on_event(UiEvent::Engine(EngineEvent::Assistant {
+                message: kodact_types::ApiMessage {
+                    id: format!("m-{id}"),
+                    kind: "message".into(),
+                    role: kodact_types::Role::Assistant,
+                    model: "m".into(),
+                    content: vec![ContentBlock::ToolUse {
+                        id: id.into(),
+                        name: name.into(),
+                        input,
+                        cache_control: None,
+                        provider: None,
+                    }],
+                    stop_reason: None,
+                    stop_sequence: None,
+                    usage: Default::default(),
+                },
+                uuid: format!("u-{id}"),
+                parent_tool_use_id: None,
+            }));
+        };
+        let task = |id: &str, content: &str, status: &str| json!({"id": id, "content": content, "status": status, "activeForm": format!("Doing {content}")});
+        call(&mut a, "c1", "TaskCreate", json!({"subject": "Parse", "description": "d"}));
+        task_done(&mut a, "c1", "Task #1 created", false, json!({"todos": [task("1", "Parse", "pending")]}));
+        call(&mut a, "c2", "TaskUpdate", json!({"taskId": "1", "status": "in_progress"}));
+        let list = json!({"todos": [task("1", "Parse", "in_progress"), task("2", "Test", "pending")]});
+        task_done(&mut a, "c2", "Updated task #1 status", false, list);
+        assert_eq!(a.todos, vec![("in_progress".into(), "Parse".into()), ("pending".into(), "Test".into())]);
+        assert_eq!(a.todo_active.as_deref(), Some("Doing Parse"));
+        call(&mut a, "c3", "TaskUpdate", json!({"taskId": "9"}));
+        task_done(&mut a, "c3", "No task #9", true, json!({}));
+        assert_eq!(a.todos.len(), 2, "a failed call leaves the plan as it was");
     }
 
     /// The sidebar's agents come as lanes, one a kind, each kind in its own colour for the whole

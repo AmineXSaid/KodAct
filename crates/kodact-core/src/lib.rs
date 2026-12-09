@@ -1087,6 +1087,15 @@ pub fn build_session(
         memory_tool(&settings, "KODACT_NOTES", "/tools/notes"),
         checkpoints,
     );
+    // The task tools in place of TodoWrite: by setting, or when `--tools` names one of them
+    // (a script or host written for the reference CLI's task tools).
+    let named_tasks = opts.tools.as_ref().is_some_and(|l| {
+        l.iter()
+            .flat_map(|s| kodact_permissions::split_rule_list(s))
+            .any(|n| kodact_tools::builtin::TASK_TOOLS.contains(&n.as_str()))
+    });
+    let task_tools = named_tasks || memory_tool(&settings, "KODACT_TASKS", "/tools/tasks");
+    kodact_tools::builtin::set_task_tools(&mut tools, task_tools);
     let web_tools = web_tools(&provider, &settings, &session_model(&opts, &settings));
     for t in &web_tools {
         tools.register(t.clone());
@@ -1281,6 +1290,7 @@ pub fn build_session(
         autonomous,
         short: short_prompt(&settings),
         todo_tracking: nudge_config.todo_tracking,
+        task_tools,
         env: env_info,
     };
     let sp_opts = prompt.options();

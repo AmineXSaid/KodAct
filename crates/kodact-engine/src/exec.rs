@@ -467,6 +467,12 @@ async fn run_one(
             }
         }
     }
+    // The task tools change the list one task at a time: the transcript keeps the whole list
+    // after each change, so a resumed session has it (TodoWrite's calls already hold it).
+    if !output.is_error && matches!(name, "TaskCreate" | "TaskUpdate") {
+        let todos = shared.tool_ctx.todos.lock().unwrap().clone();
+        shared.transcript.append_system("todos", serde_json::json!({"todos": todos}));
+    }
     // 7. Output that carries instructions for an agent is marked as data (OWASP LLM01).
     if !output.is_error && !matches!(name, "Write" | "Edit" | "MultiEdit" | "NotebookEdit" | "TodoWrite") {
         if let Some(why) = kodact_tools::injection::suspicious(&output.text_content()) {

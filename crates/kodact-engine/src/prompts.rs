@@ -52,6 +52,15 @@ pub struct SystemPromptOptions {
     pub short: bool,
     /// `nudges.todoTracking`: the task-list section, and TodoWrite's long description.
     pub todo_tracking: bool,
+    /// The task tools are offered in place of TodoWrite (`tools.tasks`): KodAct's own sections
+    /// name them instead.
+    pub task_tools: bool,
+}
+
+/// KodAct's own text about the task list, for a session that offers the task tools in place of
+/// TodoWrite: the same advice, naming the tools there are.
+pub fn for_task_tools(text: &str) -> String {
+    text.replace("(TodoWrite)", "(TaskCreate and TaskUpdate)").replace("TodoWrite", "TaskCreate and TaskUpdate")
 }
 
 /// Facts about the machine and project for the environment section.
@@ -180,7 +189,7 @@ fn fill(text: &str, env: &EnvInfo) -> String {
 pub fn tool_description_overrides(opts: &SystemPromptOptions) -> Vec<(String, String)> {
     let mut out: Vec<(String, String)> =
         opts.prompts_dir.as_deref().map(|d| read_dir_md(&d.join("tools"))).unwrap_or_default();
-    if opts.todo_tracking && !out.iter().any(|(name, _)| name == "TodoWrite") {
+    if opts.todo_tracking && !opts.task_tools && !out.iter().any(|(name, _)| name == "TodoWrite") {
         out.push(("TodoWrite".to_string(), TODO_TOOL.trim().to_string()));
     }
     out
@@ -213,6 +222,9 @@ pub fn build_system(opts: &SystemPromptOptions, env: &EnvInfo) -> (Vec<SystemBlo
     if opts.todo_tracking && opts.replace.is_none() {
         base.push_str("\n\n");
         base.push_str(TODO_SECTION.trim());
+    }
+    if opts.task_tools && opts.replace.is_none() {
+        base = for_task_tools(&base);
     }
     let mut deferred = None;
     let using_default = opts.replace.is_none();

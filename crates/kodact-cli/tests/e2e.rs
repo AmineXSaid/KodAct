@@ -1076,3 +1076,43 @@ async fn disable_slash_commands_drops_skills_and_custom_commands() {
         assert_eq!(tools.contains("\"Skill\""), !disable, "{tools}");
     }
 }
+
+/// `tools.tasks`: the task tools in place of TodoWrite. They keep one list, link tasks that wait
+/// for others, and the list comes back with `-c`.
+#[tokio::test]
+async fn task_tools_keep_a_list_that_survives_a_resume() {
+    let e = env();
+    std::fs::create_dir_all(e.cwd.join(".kodact")).unwrap();
+    std::fs::write(e.cwd.join(".kodact/settings.json"), r#"{"tools": {"tasks": true}}"#).unwrap();
+    let create = |s: &str| MockTurn::tool("TaskCreate", json!({"subject": s, "description": "so it works"}));
+    let update = |v: Value| MockTurn::tool("TaskUpdate", v);
+    let api = MockApi::start(vec![
+        create("Write the parser"),
+        create("Test it"),
+        update(json!({"taskId": "2", "addBlockedBy": ["1"], "status": "in_progress"})),
+        update(json!({"taskId": "1", "status": "completed"})),
+        update(json!({"taskId": "2", "status": "completed"})),
+        MockTurn::text("done"),
+        MockTurn::tool("TaskList", json!({})),
+        MockTurn::text("all done"),
+    ])
+    .await;
+    let (code, out, err) = run(&e, &api, &["-p", "build a parser"], None).await;
+    assert_eq!((code, out.trim()), (0, "done"), "{err}");
+    let reqs = api.requests();
+    let tools: Vec<String> =
+        reqs[0]["tools"].as_array().unwrap().iter().filter_map(|t| t["name"].as_str().map(String::from)).collect();
+    assert!(tools.iter().any(|t| t == "TaskCreate") && !tools.iter().any(|t| t == "TodoWrite"), "{tools:?}");
+    let system = reqs[0]["system"].to_string();
+    assert!(system.contains("TaskCreate and TaskUpdate") && !system.contains("TodoWrite"), "{system}");
+    assert!(reqs[1].to_string().contains("Task #1 created successfully: Write the parser"));
+    assert!(reqs[3].to_string().contains("still blocked by #1"), "{}", reqs[3]);
+
+    let (code, out, err) = run(&e, &api, &["-p", "-c", "what is left?"], None).await;
+    assert_eq!((code, out.trim()), (0, "all done"), "{err}");
+    let last = api.requests().last().unwrap().to_string();
+    assert!(
+        last.contains("#1 [completed] Write the parser") && last.contains("#2 [completed] Test it"),
+        "the list is back after -c: {last}"
+    );
+}

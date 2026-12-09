@@ -50,6 +50,7 @@ known to help until it is measured.
 | `kodact config add` / `remove` for list settings | this commit | compatibility / settings edits that keep the file | `config-allow` | `kodact-eval` before/after | no API key |
 | SSE MCP transport tested against a server | this commit | compatibility / older MCP servers work | `mcp-sse` | `kodact-eval` before/after | no API key |
 | `doctor`: state dir, MCP programs, memory size | this commit | failure recovery / setup problems found before a session | `doctor-mcp` | `kodact-eval` before/after | no API key |
+| TaskCreate / TaskUpdate / TaskList / TaskGet (`tools.tasks`) | this commit | long-horizon execution / no step of a multi-step task dropped | `task-tools` | `kodact-eval` before/after, and TodoWrite against the task tools on the same set | no API key |
 
 ## Done
 

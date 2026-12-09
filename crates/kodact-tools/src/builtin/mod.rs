@@ -12,6 +12,7 @@ mod near;
 mod notebook;
 mod omission;
 mod read;
+mod tasks;
 mod todo;
 mod web;
 mod worktree;
@@ -31,6 +32,7 @@ pub use memory::{drop_checkpoint, notes_path, Checkpoint, Checkpoints, Notes, No
 pub use near::{NearKind, NearMatch};
 pub use notebook::NotebookEdit;
 pub use read::{Read, MAX_LINE_CHARS};
+pub use tasks::{TaskCreate, TaskGet, TaskList, TaskUpdate, TASK_TOOLS};
 pub use todo::TodoWrite;
 pub use web::{normalize_url, WebBackend, WebFetch, WebSearch};
 pub use worktree::{valid_worktree_name, EnterWorktree, ExitWorktree, WORKTREES_DIR};
@@ -57,6 +59,21 @@ pub fn register_core(reg: &mut ToolRegistry) {
     reg.register(Arc::new(ExitPlanMode));
     reg.register(Arc::new(EnterWorktree));
     reg.register(Arc::new(ExitWorktree));
+}
+
+/// The task tools (`tools.tasks`) in place of TodoWrite: TaskCreate where TodoWrite stood, the
+/// others after. One planner at a time, so the model never splits its plan over two lists; both
+/// keep the same list, so the sidebar, reminders and compaction work with either.
+pub fn set_task_tools(reg: &mut ToolRegistry, on: bool) {
+    if !on {
+        return;
+    }
+    if !reg.wrap("TodoWrite", |_| Arc::new(TaskCreate)) {
+        reg.register(Arc::new(TaskCreate));
+    }
+    reg.register(Arc::new(TaskUpdate));
+    reg.register(Arc::new(TaskList));
+    reg.register(Arc::new(TaskGet));
 }
 
 /// Give the registry's Bash tool the session's shell (description and read-only rules).

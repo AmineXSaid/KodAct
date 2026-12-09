@@ -92,7 +92,7 @@ Test names are `<crate or file>::<test>`; `e2e` is `crates/kodact-cli/tests/e2e.
 | Skill | done | `skills::discovers_and_loads_skills_on_demand` | Lists model-invocable skills; one with `paths` is offered once a matching file was read or written |
 | SlashCommand | done | `core driver_tests::the_model_runs_custom_commands_through_skill` | As in current reference versions, through the Skill tool: your commands (with a description, not `disable-model-invocation`) are listed with the skills; a skill of the same name wins |
 | ListMcpResources / ReadMcpResource | done | `mcp::stdio_server_tools_resources_and_server_requests` | Named `ListMcpResourcesTool` and `ReadMcpResourceTool`; offered only when a connected server has resources |
-| TaskCreate / TaskUpdate / TaskList / TaskGet | todo | | |
+| TaskCreate / TaskUpdate / TaskList / TaskGet | done | `e2e::task_tools_keep_a_list_that_survives_a_resume`, `builtin::tasks::tests::tasks_link_change_and_delete`, `tui::app::tests::the_task_tools_results_fill_the_sidebar_plan` | `tools.tasks` (or `--tools` naming one) offers them in place of TodoWrite; one list for both, so reminders, compaction and the sidebar work with either |
 | EnterWorktree / ExitWorktree | done | `core driver_tests::worktree_tools_move_the_session_and_back` | The session is rebuilt in the worktree (as `/cd` does) and the task continues in the same prompt; `remove` refuses to drop uncommitted or unmerged work unless `discard_changes`; not offered to sub-agents, forks or `--autonomous` runs |
 
 ## Engine

@@ -1,0 +1,8 @@
+{
+  "instruction": "Three fixes in stats.py: mean() of an empty list should return 0, median() is wrong for even-length lists (it should average the two middle values), and spread() is off by one. Fix all three.",
+  "check": "python3 \"$KODACT_EVAL_TASK_DIR/hidden/check.py\"",
+  "pillar": "long-horizon execution",
+  "tags": ["tasks", "planning", "everyday"],
+  "timeout_secs": 400,
+  "args": ["--permission-mode", "acceptEdits"]
+}

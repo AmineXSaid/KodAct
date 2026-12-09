@@ -1307,7 +1307,7 @@ impl Engine {
     fn deliver_steers(&mut self) {
         for steer in self.handle.take_steers() {
             let mut blocks = steer.content.clone().into_blocks();
-            blocks.insert(0, ContentBlock::text(STEER_REMINDER));
+            blocks.insert(0, ContentBlock::text(self.plan_words(STEER_REMINDER)));
             let msg = Message::user(blocks);
             self.push_user(msg, false, None, false);
             // The host's own id and words, so it can tell which of its messages landed.
@@ -1604,10 +1604,10 @@ impl Engine {
                 )
             })
             .collect();
-        Some(format!(
+        Some(self.plan_words(&format!(
             "Your task list (TodoWrite) at the time of compaction. Keep it up to date as you continue:\n{}",
             lines.join("\n")
-        ))
+        )))
     }
 
     pub fn emit(&self, ev: EngineEvent) {
@@ -1764,6 +1764,16 @@ impl Engine {
     /// Tell the host about something (`system/<subtype>`) without recording it.
     pub fn announce(&self, subtype: &str, data: Value) {
         self.emit(EngineEvent::System { subtype: subtype.into(), data });
+    }
+
+    /// KodAct's notes about the task list, naming the task tools when they are offered in place of
+    /// TodoWrite (`tools.tasks`).
+    fn plan_words(&self, text: &str) -> String {
+        if self.shared.tools.get("TaskCreate").is_some() {
+            crate::prompts::for_task_tools(text)
+        } else {
+            text.to_string()
+        }
     }
 
     /// TodoWrite items not marked completed, as "[status] content".
@@ -2943,17 +2953,15 @@ impl Engine {
             ids.sort();
             self.shared.transcript.append_system("microcompact", json!({"toolUseIds": ids}));
         }
-        let todos = self
-            .state
-            .messages
-            .iter()
-            .rev()
-            .flat_map(|m| m.tool_uses().collect::<Vec<_>>())
-            .find_map(|(_, name, input)| {
+        let todos = self.state.messages.iter().rev().flat_map(|m| m.tool_uses().collect::<Vec<_>>()).find_map(
+            |(_, name, input)| {
                 (name == "TodoWrite").then(|| input.get("todos").and_then(Value::as_array).cloned()).flatten()
-            })
-            .unwrap_or_default();
-        *self.shared.tool_ctx.todos.lock().unwrap() = todos;
+            },
+        );
+        // The task tools' calls don't hold the whole list: it stays as it is.
+        if todos.is_some() || self.shared.tools.get("TaskCreate").is_none() {
+            *self.shared.tool_ctx.todos.lock().unwrap() = todos.unwrap_or_default();
+        }
     }
 
     /// `/rewind` with code: restore files to how they were before the prompt at `index`.
@@ -3780,7 +3788,8 @@ impl Engine {
             } else {
                 time_boxes = 0;
             }
-            let wrote_todos = tool_uses.iter().any(|(_, name, _)| name == "TodoWrite");
+            let wrote_todos =
+                tool_uses.iter().any(|(_, name, _)| matches!(name.as_str(), "TodoWrite" | "TaskCreate" | "TaskUpdate"));
             self.push_assistant(msg);
             self.count_todo_reply(wrote_todos);
             self.publish_turn(started, &turn);
@@ -4125,7 +4134,7 @@ impl Engine {
                     if !open.is_empty() && todo_reminders < FINISH_REMINDERS {
                         todo_reminders += 1;
                         self.system_event("todo_reminder", json!({"open": open}));
-                        notes.push(todo_reminder(&open));
+                        notes.push(self.plan_words(&todo_reminder(&open)));
                     }
                 }
             }
@@ -4143,7 +4152,7 @@ impl Engine {
                 if !open.is_empty() {
                     todo_reminders += 1;
                     self.system_event("todo_reminder", json!({"open": open, "one_shot": true}));
-                    notes.push(one_shot_todo_reminder(&open));
+                    notes.push(self.plan_words(&one_shot_todo_reminder(&open)));
                 }
             }
 
@@ -4425,7 +4434,7 @@ impl Engine {
         self.cfg.nudges.todo_tracking
             && self.cfg.reminders
             && !self.cfg.is_subagent
-            && self.offered_tools().iter().any(|t| t.name == "TodoWrite")
+            && self.offered_tools().iter().any(|t| t.name == "TodoWrite" || t.name == "TaskCreate")
     }
 
     /// The task list as it stands, one `- [status] task` line each.
@@ -4456,7 +4465,7 @@ impl Engine {
         self.todo_steps.1 = 0;
         let since = self.todo_steps.0;
         self.system_event("nudge", json!({"kind": crate::nudges::Nudge::TodoTracking.as_str(), "replies": since}));
-        Some(todo_reminder_body(since, &self.todo_lines()))
+        Some(self.plan_words(&todo_reminder_body(since, &self.todo_lines())))
     }
 
     /// The task-list note that goes with a prompt (`nudges.todoTracking`): as a conversation
@@ -4469,7 +4478,7 @@ impl Engine {
         let started = self.state.messages.iter().any(|m| m.role == kodact_types::Role::Assistant);
         if !started && self.todo_lines().is_empty() {
             self.system_event("nudge", json!({"kind": crate::nudges::Nudge::TodoTracking.as_str(), "empty": true}));
-            return Some(TODO_EMPTY_NOTE.to_string());
+            return Some(self.plan_words(TODO_EMPTY_NOTE));
         }
         self.todo_reminder_due()
     }
