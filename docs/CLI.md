@@ -116,6 +116,11 @@ working unless they are bound to something else or to `"none"`. A bad entry
 
 When you leave, KodAct prints `Resume this conversation with: kodact --resume <id>`.
 
+`-n/--name <name>` names the session (as `/rename` does later): the name shows
+in the session list and the terminal title (`KodAct · <name>`), and
+`kodact --resume <name>` finds the newest session of that name in this project,
+ignoring case. A name no session has is an error, not a new session.
+
 **The line REPL** (`--no-tui`, or `KODACT_TUI=0`, or when stdout isn't a
 terminal) reads one line at a time and prints the conversation on stdout;
 warnings go to stderr. Ctrl-C interrupts the current turn without killing

@@ -141,6 +141,7 @@ fn launch_options(o: &Opts) -> Result<LaunchOptions, Fail> {
         bare: o.bare || o.safe_mode,
         disable_slash_commands: o.disable_slash_commands,
         restricted: o.restricted,
+        name: o.name.clone(),
         tui_defaults: false,
         betas: o.betas.clone(),
         autocompact: o.autocompact.clone(),

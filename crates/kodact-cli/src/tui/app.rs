@@ -101,6 +101,8 @@ pub enum UiEvent {
     Theme(String),
     /// The UI's style (`tuiStyle`): how its pages and lines are laid out.
     Look(String),
+    /// The session's name (`--name`, `/rename`), for the terminal title.
+    Title(String),
     /// Put this text on the clipboard (`/copy`).
     Copy(String),
     /// The `statusLine` command's output, or `None` when there is none.
@@ -460,6 +462,8 @@ pub struct App {
     pub skills_used: Vec<(String, usize)>,
     /// The model's latest plan (TodoWrite): (status, content).
     pub todos: Vec<(String, String)>,
+    /// A terminal title to set before the next frame (the session's name changed).
+    pub pending_title: Option<String>,
     /// The plan's task in progress, as the spinner says it while the model works: its
     /// `activeForm` ("Running the tests"), or its content when it has none.
     pub todo_active: Option<String>,
@@ -570,6 +574,7 @@ impl App {
             skills: vec![],
             skills_used: vec![],
             todos: vec![],
+            pending_title: None,
             todo_active: None,
             endpoint: String::new(),
             branch: String::new(),
@@ -988,6 +993,7 @@ impl App {
                 self.theme.accent = accent;
             }
             UiEvent::Look(name) => self.look = super::look::Look::named(&name).unwrap_or_default(),
+            UiEvent::Title(name) => self.pending_title = Some(name),
             UiEvent::Copy(text) => self.clipboard = Some(text),
             UiEvent::StatusLine(text) => self.status_text = text,
             UiEvent::Picker(picker) => self.open_picker(picker),
@@ -4036,6 +4042,15 @@ mod tests {
             is_meta: false,
             parent_tool_use_id: None,
         }));
+    }
+
+    /// The session's name reaches the terminal title once, when it is set or changes.
+    #[test]
+    fn a_session_name_is_queued_for_the_terminal_title() {
+        let mut a = app();
+        assert_eq!(a.pending_title, None);
+        a.on_event(UiEvent::Title("parser work".into()));
+        assert_eq!(a.pending_title.take().as_deref(), Some("parser work"));
     }
 
     /// The task tools change the plan one task at a time: the sidebar takes the whole list from

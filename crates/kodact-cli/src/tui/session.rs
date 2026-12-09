@@ -462,6 +462,7 @@ pub async fn run(mut driver: Driver, mut rx: mpsc::UnboundedReceiver<ToSession>,
         let _ = ui.send(UiEvent::Theme(t.clone()));
     }
     let mut look = driver.info.settings.str("/tuiStyle").map(str::to_string);
+    let mut shown_title: Option<String> = None;
     if let Some(l) = &look {
         let _ = ui.send(UiEvent::Look(l.clone()));
     }
@@ -498,6 +499,13 @@ pub async fn run(mut driver: Driver, mut rx: mpsc::UnboundedReceiver<ToSession>,
         if now != theme {
             theme = now;
             let _ = ui.send(UiEvent::Theme(theme.clone().unwrap_or_else(|| "auto".into())));
+        }
+        let name = driver.engine.transcript().title();
+        if name != shown_title {
+            shown_title = name;
+            if let Some(n) = &shown_title {
+                let _ = ui.send(UiEvent::Title(n.clone()));
+            }
         }
         let now = driver.info.settings.str("/tuiStyle").map(str::to_string);
         if now != look {

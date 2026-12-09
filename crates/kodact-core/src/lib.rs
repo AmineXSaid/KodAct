@@ -103,6 +103,8 @@ pub struct LaunchOptions {
     pub bare: bool,
     /// `--disable-slash-commands`: no skills and no custom commands (built-in commands stay).
     pub disable_slash_commands: bool,
+    /// `-n/--name`: the session's name, shown in the session list and the terminal title.
+    pub name: Option<String>,
     /// `--restricted`: for evaluation harnesses. No tools that run commands or code and no
     /// WebFetch (unless `--tools` names them), file tools confined to the working directories,
     /// only managed settings and `--settings`, only `--mcp-config` servers, no skill or command
@@ -982,7 +984,14 @@ pub fn build_session(
             }
         },
         Resume::Id(id) => {
-            let path = store.find(id)?;
+            // An id, or a session's name (`--name`, `/rename`).
+            let path = if kodact_session::validate_session_id(id).is_ok() {
+                store.find(id)?
+            } else {
+                store.find_named(&cwd, id).map(|s| s.path).ok_or_else(|| {
+                    CoreError::Config(format!("no session named {id:?} here; `kodact --resume` lists them"))
+                })?
+            };
             let loaded = LoadedSession::load(&path, None)?;
             // Its file and tools belong to its own directory; writing it from here
             // would split it into two files with the same id.
@@ -1470,6 +1479,9 @@ pub fn build_session(
         system,
     };
     let mut engine = Engine::new(cfg, parts)?;
+    if let Some(name) = opts.name.as_deref().map(str::trim).filter(|n| !n.is_empty()) {
+        engine.transcript().set_title(name);
+    }
     let _ = agent_rt.parent.set(kodact_agents::ParentLink {
         handle: engine.handle(),
         prompter: engine.prompter(),

@@ -836,6 +836,13 @@ fn osc52(text: &str) -> String {
 }
 
 /// Put the terminal back as it was: keyboard flags, paste, raw mode, cursor.
+/// The terminal's window or tab title: the session's name, after "KodAct".
+fn set_terminal_title(name: &str) {
+    let clean: String = name.chars().filter(|c| !c.is_control()).collect();
+    let title = if clean.trim().is_empty() { "KodAct".to_string() } else { format!("KodAct · {}", clean.trim()) };
+    let _ = crossterm::execute!(std::io::stdout(), crossterm::terminal::SetTitle(title));
+}
+
 fn restore() {
     let mut out = std::io::stdout();
     let _ = out.write_all(b"\x1b[>4;0m");
@@ -1480,6 +1487,9 @@ pub async fn run(prompt: Option<String>, o: Opts) -> Result<i32, Fail> {
                     // Take what else is ready, so a burst of deltas is one frame.
                     while let Ok(ev) = ui_rx.try_recv() {
                         app.on_event(ev);
+                    }
+                    if let Some(name) = app.pending_title.take() {
+                        set_terminal_title(&name);
                     }
                 }
                 None => break,

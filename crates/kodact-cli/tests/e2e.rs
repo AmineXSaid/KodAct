@@ -1242,3 +1242,28 @@ async fn restricted_mode_keeps_the_run_to_its_folder() {
         assert_eq!(code, 2, "{err}");
     }
 }
+
+/// `-n/--name` names the session, and `--resume <name>` finds it again (any case); a name
+/// no session has is an error, not a new session.
+#[tokio::test]
+async fn a_named_session_resumes_by_its_name() {
+    let e = env();
+    let api = MockApi::start(vec![MockTurn::text("first"), MockTurn::text("second"), MockTurn::text("other")]).await;
+    let (code, out, err) =
+        run(&e, &api, &["-p", "--output-format", "json", "-n", "parser work", "remember 7"], None).await;
+    assert_eq!(code, 0, "{err}");
+    let first: Value = serde_json::from_str(out.trim()).unwrap();
+    // Another session after it, so "the latest" would be the wrong one.
+    let (code, _, _) = run(&e, &api, &["-p", "unrelated"], None).await;
+    assert_eq!(code, 0);
+    let (code, out, err) =
+        run(&e, &api, &["-p", "--output-format", "json", "--resume", "Parser Work", "what number?"], None).await;
+    assert_eq!(code, 0, "{err}");
+    let second: Value = serde_json::from_str(out.trim()).unwrap();
+    assert_eq!(first["session_id"], second["session_id"]);
+    assert!(api.requests()[2].to_string().contains("remember 7"));
+
+    let (code, _, err) = run(&e, &api, &["-p", "--resume", "no such name", "hi"], None).await;
+    assert_ne!(code, 0);
+    assert!(err.contains("no session named"), "{err}");
+}

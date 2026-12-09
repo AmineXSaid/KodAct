@@ -183,7 +183,7 @@ pub struct Opts {
     /// Do not save the session to disk (print mode)
     #[arg(long = "no-session-persistence")]
     pub no_session_persistence: bool,
-    /// Display name for the session
+    /// Name the session: shown in the session list and the terminal title; `--resume <name>` finds it
     #[arg(short = 'n', long = "name")]
     pub name: Option<String>,
 
