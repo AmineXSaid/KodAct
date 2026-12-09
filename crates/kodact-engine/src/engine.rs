@@ -557,6 +557,9 @@ pub struct EngineHandle {
     /// Messages a host sent while the turn ran (a user line with `priority: "next"`): the
     /// model gets them at its next step, between tool calls, as Claude Code does.
     steers: Arc<Mutex<Vec<Steer>>>,
+    /// The host's id for the next prompt (the `uuid` of its user line): the prompt is stored
+    /// and echoed under it, as Claude Code does, so the host knows its own message.
+    prompt_uuid: Arc<Mutex<Option<String>>>,
     /// A turn is running: a steered message can still reach it.
     turn_running: Arc<std::sync::atomic::AtomicBool>,
     /// The model and effort to go back to when the turn ends, while a skill's
@@ -582,6 +585,12 @@ pub const STEER_REMINDER: &str = "<system-reminder>\nThe user sent the message b
     add it to your task list (TodoWrite), finish the step you are on, then do it: do not drop \
     what you were doing, and do not forget the new request. If it is a question, answer it \
     briefly and carry on.\n</system-reminder>";
+
+/// Whether `s` is a uuid in its usual text form (8-4-4-4-12 hex digits).
+fn is_uuid(s: &str) -> bool {
+    s.len() == 36
+        && s.char_indices().all(|(i, c)| if matches!(i, 8 | 13 | 18 | 23) { c == '-' } else { c.is_ascii_hexdigit() })
+}
 
 /// A message sent while a turn runs, waiting for the model's next step.
 #[derive(Clone, Debug)]
@@ -661,6 +670,15 @@ impl EngineHandle {
         }
         steers.push(steer);
         true
+    }
+
+    /// The host's id for the next prompt, or `None` to forget one no turn took.
+    pub fn set_prompt_uuid(&self, uuid: Option<String>) {
+        *self.prompt_uuid.lock().unwrap() = uuid;
+    }
+
+    fn take_prompt_uuid(&self) -> Option<String> {
+        self.prompt_uuid.lock().unwrap().take()
     }
 
     /// Take back a message not yet delivered. False when it was (or never was queued).
@@ -1124,6 +1142,7 @@ impl Engine {
             snapshot: Default::default(),
             agents: Default::default(),
             steers: Default::default(),
+            prompt_uuid: Default::default(),
             turn_running: Default::default(),
             turn_restore: Default::default(),
             skills_loaded: Default::default(),
@@ -1654,6 +1673,23 @@ impl Engine {
             None => json!({}),
         };
         let uuid = self.shared.transcript.append_user(&msg, is_meta, extra);
+        self.record_user(msg, uuid, is_meta, tool_use_result, emit)
+    }
+
+    /// A prompt, stored under the host's id when it gave one.
+    fn push_user_as(&mut self, msg: Message, uuid: Option<String>) -> String {
+        let uuid = self.shared.transcript.append_user_as(&msg, uuid);
+        self.record_user(msg, uuid, false, None, false)
+    }
+
+    fn record_user(
+        &mut self,
+        msg: Message,
+        uuid: String,
+        is_meta: bool,
+        tool_use_result: Option<Value>,
+        emit: bool,
+    ) -> String {
         if emit {
             self.emit(EngineEvent::User {
                 message: msg.clone(),
@@ -3326,7 +3362,11 @@ impl Engine {
         let model0 = self.handle.model();
         self.maybe_compact(&model0, false, &cancel, &mut turn).await;
         let user_msg = Message::user(blocks);
-        let user_uuid = self.push_user(user_msg.clone(), false, None, false);
+        // Stored under the host's id when it sent one, so its echo matches the row it shows. An
+        // id that is not a uuid, or that the conversation already holds, gets a fresh one.
+        let host_uuid =
+            self.handle.take_prompt_uuid().filter(|u| is_uuid(u) && !self.state.uuids.iter().any(|have| have == u));
+        let user_uuid = self.push_user_as(user_msg.clone(), host_uuid);
         self.emit(EngineEvent::PromptAccepted { message: user_msg, uuid: user_uuid.clone() });
         // Sub-agents write into the caller's checkpoint turn, so rewinding the caller undoes them too.
         if !self.cfg.is_subagent {

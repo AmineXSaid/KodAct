@@ -18,6 +18,7 @@ known to help until it is measured.
 
 | Change | Commit | Pillar / metric | Eval task | What to run | Why not run |
 | --- | --- | --- | --- | --- | --- |
+| A prompt keeps the host's uuid (stored and echoed under it) | this commit | compatibility / host prompts shown once | none: a wire-protocol change with no model in the loop; covered by `e2e::a_retried_request_echoes_the_prompt_once` | the extension's code-server scenario 17 (prompt bubble shown once while the endpoint retries) | no model metric moves; no API key here |
 | Checks on the agent's work (five proposals) | see `docs/VERIFICATION_COMPARISON.md` | verification / truthful finishes | `finish-*`, `verify-*` | `kodact-eval` before/after | no API key where written |
 | Permissions: read-only commands and symlinked reads outside the working directories ask | see `docs/PREPRODUCTION_REPORT.md` (19, 20) | tool design / no unasked writes outside | none added | `kodact-eval` before/after on a permission-heavy set | no API key |
 | Summary model (`compaction.model`) | see `docs/GOALS.md` | context / failed summaries per run | `summary-cutoff` | A/B on quick-thinking | no endpoint access here |

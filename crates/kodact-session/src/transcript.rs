@@ -167,7 +167,11 @@ impl Transcript {
     /// The leaf lock is held from reading the parent to moving the leaf, so two
     /// writers (the engine and a host's control request) can't share a parent.
     fn chained(&self, kind: &str, fields: Value) -> String {
-        let uuid = new_uuid();
+        self.chained_as(kind, fields, None)
+    }
+
+    fn chained_as(&self, kind: &str, fields: Value, uuid: Option<String>) -> String {
+        let uuid = uuid.unwrap_or_else(new_uuid);
         let mut leaf = self.last_uuid.lock().unwrap();
         let mut v = self.base(kind, &uuid, leaf.clone());
         merge(&mut v, fields);
@@ -183,6 +187,11 @@ impl Transcript {
         }
         merge(&mut fields, extra);
         self.chained("user", fields)
+    }
+
+    /// A prompt, under the id the host gave it when there is one.
+    pub fn append_user_as(&self, msg: &Message, uuid: Option<String>) -> String {
+        self.chained_as("user", json!({"message": msg}), uuid)
     }
 
     pub fn append_assistant(&self, msg: &ApiMessage) -> String {

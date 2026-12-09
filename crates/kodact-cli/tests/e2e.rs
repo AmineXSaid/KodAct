@@ -1602,3 +1602,54 @@ async fn rewind_removes_a_file_the_turn_created() {
     h.close_stdin();
     h.wait().await;
 }
+
+/// A retried request doesn't echo the prompt again: an IDE showed it twice while the endpoint
+/// was down (one `isReplay` echo per prompt, whatever the retries).
+#[tokio::test]
+async fn a_retried_request_echoes_the_prompt_once() {
+    let e = env();
+    let api = MockApi::start(vec![MockTurn::http_error(502, "api_error"), MockTurn::text("back")]).await;
+    let mut c = command(&kodact_bin(), &e.cwd, &e.home, &api.url, &stream_args(&["--replay-user-messages"]));
+    c.env("KODACT_MAX_RETRIES", "3");
+    let mut h = Host::spawn(c);
+    // The host's own id for the prompt, as the SDK sends it.
+    let sent = "0b3f6a52-7c1d-4e8a-9f21-5d6c7b8a9e10";
+    h.send(json!({"type": "user", "uuid": sent, "message": {"role": "user", "content": "while down"}, "parent_tool_use_id": null, "session_id": ""})).await;
+    let mut users = vec![];
+    loop {
+        let v = h.until(|v| v["type"] == "user" || v["type"] == "result").await;
+        if v["type"] == "result" {
+            break;
+        }
+        users.push(v);
+    }
+    let echoes: Vec<&Value> = users.iter().filter(|u| u.to_string().contains("while down")).collect();
+    assert_eq!(echoes.len(), 1, "{echoes:#?}");
+    // Echoed under the id the host sent, so the host knows the row it already shows.
+    assert_eq!(echoes[0]["uuid"], sent, "{:#}", echoes[0]);
+    h.close_stdin();
+    h.wait().await;
+    // And stored under it, so a rewind or fork to that row finds it.
+    let stored = std::fs::read_dir(e.home.join(".kodact/state/projects"))
+        .unwrap()
+        .flatten()
+        .flat_map(|d| std::fs::read_dir(d.path()).into_iter().flatten().flatten())
+        .filter(|f| f.path().extension().is_some_and(|x| x == "jsonl"))
+        .any(|f| std::fs::read_to_string(f.path()).unwrap().contains(&format!("\"uuid\":\"{sent}\"")));
+    assert!(stored, "the transcript holds no row under the host's uuid");
+}
+
+#[tokio::test]
+async fn a_prompt_id_that_is_not_a_uuid_is_not_stored() {
+    let e = env();
+    let api = MockApi::start(vec![MockTurn::text("ok")]).await;
+    let mut h =
+        Host::spawn(command(&kodact_bin(), &e.cwd, &e.home, &api.url, &stream_args(&["--replay-user-messages"])));
+    h.send(json!({"type": "user", "uuid": "../../etc", "message": {"role": "user", "content": "hi"}, "parent_tool_use_id": null, "session_id": ""})).await;
+    let echo = h.until(|v| v["type"] == "user" && v["isReplay"] == true).await;
+    assert_ne!(echo["uuid"], "../../etc");
+    assert_eq!(echo["uuid"].as_str().map(str::len), Some(36), "{echo:#}");
+    h.until(|v| v["type"] == "result").await;
+    h.close_stdin();
+    h.wait().await;
+}

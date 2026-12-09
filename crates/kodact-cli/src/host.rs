@@ -176,7 +176,8 @@ pub fn host_hook_caller(out: Arc<Out>, pending: Pending, counter: Arc<AtomicU64>
 
 /// What the reader forwards to the turn loop.
 pub enum Input {
-    User(MessageContent),
+    /// A prompt, with the host's id for it when it gave one.
+    User(MessageContent, Option<String>),
     /// `initialize` carried prompt overrides to apply before the first turn.
     SystemPrompt {
         replace: Option<String>,
@@ -620,11 +621,11 @@ pub async fn read_stdin(ctx: Arc<ControlContext>, tx: mpsc::UnboundedSender<Inpu
                             content: u.message.content.clone(),
                         };
                         if !ctx.live.handle().steer(steer) {
-                            let _ = tx.send(Input::User(u.message.content));
+                            let _ = tx.send(Input::User(u.message.content, u.uuid.clone()));
                         }
                     }
                     _ => {
-                        let _ = tx.send(Input::User(u.message.content));
+                        let _ = tx.send(Input::User(u.message.content, u.uuid));
                     }
                 }
             }

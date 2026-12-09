@@ -396,7 +396,7 @@ async fn run_print(cli_prompt: Option<String>, o: Opts) -> Result<i32, Fail> {
         control = Some(ctx.clone());
         tokio::spawn(host::read_stdin(ctx, tx));
     } else {
-        let _ = tx.send(Input::User(MessageContent::Text(first_prompt.unwrap_or_default())));
+        let _ = tx.send(Input::User(MessageContent::Text(first_prompt.unwrap_or_default()), None));
         let _ = tx.send(Input::Eof);
     }
 
@@ -472,7 +472,7 @@ async fn run_print(cli_prompt: Option<String>, o: Opts) -> Result<i32, Fail> {
                 }
             };
             match input {
-                Some(Input::User(content)) => {
+                Some(Input::User(content, uuid)) => {
                     let content = if !o.images.is_empty() {
                         if o.images.len() > tui::clipboard::MAX_IMAGES {
                             return Err(Fail::usage(format!(
@@ -490,7 +490,10 @@ async fn run_print(cli_prompt: Option<String>, o: Opts) -> Result<i32, Fail> {
                     } else {
                         content
                     };
+                    driver.handle().set_prompt_uuid(uuid);
                     let mut flow = driver.input(content, &mut |r| rep.report(r)).await;
+                    // A command that ran no turn leaves the id unused: it is not the next prompt's.
+                    driver.handle().set_prompt_uuid(None);
                     // Messages sent for the turn's next step that it ended before reaching: they
                     // run now, as one turn, in the order sent (the turn refuses new ones once over).
                     loop {
