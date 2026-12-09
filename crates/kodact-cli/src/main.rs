@@ -708,23 +708,14 @@ fn run_config(action: Option<ConfigAction>) -> Result<i32, Fail> {
             }
         }
         Some(ConfigAction::Set { key, value, scope }) => {
-            let parts: Vec<&str> = if let Some(rest) = key.strip_prefix('/') {
-                rest.split('/').filter(|s| !s.is_empty()).collect()
-            } else {
-                key.split('.').filter(|s| !s.is_empty()).collect()
-            };
-            if parts.is_empty() {
-                return Err(Fail::config(format!("invalid setting key: {key}")));
-            }
-            let path = match scope {
-                ConfigScope::User => kodact_config::kodact_home().join("settings.json"),
-                ConfigScope::Project => kodact_config::project_dir(&cwd).join("settings.json"),
-                ConfigScope::Local => kodact_config::project_dir(&cwd).join("settings.local.json"),
-            };
+            let parts = setting_key(&key)?;
+            let path = scope_file(&cwd, scope);
             let val: Value = serde_json::from_str(&value).unwrap_or_else(|_| Value::String(value));
             kodact_config::write_setting(&path, &parts, val).map_err(|e| Fail::config(e.to_string()))?;
             outln!("Set {key} in {}", path.display());
         }
+        Some(ConfigAction::Add { key, values, scope }) => edit_list(&cwd, &key, values, scope, true)?,
+        Some(ConfigAction::Remove { key, values, scope }) => edit_list(&cwd, &key, values, scope, false)?,
         Some(ConfigAction::Paths) => {
             outln!("config  {}", kodact_config::config_dir().display());
             outln!("state   {}", kodact_config::state_dir().display());
@@ -737,6 +728,61 @@ fn run_config(action: Option<ConfigAction>) -> Result<i32, Fail> {
         }
     }
     Ok(exit::OK)
+}
+
+/// A `config` key, dotted (`permissions.allow`) or a JSON pointer (`/permissions/allow`).
+fn setting_key(key: &str) -> Result<Vec<&str>, Fail> {
+    let parts: Vec<&str> = match key.strip_prefix('/') {
+        Some(rest) => rest.split('/').filter(|s| !s.is_empty()).collect(),
+        None => key.split('.').filter(|s| !s.is_empty()).collect(),
+    };
+    if parts.is_empty() {
+        return Err(Fail::config(format!("invalid setting key: {key}")));
+    }
+    Ok(parts)
+}
+
+fn scope_file(cwd: &std::path::Path, scope: ConfigScope) -> std::path::PathBuf {
+    match scope {
+        ConfigScope::User => kodact_config::kodact_home().join("settings.json"),
+        ConfigScope::Project => kodact_config::project_dir(cwd).join("settings.json"),
+        ConfigScope::Local => kodact_config::project_dir(cwd).join("settings.local.json"),
+    }
+}
+
+/// `config add` / `config remove`: edit a list in one settings file, leaving the rest as it is.
+/// Values parse as JSON when they can (so `config add x 42` adds a number), like `config set`.
+fn edit_list(cwd: &std::path::Path, key: &str, values: Vec<String>, scope: ConfigScope, add: bool) -> Result<(), Fail> {
+    let parts = setting_key(key)?;
+    let path = scope_file(cwd, scope);
+    let file: Value = match std::fs::read_to_string(&path) {
+        Ok(text) => serde_json::from_str(&text).map_err(|e| Fail::config(format!("{}: {e}", path.display())))?,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Value::Null,
+        Err(e) => return Err(Fail::config(format!("{}: {e}", path.display()))),
+    };
+    let pointer: String = parts.iter().map(|p| format!("/{p}")).collect();
+    let mut list = match file.pointer(&pointer) {
+        None | Some(Value::Null) => vec![],
+        Some(Value::Array(a)) => a.clone(),
+        Some(_) => return Err(Fail::config(format!("{key} in {} is not a list", path.display()))),
+    };
+    let parsed: Vec<Value> = values.into_iter().map(|v| serde_json::from_str(&v).unwrap_or(Value::String(v))).collect();
+    let before = list.len();
+    if add {
+        for v in parsed {
+            if !list.contains(&v) {
+                list.push(v);
+            }
+        }
+        outln!("Added {} to {key} in {}", list.len() - before, path.display());
+    } else {
+        list.retain(|v| !parsed.contains(v));
+        if list.len() == before {
+            return Err(Fail::config(format!("none of those values are in {key} in {}", path.display())));
+        }
+        outln!("Removed {} from {key} in {}", before - list.len(), path.display());
+    }
+    kodact_config::write_setting(&path, &parts, Value::Array(list)).map_err(|e| Fail::config(e.to_string()))
 }
 
 /// Settings made before KodAct was renamed (from ForgeCLI) keep working: each

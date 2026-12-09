@@ -476,6 +476,28 @@ pub enum ConfigAction {
         #[arg(long, value_enum, default_value_t = ConfigScope::User)]
         scope: ConfigScope,
     },
+    /// Add values to a list setting (permissions.allow, say), skipping ones already there
+    Add {
+        /// Dotted key or JSON pointer of the list
+        key: String,
+        /// Values to add
+        #[arg(required = true)]
+        values: Vec<String>,
+        /// Which settings file to write: user, project, or local
+        #[arg(long, value_enum, default_value_t = ConfigScope::User)]
+        scope: ConfigScope,
+    },
+    /// Remove values from a list setting
+    Remove {
+        /// Dotted key or JSON pointer of the list
+        key: String,
+        /// Values to remove
+        #[arg(required = true)]
+        values: Vec<String>,
+        /// Which settings file to write: user, project, or local
+        #[arg(long, value_enum, default_value_t = ConfigScope::User)]
+        scope: ConfigScope,
+    },
     /// Print the configuration, state and cache directories and the settings files read
     Paths,
 }

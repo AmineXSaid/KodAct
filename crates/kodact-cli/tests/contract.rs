@@ -540,3 +540,25 @@ fn config_set_writes_the_scope_asked_and_get_reads_it_back() {
     let (code, out, _) = run(kodact(&e, &["config", "get", "permissions.defaultMode"]));
     assert_eq!((code, out.trim()), (0, "plan"));
 }
+
+#[test]
+fn config_add_and_remove_edit_a_list_setting() {
+    let e = env();
+    let file = e.cwd.join(".kodact/settings.json");
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    std::fs::write(&file, r#"{"model": "m", "permissions": {"allow": ["Read"]}}"#).unwrap();
+    let add = ["config", "add", "permissions.allow", "Bash(git status)", "Read", "--scope", "project"];
+    let (code, _, err) = run(kodact(&e, &add));
+    assert_eq!(code, 0, "{err}");
+    let saved: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+    assert_eq!(saved["permissions"]["allow"], serde_json::json!(["Read", "Bash(git status)"]));
+    assert_eq!(saved["model"], "m");
+    let (code, _, err) = run(kodact(&e, &["config", "remove", "/permissions/allow", "Read", "--scope", "project"]));
+    assert_eq!(code, 0, "{err}");
+    let saved: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+    assert_eq!(saved["permissions"]["allow"], serde_json::json!(["Bash(git status)"]));
+    let (code, _, err) = run(kodact(&e, &["config", "remove", "permissions.allow", "Read", "--scope", "project"]));
+    assert_ne!(code, 0, "removing a missing value fails: {err}");
+    let (code, _, _) = run(kodact(&e, &["config", "add", "model", "x", "--scope", "project"]));
+    assert_ne!(code, 0, "a non-list key is refused");
+}

@@ -418,7 +418,7 @@ Each request goes to, in this order:
 - A key helper must print the key and nothing else on one line; any failure
   (exit status, stderr, empty or extra output) is reported and stops startup.
 
-### `kodact config list [--origin] | get <key> | paths`
+### `kodact config list [--origin] | get <key> | set | add | remove | paths`
 
 - **`list`:** the merged settings as JSON, with secrets redacted.
 - **`list --origin`:** for each top-level key, its value, its source layer and
@@ -426,10 +426,19 @@ Each request goes to, in this order:
 - **`get <key>`:** takes a dotted key (`permissions.defaultMode`) or a JSON
   pointer. It prints strings raw and other values as JSON, and exits `1` when
   the key isn't set.
+- **`set <key> <value> [--scope user|project|local]`:** writes one setting.
+  The value is read as JSON when it parses (`true`, `42`, `["Read"]`), else as
+  a string.
+- **`add <key> <value>... [--scope ...]`:** appends to a list setting
+  (`permissions.allow`, say), skipping values already there.
+- **`remove <key> <value>... [--scope ...]`:** takes values out of a list
+  setting. Exits `3` when none of them were there, or when the key isn't a
+  list.
 - **`paths`:** the config, state and cache directories, and the settings files
   that were read.
 
-Read-only. The output goes to stdout.
+`set`, `add` and `remove` write only the file of the scope given (`user` by
+default) and keep its other keys. The output goes to stdout.
 
 ### `kodact mcp ...`: MCP servers
 

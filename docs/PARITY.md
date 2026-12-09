@@ -154,6 +154,7 @@ These rows go past the reference CLI. Each names its pillar from `docs/GOALS.md`
 | --- | --- | --- | --- |
 | Settings layers + `--setting-sources` | done | `config::layers_merge_in_order`, `config::sources_filter_layers` |  |
 | `--settings` file or JSON | done | `config::layers_merge_in_order` |  |
+| `config list/get/set/add/remove` | done | `contract::config_set_writes_the_scope_asked_and_get_reads_it_back`, `contract::config_add_and_remove_edit_a_list_setting` | `add`/`remove` edit list settings in one scope's file |
 | KODACT.md discovery + `@import` | done | `config::discovers_and_imports`, `config::import_cycles_stop` |  |
 | Hooks: PreToolUse, PostToolUse, PostToolUseFailure, UserPromptSubmit, Stop, SubagentStop, SessionStart, SessionEnd, PreCompact, Notification | done | `engine::hooks_in_the_loop`, `engine::user_prompt_hook_can_block`, `engine::a_permission_prompt_fires_the_notification_hook` | Notification fires on a permission prompt (`permission_prompt`), a question for you (`question`), and after a minute waiting for input in the TUI (`idle_prompt`); the matcher matches the kind, and the hook runs beside the wait; SubagentStop: `agents::unknown_agent_is_rejected_and_subagent_stop_hook_runs` |
 | Hook exit-code semantics per event | done | `hooks::c11_exit2_semantics_per_event` | Contract C11 |
