@@ -196,7 +196,10 @@ the files as they are then). Other slash commands and `!shell` lines aren't scan
   checkout is untouched.
 - **Web:**
   - `WebFetch` answers its `prompt` from the page with the small model
-    (`smallFastModel` setting), so whole pages stay out of the context.
+    (`smallFastModel` setting), so whole pages stay out of the context. The
+    small model reads the first 100,000 characters; for a longer page the
+    answer says so and where the whole page is saved, to Grep for what it
+    lacks.
     Without a `prompt` it returns the page itself (cut when long, and saved in
     full to a file), for exact text such as code or flags. A failed fetch
     quotes the start of the error page; a URL without a scheme is taken as
@@ -591,6 +594,15 @@ which file layers load.
 
 **Invalid files** are skipped with a warning on stderr; `kodact doctor` reports
 them.
+
+**When auto-compact runs:** at the threshold `/autocompact` shows, measured
+on the conversation's size: the last request's reported usage, plus an
+estimate (about four bytes a token) of what came since. From four fifths of
+the threshold up, with something estimated in it, KodAct asks the endpoint
+to count the next request exactly where it can (the Messages API's
+`count_tokens`, Gemini's `countTokens`; `system/context_counted`), and that
+count decides. Chat-completions endpoints have no such call and keep the
+estimate.
 
 **Models KodAct doesn't know** (a gateway's or a local server's): KodAct needs
 the context window to compact in time, and prices to show costs.

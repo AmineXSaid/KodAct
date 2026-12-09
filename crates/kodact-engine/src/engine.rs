@@ -404,6 +404,9 @@ pub struct EngineConfig {
     pub nudges: crate::nudges::NudgeConfig,
 }
 
+/// How long the compaction check waits for the endpoint to count a request's tokens.
+const COUNT_WAIT: Duration = Duration::from_secs(5);
+
 /// The output cap after a `max_tokens` stop (capped by the model).
 pub const ESCALATED_OUTPUT_TOKENS: u32 = 64_000;
 /// Times one turn may continue a reply cut off by `max_tokens`.
@@ -2128,6 +2131,7 @@ impl Engine {
             }
         }
         let threshold = kodact_compact::autocompact_threshold(window, max_out);
+        let used = self.counted_near(model, used, threshold).await;
         if used > self.last_checked && self.last_checked > 0 {
             self.largest_step = self.largest_step.max(used - self.last_checked);
         }
@@ -2150,6 +2154,32 @@ impl Engine {
                 self.system_event("summary_ahead_dropped", json!({"reason": "replaced_by_a_newer_one"}));
             }
             self.maybe_start_held(model, used, threshold);
+        }
+    }
+
+    /// The conversation's size, counted by the endpoint when the estimate comes near the
+    /// compaction threshold. The size is the last request's reported usage plus an estimate of
+    /// what came since (about four bytes a token), which is off for code, JSON, non-Latin text
+    /// and images: too high, it compacts while there was room and the details are lost; too low,
+    /// the request is refused as too long first. Near the threshold (four fifths of it and up)
+    /// with something estimated in it, the endpoint counts the next request exactly where it
+    /// can (the Messages API, Gemini); the count also becomes the size later steps build on.
+    /// An endpoint that can't count (chat completions) keeps the estimate, with no extra call.
+    async fn counted_near(&mut self, model: &str, used: u64, threshold: u64) -> u64 {
+        let estimated = self.state.counted < self.state.messages.len() || self.state.context_tokens == 0;
+        if !self.cfg.auto_compact || !estimated || used < threshold / 5 * 4 || self.state.messages.is_empty() {
+            return used;
+        }
+        let request = self.build_request(model);
+        let provider = kodact_api::serving(&self.shared.provider, model);
+        match tokio::time::timeout(COUNT_WAIT, provider.count_tokens(&request)).await {
+            Ok(Some(n)) if n > 0 => {
+                self.system_event("context_counted", json!({"estimated": used, "counted": n}));
+                self.state.context_tokens = n;
+                self.state.counted = self.state.messages.len();
+                n
+            }
+            _ => used,
         }
     }
 

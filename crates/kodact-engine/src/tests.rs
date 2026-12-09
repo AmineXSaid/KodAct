@@ -5822,3 +5822,37 @@ async fn plan_reads_anywhere_and_the_web_without_asking() {
     assert_eq!(denied, ["Write", "Bash", "Bash"], "{res:?}");
     assert!(!h.cwd().join("x.txt").exists() && !h.cwd().join("page.html").exists());
 }
+
+/// Near the threshold, the endpoint's own count of the next request decides compaction, not the
+/// bytes-per-token estimate: an estimate too high no longer compacts a conversation that had
+/// room, and one too low no longer sends a request past the window. An endpoint that can't
+/// count keeps the estimate.
+#[tokio::test]
+async fn near_the_threshold_the_endpoint_counts_the_request() {
+    // small_window: compaction at 15,000; the count is asked from 12,000.
+    let run = |count: Option<u64>, first_usage: u64| async move {
+        let h = Harness::new(vec![]);
+        std::fs::create_dir_all(h.cwd()).unwrap();
+        let big = h.cwd().join("big.txt");
+        // About 4,900 tokens by the estimate.
+        std::fs::write(&big, "line of text\n".repeat(1500)).unwrap();
+        h.provider.set_token_count(count);
+        let mut e = h.engine_with(small_window(), PermissionMode::BypassPermissions, Arc::new(DenyPrompter), json!({}));
+        h.provider.push(MockTurn::tool("Read", json!({"file_path": big})).with_usage(usage(first_usage)));
+        h.provider.push(MockTurn::text("read it").with_usage(usage(first_usage)));
+        h.provider.push(MockTurn::text("summary of the work so far"));
+        h.provider.push(MockTurn::text("and on"));
+        e.submit(prompt("read big.txt")).await;
+        let compacted = h.transcript_text().contains("compact_boundary");
+        (compacted, h.provider.counts_asked(), h.transcript_text().contains("context_counted"))
+    };
+    // Estimated past the threshold (11,000 + ~4,900), counted below it: no compaction.
+    assert_eq!(run(Some(9_000), 11_000).await, (false, 1, true));
+    // Estimated below it (8,000 + ~4,900, in the band), counted past it: compacted.
+    let (compacted, asked, _) = run(Some(16_000), 8_000).await;
+    assert!(compacted && asked >= 1);
+    // An endpoint that can't count: the estimate decides, as before.
+    assert!(run(None, 11_000).await.0);
+    // Far below the threshold, nothing is asked.
+    assert_eq!(run(Some(1), 2_000).await.1, 0);
+}
