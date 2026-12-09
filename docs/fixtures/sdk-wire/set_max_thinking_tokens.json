@@ -1,0 +1,25 @@
+{
+  "request": {
+    "request": {
+      "max_thinking_tokens": "number",
+      "subtype": "set_max_thinking_tokens"
+    },
+    "request_id": "string",
+    "type": "control_request"
+  },
+  "response": {
+    "response": {
+      "request_id": "string",
+      "subtype": "success"
+    },
+    "type": "control_response"
+  },
+  "example": {
+    "request_id": "hvwfbu6np6",
+    "type": "control_request",
+    "request": {
+      "subtype": "set_max_thinking_tokens",
+      "max_thinking_tokens": 2048
+    }
+  }
+}

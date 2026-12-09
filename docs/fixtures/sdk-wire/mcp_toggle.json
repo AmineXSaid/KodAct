@@ -1,0 +1,27 @@
+{
+  "request": {
+    "request": {
+      "enabled": "boolean",
+      "serverName": "string",
+      "subtype": "mcp_toggle"
+    },
+    "request_id": "string",
+    "type": "control_request"
+  },
+  "response": {
+    "response": {
+      "request_id": "string",
+      "subtype": "success"
+    },
+    "type": "control_response"
+  },
+  "example": {
+    "request_id": "5kgxavro9bk",
+    "type": "control_request",
+    "request": {
+      "subtype": "mcp_toggle",
+      "serverName": "wire",
+      "enabled": false
+    }
+  }
+}

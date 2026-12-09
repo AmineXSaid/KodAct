@@ -1,0 +1,49 @@
+{
+  "request": {
+    "request": {
+      "servers": {
+        "wire": {
+          "args": [
+            "string"
+          ],
+          "command": "string",
+          "type": "stdio"
+        }
+      },
+      "subtype": "mcp_set_servers"
+    },
+    "request_id": "string",
+    "type": "control_request"
+  },
+  "response": {
+    "response": {
+      "request_id": "string",
+      "response": {
+        "added": [
+          "string"
+        ],
+        "errors": {},
+        "removed": []
+      },
+      "subtype": "success"
+    },
+    "type": "control_response"
+  },
+  "example": {
+    "request_id": "ey5jmurw3si",
+    "type": "control_request",
+    "request": {
+      "subtype": "mcp_set_servers",
+      "servers": {
+        "wire": {
+          "type": "stdio",
+          "command": "<kodact>",
+          "args": [
+            "mcp",
+            "serve"
+          ]
+        }
+      }
+    }
+  }
+}

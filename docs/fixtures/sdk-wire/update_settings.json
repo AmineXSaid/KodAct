@@ -1,0 +1,31 @@
+{
+  "request": {
+    "request": {
+      "settings": {
+        "outputStyle": "string"
+      },
+      "source": "string",
+      "subtype": "update_settings"
+    },
+    "request_id": "string",
+    "type": "control_request"
+  },
+  "response": {
+    "response": {
+      "request_id": "string",
+      "subtype": "success"
+    },
+    "type": "control_response"
+  },
+  "example": {
+    "request_id": "43ahps139a8",
+    "type": "control_request",
+    "request": {
+      "subtype": "update_settings",
+      "source": "localSettings",
+      "settings": {
+        "outputStyle": "default"
+      }
+    }
+  }
+}

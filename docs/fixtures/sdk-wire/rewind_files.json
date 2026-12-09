@@ -1,0 +1,33 @@
+{
+  "request": {
+    "request": {
+      "dry_run": "boolean",
+      "subtype": "rewind_files",
+      "user_message_id": "string"
+    },
+    "request_id": "string",
+    "type": "control_request"
+  },
+  "response": {
+    "response": {
+      "request_id": "string",
+      "response": {
+        "canRewind": "boolean",
+        "filesChanged": [
+          "string"
+        ]
+      },
+      "subtype": "success"
+    },
+    "type": "control_response"
+  },
+  "example": {
+    "request_id": "8djjuk9fnai",
+    "type": "control_request",
+    "request": {
+      "subtype": "rewind_files",
+      "user_message_id": "5a5957e3-72c1-40c8-94b5-33ddbc0ca015",
+      "dry_run": true
+    }
+  }
+}

@@ -1,0 +1,34 @@
+{
+  "request": {
+    "request": {
+      "callback_id": "string",
+      "input": {
+        "cwd": "string",
+        "hook_event_name": "string",
+        "permission_mode": "string",
+        "session_id": "string",
+        "tool_input": {
+          "content": "string",
+          "file_path": "string"
+        },
+        "tool_name": "string",
+        "tool_use_id": "string",
+        "transcript_path": "string"
+      },
+      "subtype": "hook_callback",
+      "tool_use_id": "string"
+    },
+    "request_id": "string",
+    "type": "control_request"
+  },
+  "response": {
+    "response": {
+      "request_id": "string",
+      "response": {
+        "continue": "boolean"
+      },
+      "subtype": "success"
+    },
+    "type": "control_response"
+  }
+}

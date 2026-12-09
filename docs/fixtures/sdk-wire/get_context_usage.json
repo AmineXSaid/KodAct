@@ -1,0 +1,53 @@
+{
+  "request": {
+    "request": {
+      "subtype": "get_context_usage"
+    },
+    "request_id": "string",
+    "type": "control_request"
+  },
+  "response": {
+    "response": {
+      "request_id": "string",
+      "response": {
+        "autocompactAt": "number",
+        "categories": [
+          {
+            "name": "string",
+            "tokens": "number"
+          }
+        ],
+        "free": "number",
+        "measured": "number",
+        "memory": "number",
+        "memoryFiles": [],
+        "memoryPending": "boolean",
+        "model": "string",
+        "skills": [
+          {
+            "name": "string",
+            "tokens": "number"
+          }
+        ],
+        "tips": [],
+        "tools": [
+          {
+            "name": "string",
+            "tokens": "number"
+          }
+        ],
+        "total": "number",
+        "window": "number"
+      },
+      "subtype": "success"
+    },
+    "type": "control_response"
+  },
+  "example": {
+    "request_id": "9jk42t2x74",
+    "type": "control_request",
+    "request": {
+      "subtype": "get_context_usage"
+    }
+  }
+}

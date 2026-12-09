@@ -1353,6 +1353,8 @@ async fn sessions_json_round_trip() {
     let agent_id = std::fs::read_dir(&agents)
         .unwrap()
         .flatten()
+        // The store keeps an `index.json` beside its project folders.
+        .filter(|p| p.path().is_dir())
         .flat_map(|p| std::fs::read_dir(p.path()).unwrap().flatten())
         .find_map(|f| f.path().file_stem().map(|s| s.to_string_lossy().into_owned()))
         .expect("an agent transcript");
@@ -1433,4 +1435,83 @@ async fn resume_reads_a_bare_string_prompt() {
         run(&e, &api, &["sessions", "fork", "--json", "--at", "66666666-6666-4666-8666-666666666661", sid], None).await;
     assert_eq!(code, 0, "{err}");
     assert!(serde_json::from_str::<Value>(&out).unwrap()["sessionId"].is_string());
+}
+
+/// Does `actual` have the shape a fixture recorded? A recorded type name (`"string"`,
+/// `"number"`, `"boolean"`, `"null"`) matches any value of that type, any other string
+/// (a `type` or `subtype`) only itself; every recorded key must be there; an array is
+/// checked by its first item when both sides have one.
+fn fits(expected: &Value, actual: &Value, at: &str) -> Result<(), String> {
+    let kind = |v: &Value| match v {
+        Value::Null => "null",
+        Value::Bool(_) => "boolean",
+        Value::Number(_) => "number",
+        Value::String(_) => "string",
+        Value::Array(_) => "array",
+        Value::Object(_) => "object",
+    };
+    match expected {
+        Value::String(t) if ["string", "number", "boolean", "null"].contains(&t.as_str()) => {
+            (kind(actual) == t).then_some(()).ok_or(format!("{at}: want {t}, got {actual}"))
+        }
+        Value::String(lit) => (actual == lit).then_some(()).ok_or(format!("{at}: want {lit:?}, got {actual}")),
+        Value::Array(items) => {
+            let got = actual.as_array().ok_or(format!("{at}: want an array, got {actual}"))?;
+            match (items.first(), got.first()) {
+                (Some(e), Some(a)) => fits(e, a, &format!("{at}[0]")),
+                _ => Ok(()),
+            }
+        }
+        Value::Object(keys) => {
+            let got = actual.as_object().ok_or(format!("{at}: want an object, got {actual}"))?;
+            for (k, e) in keys {
+                let a = got.get(k).ok_or(format!("{at}.{k} is missing"))?;
+                fits(e, a, &format!("{at}.{k}"))?;
+            }
+            Ok(())
+        }
+        other => Err(format!("{at}: unexpected fixture value {other}")),
+    }
+}
+
+/// The SDK's control requests, as the real Agent SDK sent them to kodact
+/// (`docs/fixtures/sdk-wire/`, captured on the wire by the extension's
+/// `test/sdkWire.spec.ts`), sent again: each answer must have the shape kodact
+/// gave the SDK then. `rewind_files`, `can_use_tool` and `hook_callback` need a
+/// turn's state and the SDK on the other end; that run checks them.
+#[tokio::test]
+async fn sdk_wire_fixtures_replay() {
+    let e = env();
+    let api = MockApi::start(vec![]).await;
+    let mut h = Host::spawn(command(&kodact_bin(), &e.cwd, &e.home, &api.url, &stream_args(&[])));
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/fixtures/sdk-wire");
+    let order = [
+        "initialize",
+        "set_permission_mode",
+        "set_model",
+        "set_max_thinking_tokens",
+        "apply_flag_settings",
+        "update_settings",
+        "mcp_status",
+        "get_context_usage",
+        "mcp_set_servers",
+        "mcp_reconnect",
+        "mcp_toggle",
+        "interrupt",
+    ];
+    let bin = kodact_bin().display().to_string();
+    let cwd = e.cwd.display().to_string();
+    for subtype in order {
+        let text = std::fs::read_to_string(dir.join(format!("{subtype}.json"))).unwrap();
+        let fixture: Value = serde_json::from_str(&text).unwrap();
+        let sent = fixture["example"].to_string().replace("<kodact>", &bin).replace("<dir>", &cwd);
+        let example: Value = serde_json::from_str(&sent).unwrap();
+        assert_eq!(example["request"]["subtype"], subtype);
+        let id = example["request_id"].as_str().unwrap().to_string();
+        h.send(example).await;
+        let answer = h.until(|v| v["type"] == "control_response" && v["response"]["request_id"] == id).await;
+        if let Err(why) = fits(&fixture["response"], &answer, "response") {
+            panic!("{subtype}: {why}\nanswer: {answer}");
+        }
+    }
 }

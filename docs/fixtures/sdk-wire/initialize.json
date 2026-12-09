@@ -1,0 +1,69 @@
+{
+  "request": {
+    "request": {
+      "hooks": {
+        "PreToolUse": [
+          {
+            "hookCallbackIds": [
+              "string"
+            ]
+          }
+        ]
+      },
+      "subtype": "initialize",
+      "systemPrompt": [
+        "string"
+      ]
+    },
+    "request_id": "string",
+    "type": "control_request"
+  },
+  "response": {
+    "response": {
+      "request_id": "string",
+      "response": {
+        "available_output_styles": [
+          "string"
+        ],
+        "commands": [
+          {
+            "argumentHint": "string",
+            "description": "string",
+            "name": "string"
+          }
+        ],
+        "models": [
+          {
+            "displayName": "string",
+            "supportedEffortLevels": [],
+            "supportsEffort": "boolean",
+            "value": "string"
+          }
+        ],
+        "output_style": "string",
+        "pid": "number"
+      },
+      "subtype": "success"
+    },
+    "type": "control_response"
+  },
+  "example": {
+    "request_id": "kwm03819c3",
+    "type": "control_request",
+    "request": {
+      "subtype": "initialize",
+      "hooks": {
+        "PreToolUse": [
+          {
+            "hookCallbackIds": [
+              "hook_0"
+            ]
+          }
+        ]
+      },
+      "systemPrompt": [
+        ""
+      ]
+    }
+  }
+}

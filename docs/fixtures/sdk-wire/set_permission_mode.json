@@ -1,0 +1,25 @@
+{
+  "request": {
+    "request": {
+      "mode": "string",
+      "subtype": "set_permission_mode"
+    },
+    "request_id": "string",
+    "type": "control_request"
+  },
+  "response": {
+    "response": {
+      "request_id": "string",
+      "subtype": "success"
+    },
+    "type": "control_response"
+  },
+  "example": {
+    "request_id": "exgpji02y78",
+    "type": "control_request",
+    "request": {
+      "subtype": "set_permission_mode",
+      "mode": "default"
+    }
+  }
+}
