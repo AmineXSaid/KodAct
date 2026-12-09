@@ -1,5 +1,5 @@
 //! The MCP client against real servers: a stdio server process, a
-//! streamable-HTTP server, and KodAct's own `serve` loop.
+//! streamable-HTTP server, an SSE (2024-11-05) server, and KodAct's own `serve` loop.
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
@@ -479,4 +479,116 @@ async fn servers_turn_off_on_and_reconnect() {
 
     assert!(m.apply(ServerAction::Enable, "nope").await.unwrap_err().contains("No MCP server named \"nope\""));
     m.shutdown().await;
+}
+
+/// A 2024-11-05 SSE server: `GET /sse` opens the event stream and names the POST endpoint;
+/// each POST is answered on that stream. Before answering `tools/call` it pings the client
+/// and waits for the client's answer, which comes back as a POST.
+async fn sse_server(seen: Seen) -> String {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let (tx, rx) = tokio::sync::mpsc::unbounded_channel::<Value>();
+    let rx = Arc::new(tokio::sync::Mutex::new(rx));
+    let pending_call: Arc<Mutex<Option<Value>>> = Arc::new(Mutex::new(None));
+    tokio::spawn(async move {
+        loop {
+            let Ok((sock, _)) = listener.accept().await else { break };
+            let (seen, tx, rx, pending_call) = (seen.clone(), tx.clone(), rx.clone(), pending_call.clone());
+            tokio::spawn(async move {
+                let (r, mut w) = sock.into_split();
+                let mut r = BufReader::new(r);
+                loop {
+                    let mut request_line = String::new();
+                    if r.read_line(&mut request_line).await.unwrap_or(0) == 0 {
+                        return;
+                    }
+                    let mut len = 0usize;
+                    loop {
+                        let mut h = String::new();
+                        r.read_line(&mut h).await.unwrap();
+                        let h = h.trim_end();
+                        if h.is_empty() {
+                            break;
+                        }
+                        if let Some((k, v)) = h.split_once(':') {
+                            if k.eq_ignore_ascii_case("content-length") {
+                                len = v.trim().parse().unwrap();
+                            }
+                        }
+                    }
+                    if request_line.starts_with("GET /sse") {
+                        seen.lock().unwrap().push(("GET".into(), None));
+                        w.write_all(b"HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\n\r\n").await.unwrap();
+                        w.write_all(b"event: endpoint\ndata: /messages?session=7\n\n").await.unwrap();
+                        let mut rx = rx.lock().await;
+                        while let Some(m) = rx.recv().await {
+                            let ev = format!("event: message\ndata: {m}\n\n");
+                            if w.write_all(ev.as_bytes()).await.is_err() {
+                                return;
+                            }
+                        }
+                        return;
+                    }
+                    let mut body = vec![0u8; len];
+                    r.read_exact(&mut body).await.unwrap();
+                    assert!(request_line.starts_with("POST /messages?session=7"), "{request_line}");
+                    w.write_all(b"HTTP/1.1 202 Accepted\r\ncontent-length: 0\r\n\r\n").await.unwrap();
+                    let msg: Value = serde_json::from_slice(&body).unwrap();
+                    let method = msg["method"].as_str().unwrap_or("").to_string();
+                    let id = msg["id"].clone();
+                    if method.is_empty() {
+                        // The client's answer to our ping: now answer the held call.
+                        seen.lock().unwrap().push(("pong".into(), None));
+                        if let Some(call) = pending_call.lock().unwrap().take() {
+                            let (a, b) =
+                                (call["params"]["arguments"]["a"].as_i64(), call["params"]["arguments"]["b"].as_i64());
+                            let sum = a.unwrap_or(0) + b.unwrap_or(0);
+                            let _ = tx.send(json!({"jsonrpc": "2.0", "id": call["id"], "result": {"content": [{"type": "text", "text": sum.to_string()}]}}));
+                        }
+                        continue;
+                    }
+                    seen.lock().unwrap().push((method.clone(), None));
+                    let reply = match method.as_str() {
+                        "initialize" => {
+                            Some(json!({"jsonrpc": "2.0", "id": id, "result": {"protocolVersion": "2024-11-05",
+                            "capabilities": {"tools": {}}, "serverInfo": {"name": "sse-test"}}}))
+                        }
+                        "tools/list" => Some(
+                            json!({"jsonrpc": "2.0", "id": id, "result": {"tools": [{"name": "add", "inputSchema": {"type": "object"}}]}}),
+                        ),
+                        "tools/call" => {
+                            *pending_call.lock().unwrap() = Some(msg.clone());
+                            Some(json!({"jsonrpc": "2.0", "id": "srv-1", "method": "ping"}))
+                        }
+                        _ => None,
+                    };
+                    if let Some(m) = reply {
+                        let _ = tx.send(m);
+                    }
+                }
+            });
+        }
+    });
+    format!("http://{addr}/sse")
+}
+
+#[tokio::test]
+async fn sse_server_tools_and_server_requests() {
+    let seen = Arc::new(Mutex::new(vec![]));
+    let url = sse_server(seen.clone()).await;
+    let d = tempfile::tempdir().unwrap();
+    let cfg = ServerConfig::Sse { url, headers: BTreeMap::new() };
+    let c = McpClient::connect("old", &cfg, &ConnectOptions::new(d.path())).await.unwrap();
+    assert_eq!(c.server_info["name"], "sse-test");
+    let tools = c.list_tools().await.unwrap();
+    assert_eq!(tools[0].name, "add");
+    let r = tokio::time::timeout(Duration::from_secs(10), c.call_tool("add", json!({"a": 2, "b": 5})))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(r["content"][0]["text"], "7", "answered after the client answered the server's ping");
+    c.close().await;
+    let seen = seen.lock().unwrap().clone();
+    let methods: Vec<&str> = seen.iter().map(|(m, _)| m.as_str()).collect();
+    assert_eq!(methods, ["GET", "initialize", "notifications/initialized", "tools/list", "tools/call", "pong"]);
 }

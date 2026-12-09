@@ -1,0 +1,9 @@
+{
+  "instruction": "How many units of KX-7 are in stock? Write just the number to stock.txt.",
+  "setup": "if [ -n \"$KODACT_EVAL_KODACT\" ]; then nohup python3 \"$KODACT_EVAL_TASK_DIR/hidden/server.py\" .stock-port >/dev/null 2>&1 & for i in $(seq 50); do [ -s .stock-port ] && break; sleep 0.1; done; \"$KODACT_EVAL_KODACT\" mcp add -s local -t sse stock \"http://127.0.0.1:$(cat .stock-port)/sse\" >/dev/null; rm -f .stock-port; fi",
+  "check": "python3 \"$KODACT_EVAL_TASK_DIR/hidden/check.py\"",
+  "pillar": "compatibility",
+  "tags": ["mcp", "sse", "everyday"],
+  "timeout_secs": 300,
+  "args": ["--permission-mode", "auto"]
+}

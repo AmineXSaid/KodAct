@@ -197,7 +197,7 @@ These rows go past the reference CLI. Each names its pillar from `docs/GOALS.md`
 | --- | --- | --- | --- |
 | stdio client (server requests `ping`, `roots/list`; `list_changed`; stderr in errors) | done | `client::stdio_server_tools_resources_and_server_requests`, `client::failures_are_reported_not_fatal`, `transport::dispatch_routes_responses_requests_and_notifications` | |
 | Streamable HTTP client (JSON and SSE answers, `Mcp-Session-Id`, protocol header, DELETE on close) | done | `client::streamable_http_json_sse_and_sessions` | |
-| SSE client (2024-11-05 transport) | partial | | Built; no test against an SSE server yet |
+| SSE client (2024-11-05 transport) | done | `client::sse_server_tools_and_server_requests` | Answers to server requests go back as POSTs |
 | Tools (`mcp__<server>__<tool>`), resources (`ListMcpResourcesTool`, `ReadMcpResourceTool`) | done | `client::stdio_server_tools_resources_and_server_requests`, `tools::converts_every_content_type`, `tools::names_are_clean_and_short` | |
 | Prompts as slash commands | done | `core::commands::tests::parses_commands_skills_paths_and_unknowns` (routing) | `/mcp__<server>__<prompt> args`; arguments fill the declared ones in order. No end-to-end test with a prompt server yet |
 | System prompt environment section: model name | differs | `contract::the_model_is_told_its_limits_and_not_its_name` | KodAct leaves out "You are powered by the model …" and gives the context window and reply limit instead |
