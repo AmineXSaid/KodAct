@@ -1116,3 +1116,49 @@ async fn task_tools_keep_a_list_that_survives_a_resume() {
         "the list is back after -c: {last}"
     );
 }
+
+/// A sub-agent's text and thinking reach the stream only with `--forward-subagent-text`; its
+/// tool calls and results always do.
+#[tokio::test]
+async fn forward_subagent_text_adds_the_agents_text_to_the_stream() {
+    for forward in [false, true] {
+        let e = env();
+        let api = MockApi::start(vec![
+            MockTurn::tool("Task", json!({"description": "look around", "prompt": "Survey the project."})),
+            MockTurn::blocks(
+                vec![
+                    kodact_types::ContentBlock::text("Listing the files first."),
+                    kodact_types::ContentBlock::ToolUse {
+                        id: "toolu_ls".into(),
+                        name: "LS".into(),
+                        input: json!({"path": "."}),
+                        cache_control: None,
+                        provider: None,
+                    },
+                ],
+                kodact_types::StopReason::ToolUse,
+            ),
+            MockTurn::text("The project is empty."),
+            MockTurn::text("done"),
+        ])
+        .await;
+        let mut args = vec!["-p", "--output-format", "stream-json", "--verbose"];
+        if forward {
+            args.push("--forward-subagent-text");
+        }
+        args.push("survey it");
+        let (code, out, err) = run(&e, &api, &args, None).await;
+        assert_eq!(code, 0, "{err}");
+        let sub: Vec<Value> = out
+            .lines()
+            .filter_map(|l| serde_json::from_str::<Value>(l).ok())
+            .filter(|v| v["parent_tool_use_id"].is_string())
+            .collect();
+        let text = sub.iter().any(|v| v["message"]["content"].to_string().contains("\"type\":\"text\""));
+        assert_eq!(text, forward, "{sub:?}");
+        let calls_ls = |v: &Value| v["message"]["content"].as_array().is_some_and(|c| c.iter().any(|b| b["name"] == "LS"));
+        assert!(sub.iter().any(|v| v["type"] == "assistant" && calls_ls(v)), "{sub:?}");
+        assert!(sub.iter().any(|v| v["type"] == "user" && v["message"]["content"][0]["type"] == "tool_result"));
+        assert!(out.contains("\"result\":\"done\""), "{out}");
+    }
+}

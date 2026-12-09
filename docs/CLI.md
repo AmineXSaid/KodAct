@@ -160,6 +160,11 @@ the files as they are then). Other slash commands and `!shell` lines aren't scan
   - `stream-json`: NDJSON. A `system/init` line, then `assistant`, `user` and
     `system` lines (plus `stream_event` lines with
     `--include-partial-messages`), and a `result` line after each turn.
+    A sub-agent's messages carry its Task call's id in `parent_tool_use_id`:
+    its tool calls and results always, its text and thinking only with
+    `--forward-subagent-text` (or `KODACT_FORWARD_SUBAGENT_TEXT=1`). Each
+    hook's `system/hook_started` and `system/hook_response` come with
+    `--include-hook-events`.
 - **Structured output:** `--json-schema '<schema>'` asks for the final answer as
   JSON fitting the schema; it comes back in `structured_output`. A reply that
   isn't JSON (one fenced JSON block counts) or doesn't fit is sent back to the

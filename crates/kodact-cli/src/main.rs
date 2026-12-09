@@ -292,6 +292,9 @@ async fn run_print(cli_prompt: Option<String>, o: Opts) -> Result<i32, Fail> {
             replay_user_messages: o.replay_user_messages,
             verbose: o.verbose,
             include_hook_events: o.include_hook_events,
+            forward_subagent_text: o.forward_subagent_text
+                || std::env::var("KODACT_FORWARD_SUBAGENT_TEXT")
+                    .is_ok_and(|v| !matches!(v.trim(), "" | "0" | "false" | "off" | "no")),
         })
     } else {
         Arc::new(QuietSink { verbose: o.verbose, quiet: o.quiet })

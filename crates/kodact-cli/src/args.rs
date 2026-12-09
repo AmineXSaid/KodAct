@@ -64,6 +64,9 @@ pub struct Opts {
     /// Include hook lifecycle events in the output stream
     #[arg(long = "include-hook-events")]
     pub include_hook_events: bool,
+    /// Include sub-agents' text and thinking in the output stream (tool calls and results always are)
+    #[arg(long = "forward-subagent-text")]
+    pub forward_subagent_text: bool,
     /// More diagnostics on stderr (never on stdout)
     #[arg(long)]
     pub verbose: bool,
