@@ -1090,8 +1090,16 @@ pub fn build_session(
     }
     // The Skill tool reaches the session (sub-agents, hooks, files) once it exists.
     let skill_links: Arc<std::sync::OnceLock<kodact_agents::skills::SkillLinks>> = Default::default();
-    if skills.iter().any(|s| s.model_invocable) {
-        tools.register(Arc::new(kodact_agents::SkillTool::with_links(skills.clone(), skill_links.clone())));
+    // Your commands too, as the reference CLI offers them (its SlashCommand tool became Skill):
+    // the model can run `/review` itself when the task calls for it. A skill of the same name wins.
+    let mut model_skills = skills.clone();
+    for c in commands.iter().filter(|c| c.model_invocable && !c.description.is_empty()) {
+        if !model_skills.iter().any(|s| s.name == c.name) {
+            model_skills.push(c.as_skill());
+        }
+    }
+    if model_skills.iter().any(|s| s.model_invocable) {
+        tools.register(Arc::new(kodact_agents::SkillTool::with_links(model_skills, skill_links.clone())));
     }
     // Scheduled prompts (C19), unless KODACT_DISABLE_CRON is set.
     let scheduler = (!schedule::disabled()).then(|| {

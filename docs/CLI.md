@@ -868,6 +868,12 @@ A skill of yours with the same name replaces one, and so does
 with the `Skill` tool when the task matches. You can load one with
 `/<name>`.
 
+**Commands** (`commands/<name>.md`) are offered to the model the same way:
+those with a description are listed in the `Skill` tool, so the model can run
+`/changelog` itself when the task calls for it, with its arguments.
+`disable-model-invocation: true` in a command's frontmatter keeps it for you
+alone.
+
 **Output styles:** set `outputStyle` to `default`, `explanatory`, `learning`,
 or a custom style from `output-styles/*.md`.
 

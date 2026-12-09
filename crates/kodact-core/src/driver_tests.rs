@@ -2433,3 +2433,33 @@ async fn worktree_tools_move_the_session_and_back() {
     assert!(!wt.exists(), "the worktree is removed");
     assert_eq!(kodact_git::current_branch(&t.proj).as_deref(), Some("main"));
 }
+
+/// Your custom commands are offered to the model through the Skill tool (the reference CLI's
+/// SlashCommand), arguments included; `disable-model-invocation` keeps one for you alone.
+#[tokio::test]
+async fn the_model_runs_custom_commands_through_skill() {
+    let t = driver_with(|_, o| {
+        let dir = o.cwd.join(".kodact/commands");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("changelog.md"),
+            "---\ndescription: Add a changelog entry\n---\nAdd a line to CHANGELOG.md for: $ARGUMENTS",
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("release.md"),
+            "---\ndescription: Cut a release\ndisable-model-invocation: true\n---\nTag it.",
+        )
+        .unwrap();
+    });
+    let mut t = t;
+    t.p.push(MockTurn::tool("Skill", serde_json::json!({"skill": "changelog", "args": "fixed the login"})));
+    t.p.push(MockTurn::text("added"));
+    run(&mut t.d, "note the login fix").await;
+    let first = &t.p.requests()[0];
+    let skill = first.tools.iter().find(|x| x.name == "Skill").expect("the Skill tool is offered");
+    assert!(skill.description.contains("changelog: Add a changelog entry"), "{}", skill.description);
+    assert!(!skill.description.contains("release"), "disable-model-invocation keeps it out");
+    let sent = serde_json::to_string(&t.p.requests()[1].messages).unwrap();
+    assert!(sent.contains("Add a line to CHANGELOG.md for: fixed the login"), "{sent}");
+}
