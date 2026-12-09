@@ -19,6 +19,8 @@ pub struct ConnectOptions {
     pub timeout: Duration,
     /// For each request after that (`MCP_TOOL_TIMEOUT`, default 10 min).
     pub request_timeout: Duration,
+    /// Where OAuth tokens are read and refreshed (default: `mcp-oauth.json` in the config directory).
+    pub oauth_store: Option<PathBuf>,
 }
 
 impl ConnectOptions {
@@ -34,6 +36,7 @@ impl ConnectOptions {
             cwd: cwd.to_path_buf(),
             timeout: ms("MCP_TIMEOUT", 30_000),
             request_timeout: ms("MCP_TOOL_TIMEOUT", 600_000),
+            oauth_store: None,
         }
     }
 }
@@ -68,7 +71,10 @@ impl McpClient {
             ServerConfig::Stdio { command, args, env } => {
                 Box::new(StdioTransport::spawn(command, args, env, &opts.cwd, roots)?)
             }
-            ServerConfig::Http { url, headers } => Box::new(HttpTransport::new(url, headers, roots)),
+            ServerConfig::Http { url, headers } => Box::new(
+                HttpTransport::new(url, headers, roots)
+                    .with_oauth(name, crate::oauth::store_at(opts.oauth_store.as_deref())),
+            ),
             ServerConfig::Sse { url, headers } => {
                 Box::new(SseTransport::connect(url, headers, roots, opts.timeout).await?)
             }

@@ -58,4 +58,5 @@ tempfile.workspace = true
 shlex.workspace = true
 kodact-test-host.workspace = true
 kodact-eval.workspace = true
+sha2.workspace = true
 

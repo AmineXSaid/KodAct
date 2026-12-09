@@ -112,6 +112,17 @@ pub async fn run(action: McpAction, opts: &Opts) -> Result<i32, Fail> {
             outln!("Removed MCP server {name} from {}", removed.join(" and "));
             Ok(exit::OK)
         }
+        McpAction::Login { name, client_id, callback_port, no_browser } => {
+            login(&cwd, opts, &name, client_id, callback_port, no_browser).await
+        }
+        McpAction::Logout { name } => {
+            let url = http_url(&cwd, opts, &name)?;
+            let store = kodact_mcp::oauth::store_at(None);
+            let had = store.get(&url).is_some();
+            store.put(&url, None).map_err(|e| Fail::config(format!("cannot update the saved tokens: {e}")))?;
+            outln!("{}", if had { format!("Signed out of {name}.") } else { format!("No sign-in saved for {name}.") });
+            Ok(exit::OK)
+        }
         McpAction::List => list(&cwd, opts).await,
         McpAction::Get { name } => get(&cwd, opts, &name).await,
         McpAction::Approve { name, all } => approve(&cwd, name, all),
@@ -637,6 +648,57 @@ async fn serve(cwd: &std::path::Path) -> Result<i32, Fail> {
         .await
         .map_err(|e| Fail::config(format!("mcp serve: {e}")))?;
     Ok(exit::OK)
+}
+
+/// The URL of the http server `name`, for signing in.
+fn http_url(cwd: &std::path::Path, opts: &Opts, name: &str) -> Result<String, Fail> {
+    let resolved = kodact_core::resolve_mcp(&launch(cwd, opts));
+    let config = resolved.servers.iter().find(|s| s.name == name).map(|s| s.config.clone()).or_else(|| {
+        resolved.skipped.iter().find(|s| s.name == name).and_then(|s| s.config.as_ref()).map(|c| c.config.clone())
+    });
+    match config {
+        Some(ServerConfig::Http { url, .. }) => Ok(url),
+        Some(ServerConfig::Sse { .. }) => Err(Fail::usage(format!(
+            "{name} uses the older SSE transport: sign-in works with http servers; give its token with -H instead"
+        ))),
+        Some(ServerConfig::Stdio { .. }) => {
+            Err(Fail::usage(format!("{name} runs locally (stdio): it has no sign-in; give it what it needs with -e")))
+        }
+        None => Err(Fail::usage(format!("no MCP server named {name}"))),
+    }
+}
+
+async fn login(
+    cwd: &std::path::Path,
+    opts: &Opts,
+    name: &str,
+    client_id: Option<String>,
+    port: u16,
+    no_browser: bool,
+) -> Result<i32, Fail> {
+    let url = http_url(cwd, opts, name)?;
+    let open: Box<dyn Fn(&str) + Send + Sync> = Box::new(move |u: &str| {
+        if no_browser || !kodact_mcp::oauth::open_browser(u) {
+            eprintln!("Open this URL to sign in to the server:\n\n  {u}\n");
+        } else {
+            eprintln!("Opened the browser to sign in. If it didn't open, go to:\n\n  {u}\n");
+        }
+    });
+    let lo = kodact_mcp::oauth::LoginOptions { client_id, port, open, wait: std::time::Duration::from_secs(300) };
+    match kodact_mcp::oauth::login(&url, &kodact_mcp::oauth::store_at(None), lo).await {
+        Ok(saved) => {
+            let refresh = if saved.refresh_token.is_some() { "; KodAct refreshes it when it expires" } else { "" };
+            outln!(
+                "Signed in to {name}. The token is saved in {}{refresh}.",
+                kodact_mcp::oauth::default_store().display()
+            );
+            Ok(exit::OK)
+        }
+        Err(e) => {
+            eprintln!("kodact: could not sign in to {name}: {e}");
+            Ok(exit::FAILED)
+        }
+    }
 }
 
 #[cfg(test)]

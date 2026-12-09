@@ -313,9 +313,37 @@ pub struct HttpTransport {
     session_id: Mutex<Option<String>>,
     protocol_version: Mutex<Option<String>>,
     dispatch: Arc<Dispatch>,
+    /// The server's name, for the sign-in hint.
+    name: String,
+    /// Where its OAuth tokens are saved, and the current ones.
+    oauth: Option<crate::oauth::Store>,
+    token: Mutex<Option<crate::oauth::Saved>>,
 }
 
 impl HttpTransport {
+    /// Send the access token `kodact mcp login` saved for this server, and refresh it when due.
+    /// A configured `Authorization` header wins.
+    pub fn with_oauth(mut self, name: &str, store: crate::oauth::Store) -> Self {
+        self.name = name.to_string();
+        if !self.headers.contains_key(reqwest::header::AUTHORIZATION) {
+            *self.token.lock().unwrap() = store.get(&self.url);
+            self.oauth = Some(store);
+        }
+        self
+    }
+
+    /// Refresh the access token; true when a new one came.
+    async fn refresh_token(&self) -> bool {
+        let (Some(store), Some(saved)) = (&self.oauth, self.token.lock().unwrap().clone()) else { return false };
+        match crate::oauth::refresh(&self.client, &self.url, &saved, store).await {
+            Some(next) => {
+                *self.token.lock().unwrap() = Some(next);
+                true
+            }
+            None => false,
+        }
+    }
+
     pub fn new(url: &str, headers: &std::collections::BTreeMap<String, String>, roots: Vec<String>) -> Self {
         HttpTransport {
             client: http_client(),
@@ -324,6 +352,9 @@ impl HttpTransport {
             session_id: Mutex::new(None),
             protocol_version: Mutex::new(None),
             dispatch: Arc::new(Dispatch::new(roots)),
+            name: String::new(),
+            oauth: None,
+            token: Mutex::new(None),
         }
     }
 
@@ -340,12 +371,23 @@ impl HttpTransport {
         if let Some(v) = self.protocol_version.lock().unwrap().clone() {
             rb = rb.header("mcp-protocol-version", v);
         }
+        if let Some(t) = self.token.lock().unwrap().as_ref() {
+            rb = rb.bearer_auth(&t.access_token);
+        }
         rb
     }
 
     async fn send(&self, body: &Value) -> Result<reqwest::Response, McpError> {
-        let resp =
-            self.post(body).send().await.map_err(|e| McpError::Transport(kodact_api::describe_network_error(&e)))?;
+        let expired = self.token.lock().unwrap().as_ref().is_some_and(crate::oauth::Saved::expired);
+        if expired {
+            self.refresh_token().await;
+        }
+        let net = |e: reqwest::Error| McpError::Transport(kodact_api::describe_network_error(&e));
+        let mut resp = self.post(body).send().await.map_err(net)?;
+        // A refused token: refresh it once and try again.
+        if resp.status().as_u16() == 401 && self.refresh_token().await {
+            resp = self.post(body).send().await.map_err(net)?;
+        }
         if let Some(s) = resp.headers().get("mcp-session-id").and_then(|v| v.to_str().ok()) {
             *self.session_id.lock().unwrap() = Some(s.to_string());
         }
@@ -353,6 +395,12 @@ impl HttpTransport {
         if !status.is_success() {
             let text = resp.text().await.unwrap_or_default();
             let hint = match status.as_u16() {
+                401 if self.oauth.is_some() => {
+                    return Err(McpError::Transport(format!(
+                        "HTTP 401: the server needs you to sign in: run `kodact mcp login {}`",
+                        self.name
+                    )));
+                }
                 401 | 403 => " (check the server's credentials: `headers` in its config)",
                 404 if self.session_id.lock().unwrap().is_some() => " (the server ended the session)",
                 _ => "",

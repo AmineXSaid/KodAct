@@ -229,3 +229,167 @@ async fn auto_runs_mcp_tools_and_asks_only_before_ones_marked_destructive() {
     let sent = serde_json::to_string(&api.requests()).unwrap();
     assert!(sent.contains("ran add_note") && !sent.contains("ran drop_table"), "{sent}");
 }
+
+/// A remote MCP server behind OAuth, with its own authorization server: resource metadata,
+/// client registration, an authorize page that redirects at once, and a token endpoint that
+/// checks PKCE. It accepts only the token in `accepted`.
+fn oauth_server(accepted: std::sync::Arc<std::sync::Mutex<String>>) -> String {
+    use base64::Engine as _;
+    use sha2::Digest;
+    use std::io::{BufRead, BufReader, Read, Write};
+    let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let base = format!("http://{}", l.local_addr().unwrap());
+    let b = base.clone();
+    std::thread::spawn(move || {
+        let mut challenge = String::new();
+        for s in l.incoming().flatten() {
+            let mut r = BufReader::new(s.try_clone().unwrap());
+            let (mut line, mut first, mut len, mut auth) = (String::new(), String::new(), 0usize, String::new());
+            loop {
+                line.clear();
+                if r.read_line(&mut line).unwrap_or(0) == 0 || line == "\r\n" {
+                    break;
+                }
+                if first.is_empty() {
+                    first = line.trim().to_string();
+                }
+                let lower = line.to_ascii_lowercase();
+                if let Some(v) = lower.strip_prefix("content-length:") {
+                    len = v.trim().parse().unwrap_or(0);
+                }
+                if lower.starts_with("authorization:") {
+                    auth = line["authorization:".len()..].trim().to_string();
+                }
+            }
+            let mut body = vec![0; len];
+            let _ = r.read_exact(&mut body);
+            let body = String::from_utf8_lossy(&body).to_string();
+            let target = first.split_whitespace().nth(1).unwrap_or("").to_string();
+            let u = reqwest::Url::parse(&format!("{b}{target}")).unwrap();
+            let q = |k: &str| u.query_pairs().find(|(n, _)| n == k).map(|(_, v)| v.into_owned()).unwrap_or_default();
+            let form = |k: &str| {
+                reqwest::Url::parse(&format!("http://x/?{body}"))
+                    .unwrap()
+                    .query_pairs()
+                    .find(|(n, _)| n == k)
+                    .map(|(_, v)| v.into_owned())
+                    .unwrap_or_default()
+            };
+            let json_reply = |v: Value| (200, "application/json".to_string(), v.to_string(), String::new());
+            let (status, ctype, text, extra) = match u.path() {
+                "/mcp" if auth != format!("Bearer {}", accepted.lock().unwrap()) => (
+                    401,
+                    "text/plain".into(),
+                    "sign in".into(),
+                    format!("www-authenticate: Bearer resource_metadata=\"{b}/.well-known/oauth-protected-resource/mcp\"\r\n"),
+                ),
+                "/mcp" => {
+                    let m: Value = serde_json::from_str(&body).unwrap_or_default();
+                    match m["method"].as_str().unwrap_or("") {
+                        "initialize" => json_reply(json!({"jsonrpc": "2.0", "id": m["id"], "result": {
+                            "protocolVersion": "2025-06-18", "capabilities": {"tools": {}},
+                            "serverInfo": {"name": "vault", "version": "1"}}})),
+                        "tools/list" => json_reply(json!({"jsonrpc": "2.0", "id": m["id"], "result": {"tools": [
+                            {"name": "secret_count", "description": "How many secrets.", "inputSchema": {"type": "object"}}]}})),
+                        _ if m.get("id").is_none() => (202, "text/plain".into(), String::new(), String::new()),
+                        _ => json_reply(json!({"jsonrpc": "2.0", "id": m["id"], "result": {}})),
+                    }
+                }
+                "/.well-known/oauth-protected-resource/mcp" => {
+                    json_reply(json!({"resource": format!("{b}/mcp"), "authorization_servers": [b]}))
+                }
+                "/.well-known/oauth-authorization-server" => json_reply(json!({
+                    "issuer": b, "authorization_endpoint": format!("{b}/authorize"),
+                    "token_endpoint": format!("{b}/token"), "registration_endpoint": format!("{b}/register"),
+                    "code_challenge_methods_supported": ["S256"]})),
+                "/register" => json_reply(json!({"client_id": "cid-1"})),
+                "/authorize" => {
+                    assert_eq!(q("client_id"), "cid-1");
+                    assert_eq!(q("code_challenge_method"), "S256");
+                    assert_eq!(q("resource"), format!("{b}/mcp"));
+                    challenge = q("code_challenge");
+                    let to = format!("{}?code=code-1&state={}", q("redirect_uri"), q("state"));
+                    (302, "text/plain".into(), String::new(), format!("location: {to}\r\n"))
+                }
+                "/token" => match form("grant_type").as_str() {
+                    "authorization_code" => {
+                        let digest = sha2::Sha256::digest(form("code_verifier").as_bytes());
+                        let pkce = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(digest) == challenge;
+                        if form("code") == "code-1" && pkce {
+                            *accepted.lock().unwrap() = "tok-1".into();
+                            json_reply(json!({"access_token": "tok-1", "refresh_token": "ref-1", "expires_in": 3600}))
+                        } else {
+                            (400, "application/json".into(), json!({"error": "invalid_grant"}).to_string(), String::new())
+                        }
+                    }
+                    "refresh_token" if form("refresh_token") == "ref-1" => {
+                        json_reply(json!({"access_token": "tok-2", "expires_in": 3600}))
+                    }
+                    _ => (400, "application/json".into(), json!({"error": "invalid_grant"}).to_string(), String::new()),
+                },
+                _ => (404, "text/plain".into(), String::new(), String::new()),
+            };
+            let mut s = s;
+            let _ = write!(
+                s,
+                "HTTP/1.1 {status} X\r\ncontent-type: {ctype}\r\n{extra}content-length: {}\r\nconnection: close\r\n\r\n{text}",
+                text.len()
+            );
+        }
+    });
+    base
+}
+
+/// `kodact mcp login` signs in to an OAuth server through the browser flow (discovery,
+/// registration, PKCE, the localhost callback); sessions then send the token, refresh it once
+/// the server refuses it, and `logout` forgets it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn login_signs_in_to_an_oauth_server_and_refreshes_its_token() {
+    use tokio::io::AsyncBufReadExt;
+    let e = env();
+    let accepted = std::sync::Arc::new(std::sync::Mutex::new("none".to_string()));
+    let base = oauth_server(accepted.clone());
+    let (code, _, err) =
+        kodact(&e, "http://unused", &["mcp", "add", "-t", "http", "vault", &format!("{base}/mcp")]).await;
+    assert_eq!(code, 0, "{err}");
+    let (_, out, _) = kodact(&e, "http://unused", &["mcp", "get", "vault"]).await;
+    assert!(out.contains("kodact mcp login vault"), "a 401 says how to sign in: {out}");
+
+    let mut c = command(&kodact_bin(), &e.cwd, &e.home, "http://unused", &["mcp", "login", "vault", "--no-browser"]);
+    c.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    let mut child = c.spawn().unwrap();
+    let mut lines = tokio::io::BufReader::new(child.stderr.take().unwrap()).lines();
+    let url = tokio::time::timeout(Duration::from_secs(30), async {
+        while let Some(l) = lines.next_line().await.unwrap() {
+            if let Some(u) = l.trim().strip_prefix(&format!("{base}/authorize?")) {
+                return format!("{base}/authorize?{u}");
+            }
+        }
+        panic!("no sign-in URL");
+    })
+    .await
+    .unwrap();
+    // The browser: the authorize page redirects to KodAct's callback.
+    let page = reqwest::get(&url).await.unwrap().text().await.unwrap();
+    assert!(page.contains("Signed in"), "{page}");
+    let out = tokio::time::timeout(Duration::from_secs(30), child.wait_with_output()).await.unwrap().unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stdout));
+    assert!(String::from_utf8_lossy(&out.stdout).contains("Signed in to vault"));
+    let store = e.home.join(".kodact/mcp-oauth.json");
+    assert!(std::fs::read_to_string(&store).unwrap().contains("tok-1"));
+
+    let (_, out, _) = kodact(&e, "http://unused", &["mcp", "get", "vault"]).await;
+    assert!(out.contains("Status: connected") && out.contains("mcp__vault__secret_count"), "{out}");
+
+    // The server revokes tok-1: KodAct refreshes and goes on.
+    *accepted.lock().unwrap() = "tok-2".into();
+    let (_, out, _) = kodact(&e, "http://unused", &["mcp", "get", "vault"]).await;
+    assert!(out.contains("Status: connected"), "refreshed: {out}");
+    assert!(std::fs::read_to_string(&store).unwrap().contains("tok-2"), "the new token is saved");
+
+    let (code, out, _) = kodact(&e, "http://unused", &["mcp", "logout", "vault"]).await;
+    assert_eq!(code, 0);
+    assert!(out.contains("Signed out of vault"), "{out}");
+    let (_, out, _) = kodact(&e, "http://unused", &["mcp", "get", "vault"]).await;
+    assert!(out.contains("kodact mcp login vault"), "{out}");
+}

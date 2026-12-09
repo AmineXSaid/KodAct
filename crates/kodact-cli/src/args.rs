@@ -342,6 +342,21 @@ pub enum McpAction {
         #[arg(short, long)]
         yes: bool,
     },
+    /// Sign in to a remote (http) server that uses OAuth: opens the browser, then saves the tokens
+    Login {
+        name: String,
+        /// A client id the server's owner gave you (default: KodAct registers itself)
+        #[arg(long)]
+        client_id: Option<String>,
+        /// The localhost port for the sign-in callback (default: any free port)
+        #[arg(long, default_value_t = 0)]
+        callback_port: u16,
+        /// Print the sign-in URL instead of opening a browser
+        #[arg(long)]
+        no_browser: bool,
+    },
+    /// Forget the tokens `kodact mcp login` saved for a server
+    Logout { name: String },
     /// Trust servers from this project's .mcp.json (saved in local settings)
     Approve {
         /// The server to trust

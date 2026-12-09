@@ -422,6 +422,8 @@ Read-only. The output goes to stdout.
 | `kodact mcp remove [-s scope] <name>` | Removes it (from every scope when none is given). Exits 1 if it was not found |
 | `kodact mcp list` | Starts each server and reports `connected, N tools`, `failed: <why>` or `needs approval`. Exits 1 if any failed |
 | `kodact mcp get <name>` | Config (secret values hidden), status, server info and tools |
+| `kodact mcp login <name> [--client-id ID] [--callback-port N] [--no-browser]` | Signs in to an http server that uses OAuth. KodAct finds the authorization server from the server's 401, registers itself unless `--client-id` is given, and opens the browser (`$BROWSER` first). `--no-browser` prints the URL instead. The code comes back on a 127.0.0.1 callback (PKCE). Tokens are saved in `<config>/mcp-oauth.json` (mode 0600), sent on every request, and refreshed when they expire or the server refuses them. A configured `Authorization` header wins. While no sign-in is saved, the server's status says to run this |
+| `kodact mcp logout <name>` | Forgets the tokens saved for a server |
 | `kodact mcp approve <name>` / `--all` | Trusts servers from this project's `.mcp.json` (local settings) |
 | `kodact mcp serve` | KodAct's built-in tools as an MCP server on stdio |
 | `kodact mcp search <words>` | Searches the MCP registry (`KODACT_MCP_REGISTRY_URL`, else registry.modelcontextprotocol.io): each server's name, version, description and how it runs (hosted, npm, PyPI, container) |

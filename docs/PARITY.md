@@ -206,7 +206,7 @@ These rows go past the reference CLI. Each names its pillar from `docs/GOALS.md`
 | `kodact mcp add/add-json/remove/list/get/approve` | done | `mcp::add_list_get_remove`, `mcp::project_servers_wait_for_approval` | `approve` is KodAct's (the reference asks interactively) |
 | `kodact mcp serve` | done | `client::kodact_serves_its_tools`, `mcp::add_list_get_remove` | Dangerous-command patterns are refused (C14) |
 | MCP tools in sub-agents | done | `core` wiring via `AgentRuntime.extra_tools` | Agent tool lists may name `mcp__<server>` |
-| OAuth for remote servers | todo | | Headers (`-H`) only for now |
+| OAuth for remote servers | done | `mcp::login_signs_in_to_an_oauth_server_and_refreshes_its_token`, `oauth::tests` | `kodact mcp login`/`logout`. Supports protected-resource and authorization-server metadata, dynamic registration (or `--client-id`), PKCE S256, the `resource` parameter, refresh on expiry or 401. http transport only; the older SSE transport keeps using `-H` |
 
 ## CLI flags (from the reference `--help`)
 
