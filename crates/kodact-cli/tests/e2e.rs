@@ -1653,3 +1653,25 @@ async fn a_prompt_id_that_is_not_a_uuid_is_not_stored() {
     h.close_stdin();
     h.wait().await;
 }
+
+/// The IDE's context (open file, selection) goes in blocks before the prompt: the session is
+/// listed under what the person typed, not under that context.
+#[tokio::test]
+async fn a_session_is_listed_under_the_prompt_not_the_ide_context() {
+    let e = env();
+    let api = MockApi::start(vec![MockTurn::text("ok")]).await;
+    let mut h = Host::spawn(command(&kodact_bin(), &e.cwd, &e.home, &api.url, &stream_args(&[])));
+    h.send(json!({"type": "user", "message": {"role": "user", "content": [
+        {"type": "text", "text": "<ide_opened_file>The user opened the file a.rs in the IDE.</ide_opened_file>"},
+        {"type": "text", "text": "<ide_selection>The user selected the lines 1 to 2 from a.rs</ide_selection>"},
+        {"type": "text", "text": "rename the meter"}
+    ]}, "parent_tool_use_id": null, "session_id": ""}))
+        .await;
+    h.until(|v| v["type"] == "result").await;
+    h.close_stdin();
+    h.wait().await;
+    let (code, out, err) = run(&e, &api, &["sessions", "list", "--json"], None).await;
+    assert_eq!(code, 0, "{err}");
+    let list: Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(list[0]["firstPrompt"], "rename the meter", "{list}");
+}

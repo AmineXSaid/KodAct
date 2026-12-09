@@ -216,20 +216,30 @@ fn summarize(path: &Path) -> Option<SessionSummary> {
 }
 
 /// `text` without the `<system-reminder>` blocks KodAct adds to a message, trimmed.
+/// Context a host or KodAct attaches to a prompt, never what the person typed: reminders, and
+/// the IDE's open file, selection and diagnostics.
+const CONTEXT_TAGS: [&str; 4] = ["system-reminder", "ide_opened_file", "ide_selection", "ide_diagnostics"];
+
 fn typed_text(text: &str) -> String {
-    const OPEN: &str = "<system-reminder>";
-    const CLOSE: &str = "</system-reminder>";
+    let mut text = text.to_string();
+    for tag in CONTEXT_TAGS {
+        text = strip_tag(&text, &format!("<{tag}>"), &format!("</{tag}>"));
+    }
+    text.trim().to_string()
+}
+
+fn strip_tag(text: &str, open: &str, close: &str) -> String {
     let mut out = String::new();
     let mut rest = text;
-    while let Some(i) = rest.find(OPEN) {
+    while let Some(i) = rest.find(open) {
         out.push_str(&rest[..i]);
-        rest = match rest[i..].find(CLOSE) {
-            Some(j) => &rest[i + j + CLOSE.len()..],
+        rest = match rest[i..].find(close) {
+            Some(j) => &rest[i + j + close.len()..],
             None => "",
         };
     }
     out.push_str(rest);
-    out.trim().to_string()
+    out
 }
 
 #[cfg(test)]
@@ -242,6 +252,8 @@ mod typed_text_tests {
         assert_eq!(typed_text("<system-reminder>x</system-reminder>\nfix the meter"), "fix the meter");
         assert_eq!(typed_text("fix it <system-reminder>x</system-reminder> now"), "fix it  now");
         assert_eq!(typed_text("plain"), "plain");
+        assert_eq!(typed_text("<ide_selection>The user selected lines 1-2</ide_selection>"), "");
+        assert_eq!(typed_text("<ide_opened_file>The user opened a.rs</ide_opened_file>"), "");
         assert_eq!(typed_text("<system-reminder>unclosed"), "");
     }
 }
