@@ -364,8 +364,14 @@ impl ApiError {
             _ => return None,
         };
         // Only a refusal about the reply's length.
-        let about_reply =
-            ["max_tokens", "max_completion_tokens", "max_new_tokens", "output tokens", "completion tokens"];
+        let about_reply = [
+            "max_tokens",
+            "max tokens",
+            "max_completion_tokens",
+            "max_new_tokens",
+            "output tokens",
+            "completion tokens",
+        ];
         if !about_reply.iter().any(|k| m.contains(k)) {
             return None;
         }
@@ -377,6 +383,8 @@ impl ApiError {
             ("valid range of max_tokens is [1, ", "]"),
             ("must be less than or equal to `", "`"),
             ("must be less than or equal to ", ""),
+            // NVIDIA's API: "Validation: Max tokens must not exceed 1048576, got 100000000".
+            ("must not exceed ", ""),
         ]
         .iter()
         .find_map(|(before, after)| number_between(&m, before, after))
@@ -763,6 +771,12 @@ mod outage_tests {
         // Passed on by LiteLLM, escaped.
         let litellm = r#"{"detail":"litellm.BadRequestError: OpenAIException - {\"error\":{\"message\":\"max_tokens is too large: 32000. This model supports at most 4096 completion tokens\"}}"}"#;
         assert_eq!(http(400, litellm).reported_max_output(), Some(4_096));
+        let nvidia = r#"{"message":"Validation: Max tokens must not exceed 1048576, got 100000000","type":"Bad Request","code":400}"#;
+        assert_eq!(http(400, nvidia).reported_max_output(), Some(1_048_576));
+        // Learned, it also lifts the guessed window: a reply that long fits in it.
+        assert!(crate::models::reported_max_output("nvidia/learned-reply-limit", 1_048_576));
+        let info = crate::models::model_info_or_default("nvidia/learned-reply-limit");
+        assert_eq!((info.context_window, info.max_output), (1_048_576, 1_048_576));
         // A window refusal, or anything else, gives none.
         let vllm =
             "max_tokens=100000000 cannot be greater than max_model_len=524288. Please request fewer output tokens.";

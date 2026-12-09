@@ -1341,15 +1341,16 @@ impl Engine {
     }
 
     /// The reply cap before any raise for the turn. The user's (`KODACT_MAX_OUTPUT_TOKENS`) when
-    /// set; otherwise the model's own reply limit where the user (`modelLimits`) or its endpoint
-    /// (its model list, LiteLLM's `/model/info`, a refusal) stated one; otherwise the default.
-    /// The default is a guess for a model nothing says anything about, and the table's models
-    /// keep it, as the reference CLI does. A stated limit is the model's word: below the default
-    /// every request would be refused, above it a reply was cut off for nothing.
+    /// set; otherwise the model's own reply limit: the one the user (`modelLimits`) or its
+    /// endpoint (its model list, LiteLLM's `/model/info`, a refusal) stated, else the built-in
+    /// table's, else a quarter of its window ([`kodact_api::models::guessed_max_output`]). Never
+    /// a fixed figure: a fixed 32,000 cut a large model's replies (and its reasoning) short for
+    /// nothing. A cap is a ceiling, and each request is fitted to the room its window has left.
     fn base_output_cap(&self, model: &str) -> u32 {
-        match kodact_api::models::stated_max_output(model) {
-            Some(n) if self.cfg.escalate_output => n,
-            _ => self.cfg.max_output_tokens,
+        if self.cfg.escalate_output {
+            kodact_api::models::model_info_or_default(model).max_output
+        } else {
+            self.cfg.max_output_tokens
         }
     }
 

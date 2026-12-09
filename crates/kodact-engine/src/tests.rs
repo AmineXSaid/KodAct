@@ -1711,7 +1711,8 @@ async fn max_tokens_continues_text_and_answers_cut_off_calls() {
     assert_eq!(r.result.as_deref(), Some("The first half, and the second half."));
     assert_eq!((r.num_turns, r.stop_reason.as_deref()), (2, Some("end_turn")));
     let reqs = h.provider.requests();
-    assert_eq!((reqs[0].max_tokens, reqs[1].max_tokens), (32_000, 64_000), "the cap is raised after a cut-off");
+    let own = kodact_api::models::model_info_or_default(&reqs[0].model).max_output;
+    assert_eq!((reqs[0].max_tokens, reqs[1].max_tokens), (own, own), "the model's own cap from the start");
     assert!(last_user_text(&reqs[1]).contains("cut off by the output token limit"));
 
     // A tool call cut off mid-input is answered with an error, not run, and the turn goes on.
@@ -1732,7 +1733,7 @@ async fn max_tokens_continues_text_and_answers_cut_off_calls() {
     assert!(!f.exists());
     let (_, text, is_error) = tool_results(&e).into_iter().find(|(id, _, _)| id == "toolu_cut").unwrap();
     assert!(is_error && text.contains("smaller steps"), "{text}");
-    assert_eq!(h.provider.requests()[2].max_tokens, 32_000, "the raised cap lasts one turn");
+    assert_eq!(h.provider.requests()[2].max_tokens, own, "the next turn asks the same");
 
     // Without escalation (a user-set cap), continuation still happens at the same cap.
     let h = Harness::new(vec![
@@ -1765,7 +1766,8 @@ async fn a_reply_cut_off_while_reasoning_is_asked_to_act() {
     assert!(asked.contains("still reasoning") && !asked.contains("Continue exactly"), "{asked}");
     assert!(h.transcript_text().contains(r#""subtype":"act_reminder""#));
     // Asked to act, it gets no larger cap: twice the room would let it reason twice as long first.
-    assert_eq!(h.provider.requests()[1].max_tokens, 32_000);
+    let first = h.provider.requests()[0].max_tokens;
+    assert_eq!(h.provider.requests()[1].max_tokens, first);
     assert!(!h.transcript_text().contains("output_limit"));
 
     // A cut-off reply with text is still continued as one answer.
@@ -2220,7 +2222,7 @@ async fn the_reply_limit_is_learned_from_the_endpoint() {
     let mut e = h.engine_with(cfg, PermissionMode::BypassPermissions, Arc::new(DenyPrompter), json!({}));
     assert_eq!(e.submit(prompt("first")).await.result.as_deref(), Some("one"));
     assert_eq!(e.submit(prompt("second")).await.result.as_deref(), Some("two"));
-    assert_eq!(asked(&h), [32_000, 8_192, 8_192]);
+    assert_eq!(asked(&h), [250_000, 8_192, 8_192], "a quarter of the guessed window, then the learned limit");
     assert!(h.transcript_text().contains("output_limit_learned"));
 
     // Refused again at the learned limit: not learned twice, the error stands.
@@ -2229,7 +2231,7 @@ async fn the_reply_limit_is_learned_from_the_endpoint() {
     let mut e = h.engine_with(cfg, PermissionMode::BypassPermissions, Arc::new(DenyPrompter), json!({}));
     let r = e.submit(prompt("first")).await;
     assert!(r.is_error, "{r:?}");
-    assert_eq!(asked(&h), [32_000, 8_192]);
+    assert_eq!(asked(&h), [250_000, 8_192]);
 
     // A limit the endpoint states above the default is the cap: whole on a 1M window, fitted to
     // the room on a 100k one once the conversation has grown.
@@ -2304,8 +2306,8 @@ async fn a_refusal_that_states_the_window_is_learned_and_the_request_sent_again(
     assert_eq!(r.result.as_deref(), Some("answered"));
     let reqs = h.provider.requests();
     assert_eq!(reqs.len(), 3, "sent again once, no summary request");
-    assert_eq!(reqs[1].max_tokens, 32_000, "the guess asked for the whole cap");
-    assert_eq!(reqs[2].max_tokens, 100_000 - 68_001 - 2_000, "the retry fits the stated window");
+    assert_eq!(reqs[1].max_tokens, 250_000, "the guess asked for a quarter of the guessed window");
+    assert_eq!(reqs[2].max_tokens, 25_000, "the retry asks a quarter of the stated window, which fits");
     assert_eq!(kodact_api::models::model_info_or_default("learn-window-from-refusal").context_window, 100_000);
     let t = h.transcript_text();
     assert!(t.contains("context_window_learned") && !t.contains("compact_boundary"), "{t}");
@@ -4458,7 +4460,7 @@ async fn a_window_stated_as_max_model_len_is_learned() {
     assert_eq!(r.result.as_deref(), Some("answered"));
     assert_eq!(kodact_api::models::model_info_or_default("learn-window-max-model-len").context_window, 8_192);
     let reqs = h.provider.requests();
-    assert_eq!(reqs[0].max_tokens, 32_000);
+    assert_eq!(reqs[0].max_tokens, 250_000, "a quarter of the guessed window");
     assert!(reqs[1].max_tokens < 8_192, "sized to the window it states: {}", reqs[1].max_tokens);
 }
 

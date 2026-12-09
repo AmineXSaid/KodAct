@@ -413,9 +413,25 @@ fn info_with_fallback_window(id: &str, fallback: Option<u64>) -> ModelInfo {
         }
         if let Some(o) = l.max_output {
             info.max_output = o;
+            // The window only guessed: an endpoint that takes a reply this long has a window
+            // at least as long (NVIDIA's API states only "max tokens must not exceed 1048576").
+            if model_info(id).is_none() && fallback.is_none() && l.context_window.is_none() {
+                info.context_window = info.context_window.max(u64::from(o));
+            }
         }
     }
+    // A model nothing states a reply limit for: a share of its window, not a fixed figure. A
+    // small model is never asked for more than it holds; a large one isn't cut to a small
+    // guess. An endpoint that takes less says so when it refuses, and KodAct keeps its word.
+    if model_info(id).is_none() && stated_max_output(id).is_none() {
+        info.max_output = guessed_max_output(info.context_window);
+    }
     info
+}
+
+/// The reply limit assumed for a model with none stated: a quarter of its window.
+pub fn guessed_max_output(window: u64) -> u32 {
+    u32::try_from(window / 4).unwrap_or(u32::MAX).max(1_024)
 }
 
 /// The window assumed for a model nothing gives one for (no table entry, `modelLimits`,
@@ -429,7 +445,7 @@ fn base_info(id: &str) -> ModelInfo {
         id: "unknown",
         display_name: "Custom model",
         context_window: GUESSED_WINDOW,
-        max_output: 32_000,
+        max_output: guessed_max_output(GUESSED_WINDOW),
         input_price: 0.0,
         output_price: 0.0,
         cache_read_price: 0.0,

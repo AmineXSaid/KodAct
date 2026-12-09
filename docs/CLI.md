@@ -630,20 +630,27 @@ the context window to compact in time, and prices to show costs.
 - The reply limit is learned the same way. A limit stated for the model
   (`modelLimits`' `maxOutputTokens`, the model list's `max_output_tokens`,
   `max_completion_tokens` or OpenRouter's `top_provider.max_completion_tokens`,
-  LiteLLM's `/model/info`) is the cap of every request, below 32,000 or above
-  it. When the endpoint refuses a request for asking too much and states its
+  LiteLLM's `/model/info`) is the cap of every request. When the endpoint refuses a request for asking too much and states its
   limit (OpenAI's "supports at most N completion tokens", the Messages API's
   "maximum allowed number of output tokens", DeepSeek's "valid range of
-  max_tokens is [1, N]", Groq's "must be less than or equal to N"), KodAct
+  max_tokens is [1, N]", Groq's "must be less than or equal to N", NVIDIA's
+  "max tokens must not exceed N"), KodAct
   uses that limit from then on and sends the request again
   (`system/output_limit_learned`). `KODACT_MAX_OUTPUT_TOKENS` still wins over
   all of these. A server that bounds replies only by the window (vLLM) states
-  no reply limit: there the cap stays 32,000 unless `modelLimits` gives one.
+  no reply limit: there the cap stays a quarter of the window unless
+  `modelLimits` gives one.
+- Without a stated limit, the cap is the model's own: the built-in table's
+  for a model KodAct knows (128,000 for the largest), else a quarter of its
+  window. Never a fixed figure. A cap is a ceiling (a model that answers in
+  200 tokens uses 200), and each request is fitted to the room its window has
+  left. A reply limit stated while the window is only guessed lifts the guess
+  to at least that limit.
 - `modelPricing`: `{"<model id>": {"input": 0.3, "output": 1.2}}`, USD per
   million tokens.
 - Without these, KodAct assumes 1,000,000 tokens of context (so a large model is
   never held to a small guess; a smaller model's first refusal gives its real
-  window) and 32,000 of output,
+  window) and a quarter of the window (250,000) of output,
   says so once at startup, shows the cost as `cost ?` (or `$1.20+` when only
   part of it is known) and marks `/usage`'s context figure as a guess.
 
