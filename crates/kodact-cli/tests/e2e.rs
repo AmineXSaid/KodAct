@@ -1254,3 +1254,183 @@ async fn host_lists_rules_by_source() {
     let (code, _) = h.wait().await;
     assert_eq!(code, 0);
 }
+
+/// `kodact sessions ... --json` with no session running: a real session (with a sub-agent) is
+/// listed, shown, renamed, forked up to a message and opened again; the agent's own
+/// conversation is read; bad ids are refused.
+#[tokio::test]
+async fn sessions_json_round_trip() {
+    let e = env();
+    let api = MockApi::start(vec![
+        MockTurn::tool("Task", json!({"description": "look around", "prompt": "Survey the project."})),
+        MockTurn::text("AGENT-SURVEY-DONE"),
+        MockTurn::text("first answer"),
+        MockTurn::text("second answer"),
+    ])
+    .await;
+    let (code, out, err) = run(&e, &api, &["-p", "--output-format", "json", "first question"], None).await;
+    assert_eq!(code, 0, "{err}");
+    let sid = serde_json::from_str::<Value>(&out).unwrap()["session_id"].as_str().unwrap().to_string();
+    let (code, _, err) = run(&e, &api, &["-p", "--resume", &sid, "second question"], None).await;
+    assert_eq!(code, 0, "{err}");
+    let sessions = |args: Vec<String>| {
+        let e = &e;
+        let api = &api;
+        async move {
+            let mut a = vec!["sessions".to_string()];
+            a.extend(args);
+            a.push("--json".into());
+            let refs: Vec<&str> = a.iter().map(String::as_str).collect();
+            run(e, api, &refs, None).await
+        }
+    };
+
+    let (code, out, err) = sessions(vec!["list".into()]).await;
+    assert_eq!(code, 0, "{err}");
+    let list: Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(list.as_array().unwrap().len(), 1, "{list}");
+    assert_eq!(list[0]["sessionId"], sid);
+    assert_eq!(list[0]["firstPrompt"], "first question");
+    assert_eq!(list[0]["summary"], "first question");
+    assert!(list[0]["lastModified"].as_u64().unwrap() > 0 && list[0]["fileSize"].as_u64().unwrap() > 0);
+
+    let (_, out, _) = sessions(vec!["show".into(), sid.clone()]).await;
+    let rows: Vec<Value> = serde_json::from_str(&out).unwrap();
+    let said: Vec<String> = rows
+        .iter()
+        .filter(|r| r["type"] == "user" && r["isMeta"].is_null())
+        .map(|r| r["message"]["content"].to_string())
+        .filter(|c| c.contains("question"))
+        .collect();
+    assert_eq!(said.len(), 2, "{said:?}");
+    assert!(rows.iter().all(|r| r["uuid"].is_string() && r["sessionId"] == sid));
+
+    let (code, _, _) = sessions(vec!["rename".into(), sid.clone(), "  Survey   work ".into()]).await;
+    assert_eq!(code, 0);
+    let (_, out, _) = sessions(vec!["list".into()]).await;
+    let list: Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(
+        (list[0]["customTitle"].as_str(), list[0]["summary"].as_str()),
+        (Some("Survey work"), Some("Survey work"))
+    );
+
+    // Fork up to the first answer: the copy ends there, and carries its title.
+    let first_answer =
+        rows.iter().find(|r| r["type"] == "assistant" && r["message"].to_string().contains("first answer")).unwrap()
+            ["uuid"]
+            .as_str()
+            .unwrap()
+            .to_string();
+    let (code, out, err) = sessions(vec![
+        "fork".into(),
+        sid.clone(),
+        "--at".into(),
+        first_answer.clone(),
+        "--title".into(),
+        "Branch".into(),
+    ])
+    .await;
+    assert_eq!(code, 0, "{err}");
+    let fork = serde_json::from_str::<Value>(&out).unwrap()["sessionId"].as_str().unwrap().to_string();
+    assert_ne!(fork, sid);
+    let (_, out, _) = sessions(vec!["show".into(), fork.clone()]).await;
+    let forked: Vec<Value> = serde_json::from_str(&out).unwrap();
+    let text = serde_json::to_string(&forked).unwrap();
+    assert!(text.contains("first answer") && !text.contains("second question"), "{text}");
+    assert_eq!(forked.last().unwrap()["uuid"], first_answer);
+    let (_, out, _) = sessions(vec!["list".into()]).await;
+    let titles: Vec<&str> = serde_json::from_str::<Value>(&out)
+        .unwrap()
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|s| s["summary"].as_str().map(|t| if t == "Branch" { "Branch" } else { "other" }))
+        .collect();
+    assert!(titles.contains(&"Branch"), "{titles:?}");
+
+    // The sub-agent's own conversation: its id is its transcript's name (the Task result's agentId).
+    let agents = e.home.join(".kodact/state/projects/agents").join(&sid);
+    let agent_id = std::fs::read_dir(&agents)
+        .unwrap()
+        .flatten()
+        .flat_map(|p| std::fs::read_dir(p.path()).unwrap().flatten())
+        .find_map(|f| f.path().file_stem().map(|s| s.to_string_lossy().into_owned()))
+        .expect("an agent transcript");
+    let (code, out, err) = sessions(vec!["subagent".into(), sid.clone(), agent_id.clone()]).await;
+    assert_eq!(code, 0, "{err}");
+    assert!(out.contains("AGENT-SURVEY-DONE"), "{out}");
+
+    for bad in [
+        vec!["show".to_string(), "../../etc/passwd".into()],
+        vec!["show".into(), "00000000-0000-0000-0000-000000000000".into()],
+        vec!["rename".into(), sid.clone(), "   ".into()],
+        vec!["fork".into(), sid.clone(), "--at".into(), "nope".into()],
+        vec!["subagent".into(), sid.clone(), "../x".into()],
+    ] {
+        let (code, _, err) = sessions(bad.clone()).await;
+        assert_eq!(code, 1, "{bad:?} was accepted");
+        assert!(err.starts_with("Error: "), "{err}");
+    }
+}
+
+/// `KODACT_ENTRYPOINT` (the IDE sets `kodact-vscode`) tags every transcript row
+/// and the endpoint user agent; a value that isn't a short tag is ignored.
+#[tokio::test]
+async fn entrypoint_tags_rows_and_user_agent() {
+    let e = env();
+    let api = MockApi::start(vec![MockTurn::text("one"), MockTurn::text("two")]).await;
+    let launch = |entry: &str| {
+        let mut c = command(&kodact_bin(), &e.cwd, &e.home, &api.url, &["-p", "--output-format", "json", "hi"]);
+        c.env("KODACT_ENTRYPOINT", entry).stdout(Stdio::piped()).stderr(Stdio::piped());
+        c
+    };
+    let out = launch("kodact-vscode").output().await.unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let sid = serde_json::from_slice::<Value>(&out.stdout).unwrap()["session_id"].as_str().unwrap().to_string();
+    let file = std::fs::read_dir(e.home.join(".kodact/state/projects"))
+        .unwrap()
+        .flatten()
+        .map(|d| d.path().join(format!("{sid}.jsonl")))
+        .find(|p| p.exists())
+        .expect("transcript");
+    let rows: Vec<Value> =
+        std::fs::read_to_string(&file).unwrap().lines().filter_map(|l| serde_json::from_str(l).ok()).collect();
+    let chained: Vec<&Value> = rows.iter().filter(|r| r["uuid"].is_string()).collect();
+    assert!(!chained.is_empty() && chained.iter().all(|r| r["entrypoint"] == "kodact-vscode"), "{rows:?}");
+    assert!(api.headers()[0].contains("user-agent: kodact/") && api.headers()[0].contains("(kodact-vscode)"));
+
+    let out = launch("Bad Tag\r\nX: 1").output().await.unwrap();
+    assert!(out.status.success());
+    assert!(!api.headers()[1].contains("bad tag"), "{}", api.headers()[1]);
+}
+
+/// A transcript whose prompt is a bare string (how the reference CLI saves a typed
+/// prompt, and so how an imported chat arrives) resumes and forks; it used to be
+/// refused as a corrupt session file.
+#[tokio::test]
+async fn resume_reads_a_bare_string_prompt() {
+    let e = env();
+    let api = MockApi::start(vec![MockTurn::text("carried on")]).await;
+    let sid = "55555555-5555-4555-8555-555555555555";
+    let dir = e.home.join(".kodact/state/projects").join(kodact_session::project_key(&e.cwd));
+    std::fs::create_dir_all(&dir).unwrap();
+    let rows = [
+        json!({"type": "user", "uuid": "66666666-6666-4666-8666-666666666660", "parentUuid": null, "sessionId": sid,
+               "timestamp": "2026-12-01T09:00:00Z", "cwd": e.cwd, "message": {"role": "user", "content": "STRING-PROMPT"}}),
+        json!({"type": "assistant", "uuid": "66666666-6666-4666-8666-666666666661",
+               "parentUuid": "66666666-6666-4666-8666-666666666660", "sessionId": sid, "timestamp": "2026-12-01T09:00:01Z",
+               "cwd": e.cwd, "message": {"role": "assistant", "content": [{"type": "text", "text": "an answer"}]}}),
+    ];
+    let text: String = rows.iter().map(|r| format!("{r}\n")).collect();
+    std::fs::write(dir.join(format!("{sid}.jsonl")), text).unwrap();
+
+    let (code, _, err) = run(&e, &api, &["-p", "--resume", sid, "go on"], None).await;
+    assert_eq!(code, 0, "{err}");
+    let first = &api.requests()[0]["messages"][0];
+    assert_eq!(first["content"][0]["text"], "STRING-PROMPT", "{first}");
+
+    let (code, out, err) =
+        run(&e, &api, &["sessions", "fork", "--json", "--at", "66666666-6666-4666-8666-666666666661", sid], None).await;
+    assert_eq!(code, 0, "{err}");
+    assert!(serde_json::from_str::<Value>(&out).unwrap()["sessionId"].is_string());
+}

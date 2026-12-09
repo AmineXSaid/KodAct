@@ -20,6 +20,7 @@ mod mcp_cmd;
 mod output;
 mod relay;
 mod repl;
+mod sessions_cmd;
 mod term;
 mod tui;
 
@@ -658,13 +659,34 @@ fn edit_permission_rules() -> Result<i32, Fail> {
     }
 }
 
-async fn run_doctor(probe: bool) -> Result<i32, Fail> {
+async fn run_doctor(probe: bool, json: bool) -> Result<i32, Fail> {
     let cwd = std::env::current_dir().map_err(|e| Fail::config(e.to_string()))?;
-    outln!("KodAct {}", kodact_core::VERSION);
     let mut checks = kodact_core::doctor::checks(&cwd);
     if probe {
         checks.push(kodact_core::doctor::probe(&cwd).await);
     }
+    let all_ok = checks.iter().all(|c| c.ok);
+    if json {
+        let rows: Vec<Value> = checks
+            .iter()
+            .map(|c| {
+                let status = if !c.ok {
+                    "fail"
+                } else if c.note {
+                    "note"
+                } else {
+                    "ok"
+                };
+                json!({"name": c.name, "status": status, "detail": c.detail})
+            })
+            .collect();
+        outln!(
+            "{}",
+            json!({"version": kodact_core::VERSION, "entrypoint": kodact_types::entrypoint(), "ok": all_ok, "checks": rows})
+        );
+        return Ok(if all_ok { exit::OK } else { exit::CONFIG });
+    }
+    outln!("KodAct {}", kodact_core::VERSION);
     for c in &checks {
         let mark = match (c.ok, c.note) {
             (false, _) => term::red("FAIL"),
@@ -673,7 +695,7 @@ async fn run_doctor(probe: bool) -> Result<i32, Fail> {
         };
         outln!("{mark} {:<12} {}", c.name, c.detail);
     }
-    Ok(if checks.iter().all(|c| c.ok) { exit::OK } else { exit::CONFIG })
+    Ok(if all_ok { exit::OK } else { exit::CONFIG })
 }
 
 fn run_config(action: Option<ConfigAction>) -> Result<i32, Fail> {
@@ -793,7 +815,7 @@ fn main() {
     let result = rt.block_on(async move {
         match cli.command {
             Some(Command::Setup { add }) => tui::setup::run_standalone(add).await,
-            Some(Command::Doctor { probe }) => run_doctor(probe).await,
+            Some(Command::Doctor { probe, json }) => run_doctor(probe, json).await,
             Some(Command::Config { action }) => run_config(action),
             Some(Command::Completion { shell }) => {
                 let mut script = vec![];
@@ -806,6 +828,7 @@ fn main() {
             Some(Command::Plugin { action }) => install::run_plugin(action),
             Some(Command::Relay { port }) => relay::run(port).await,
             Some(Command::EditPermissionRules { json: _ }) => edit_permission_rules(),
+            Some(Command::Sessions { action }) => Ok(sessions_cmd::run_sessions(action)),
             None if cli.opts.print => run_print(cli.prompt, cli.opts).await,
             None => {
                 let t = term::get();

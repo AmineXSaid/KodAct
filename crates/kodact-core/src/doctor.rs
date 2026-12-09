@@ -265,6 +265,26 @@ pub async fn probe(cwd: &Path) -> Check {
 }
 
 /// Checks that need no session: settings files, credentials, tools on PATH, directories.
+/// The MCP servers a session here would start, read from the config files only
+/// (none is started). A config that doesn't parse fails the check.
+fn mcp_check(settings: &kodact_config::LoadedSettings, cwd: &Path) -> Check {
+    let r = kodact_mcp::config::resolve(settings, cwd, &[], false);
+    let names: Vec<&str> = r.servers.iter().map(|s| s.name.as_str()).collect();
+    let mut detail = if names.is_empty() {
+        "no servers configured".to_string()
+    } else {
+        format!("{} configured: {}", names.len(), names.join(", "))
+    };
+    if !r.skipped.is_empty() {
+        let skipped: Vec<String> = r.skipped.iter().map(|s| format!("{} ({})", s.name, s.reason)).collect();
+        detail.push_str(&format!("; not started: {}", skipped.join(", ")));
+    }
+    if !r.warnings.is_empty() {
+        detail.push_str(&format!("; invalid: {}", r.warnings.join("; ")));
+    }
+    Check { note: !r.skipped.is_empty() && r.warnings.is_empty(), ok: r.warnings.is_empty(), name: "mcp", detail }
+}
+
 pub fn checks(cwd: &Path) -> Vec<Check> {
     let mut out = vec![];
     let settings = kodact_config::load_settings(&kodact_config::SettingsOptions::new(cwd));
@@ -300,6 +320,7 @@ pub fn checks(cwd: &Path) -> Vec<Check> {
             None => format!("unavailable: {}", kodact_tools::sandbox::unavailable_reason()),
         },
     });
+    out.push(mcp_check(&settings, cwd));
     out.push(Check {
         note: false,
         ok: true,

@@ -198,7 +198,14 @@ impl MessageContent {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Message {
     pub role: Role,
+    /// Read from a bare string too, as the API takes it: the reference CLI saves a
+    /// typed prompt that way, so an imported or older transcript loads.
+    #[serde(deserialize_with = "content_blocks")]
     pub content: Vec<ContentBlock>,
+}
+
+fn content_blocks<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<ContentBlock>, D::Error> {
+    MessageContent::deserialize(d).map(MessageContent::into_blocks)
 }
 
 impl Message {

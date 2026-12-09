@@ -251,6 +251,9 @@ pub enum Command {
         /// Also contact the endpoint (its model list) and run the key helper, to check the URL and key
         #[arg(long)]
         probe: bool,
+        /// Print the result as JSON (`{version, ok, checks: [{name, status, detail}]}`), for an IDE
+        #[arg(long)]
+        json: bool,
     },
     /// Inspect settings: merged values (secrets redacted), where they came from, and file locations
     Config {
@@ -276,6 +279,11 @@ pub enum Command {
     Plugin {
         #[command(subcommand)]
         action: PluginAction,
+    },
+    /// Browse saved sessions with no session running: list, show, rename, fork, subagent
+    Sessions {
+        #[command(subcommand)]
+        action: SessionsAction,
     },
     /// Apply one permission-rule edit read as JSON from stdin (used by IDE extensions)
     #[command(hide = true)]
@@ -459,6 +467,51 @@ pub enum PluginAction {
         /// Remove it even if it was not installed with `kodact plugin add`
         #[arg(long)]
         force: bool,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum SessionsAction {
+    /// The sessions saved for a folder, newest first
+    List {
+        /// The folder (default: the current one)
+        #[arg(long)]
+        cwd: Option<std::path::PathBuf>,
+        /// One JSON array
+        #[arg(long)]
+        json: bool,
+    },
+    /// A session's conversation, as saved
+    Show {
+        id: String,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Give a session a title
+    Rename {
+        id: String,
+        title: String,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Copy a session into a new one, whole or up to a message
+    Fork {
+        id: String,
+        /// The last message to copy (its transcript uuid)
+        #[arg(long)]
+        at: Option<String>,
+        /// The new session's title
+        #[arg(long)]
+        title: Option<String>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// A sub-agent's own conversation in a session
+    Subagent {
+        id: String,
+        agent_id: String,
+        #[arg(long)]
+        json: bool,
     },
 }
 

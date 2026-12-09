@@ -429,3 +429,29 @@ async fn rate_limits_are_waited_out_and_reported() {
     );
     assert_eq!(api.requests().len(), 2);
 }
+
+/// `kodact doctor --json`, which the IDE's doctor reads: version, entrypoint,
+/// overall `ok`, and each check with its status, MCP servers included.
+#[test]
+fn doctor_json() {
+    let e = env();
+    std::fs::write(e.cwd.join(".mcp.json"), r#"{"mcpServers": {"docs": {"command": "echo"}}}"#).unwrap();
+    std::fs::create_dir_all(e.home.join(".kodact")).unwrap();
+    std::fs::write(e.home.join(".kodact/settings.json"), r#"{"mcpServers": {"notes": {"command": "echo"}}}"#).unwrap();
+    let (code, out, err) = run(kodact(&e, &["doctor", "--json"]).env("KODACT_ENTRYPOINT", "kodact-vscode"));
+    let v: Value = serde_json::from_str(&out).unwrap_or_else(|_| panic!("not JSON: {out} {err}"));
+    assert_eq!(v["version"].as_str().unwrap(), env!("CARGO_PKG_VERSION"));
+    assert_eq!(v["entrypoint"], "kodact-vscode");
+    let checks = v["checks"].as_array().unwrap();
+    let by = |n: &str| checks.iter().find(|c| c["name"] == n).unwrap_or_else(|| panic!("no {n}: {v}"));
+    for n in ["provider", "endpoint", "credentials", "settings", "mcp", "state dir"] {
+        let c = by(n);
+        assert!(["ok", "note", "fail"].contains(&c["status"].as_str().unwrap()), "{c}");
+    }
+    let mcp = by("mcp")["detail"].as_str().unwrap();
+    assert!(mcp.contains("notes") && mcp.contains("docs"), "{mcp}");
+    let all_ok = checks.iter().all(|c| c["status"] != "fail");
+    assert_eq!(v["ok"], all_ok);
+    assert_eq!(code, if all_ok { 0 } else { 3 }, "{v}");
+    assert!(!out.contains("KodAct "), "text header leaked into JSON: {out}");
+}

@@ -59,6 +59,8 @@ pub struct Transcript {
     pub cwd: PathBuf,
     pub version: String,
     pub git_branch: Option<String>,
+    /// `KODACT_ENTRYPOINT` when the session started (`kodact-vscode` from the IDE).
+    pub entrypoint: Option<String>,
     last_uuid: Mutex<Option<String>>,
     file: Mutex<Option<File>>,
     title: Mutex<Option<String>>,
@@ -90,6 +92,7 @@ impl Transcript {
             cwd: cwd.to_path_buf(),
             version: env!("CARGO_PKG_VERSION").to_string(),
             git_branch,
+            entrypoint: kodact_types::entrypoint(),
             last_uuid: Mutex::new(None),
             file: Mutex::new(None),
             title: Mutex::new(None),
@@ -144,7 +147,7 @@ impl Transcript {
     }
 
     fn base(&self, kind: &str, uuid: &str, parent: Option<String>) -> Value {
-        json!({
+        let mut v = json!({
             "type": kind,
             "uuid": uuid,
             "parentUuid": parent,
@@ -153,7 +156,11 @@ impl Transcript {
             "cwd": self.cwd,
             "version": self.version,
             "gitBranch": self.git_branch,
-        })
+        });
+        if let Some(e) = &self.entrypoint {
+            v["entrypoint"] = json!(e);
+        }
+        v
     }
 
     /// Append a chained entry; returns its uuid.
@@ -312,6 +319,47 @@ fn merge(into: &mut Value, from: Value) {
             a.insert(k, v);
         }
     }
+}
+
+/// The conversation rows of a transcript as written (`user`, `assistant`, `system`), oldest
+/// first, following the chain back from the last one: what a viewer shows. Rows before a
+/// compaction boundary are not on the chain, as on resume.
+pub fn chain_rows(path: &Path) -> Result<Vec<Value>, SessionError> {
+    let text = std::fs::read_to_string(path)?;
+    let mut entries: Vec<Value> = vec![];
+    let mut by_uuid: HashMap<String, usize> = HashMap::new();
+    for line in text.lines().filter(|l| !l.trim().is_empty()) {
+        let Ok(v) = serde_json::from_str::<Value>(line) else { continue };
+        if !matches!(v["type"].as_str(), Some("user" | "assistant" | "system")) {
+            continue;
+        }
+        if let Some(u) = v["uuid"].as_str() {
+            by_uuid.insert(u.to_string(), entries.len());
+            entries.push(v);
+        }
+    }
+    let mut chain = vec![];
+    let mut seen = HashSet::new();
+    let mut cur = entries.len().checked_sub(1);
+    while let Some(i) = cur {
+        if !seen.insert(i) {
+            return Err(SessionError::Corrupt("parentUuid cycle".into()));
+        }
+        chain.push(i);
+        cur = entries[i]["parentUuid"].as_str().and_then(|p| by_uuid.get(p).copied());
+    }
+    chain.reverse();
+    Ok(chain.into_iter().map(|i| entries[i].clone()).collect())
+}
+
+/// Name a saved session (`kodact sessions rename`): one `title` line appended, as `/rename`
+/// writes it. The newest title wins when the session is listed or resumed.
+pub fn append_title(path: &Path, session_id: &str, title: &str) -> Result<(), SessionError> {
+    let line = json!({"type": "title", "title": title, "sessionId": session_id, "timestamp": now()});
+    drop_torn_tail(path);
+    let mut f = OpenOptions::new().append(true).open(path)?;
+    f.write_all(format!("{line}\n").as_bytes())?;
+    Ok(())
 }
 
 /// Load a transcript, following the chain back from `leaf` (default: the last chained entry).
