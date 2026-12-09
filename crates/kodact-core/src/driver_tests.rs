@@ -147,7 +147,24 @@ async fn model_effort_and_fast_reach_the_request() {
     let out = local(d, "/model haiku").await;
     assert!(out.contains("Model: claude-haiku-4-5 ·"), "{out}");
     assert!(out.contains("Effort low isn't available") && out.contains("Fast mode isn't available"), "{out}");
-    assert!(d.engine.system()[0].text.contains("Haiku 4.5"), "the environment names the new model");
+    let haiku = kodact_api::models::model_info_or_default("claude-haiku-4-5");
+    let limits = format!(
+        "reply limit: {}",
+        haiku
+            .max_output
+            .to_string()
+            .as_bytes()
+            .rchunks(3)
+            .rev()
+            .map(|c| std::str::from_utf8(c).unwrap())
+            .collect::<Vec<_>>()
+            .join(",")
+    );
+    let system = &d.engine.system()[0].text;
+    assert!(
+        system.contains(&limits) && !system.contains("Haiku"),
+        "the environment gives the new model's limits, not its name: {system}"
+    );
     assert_eq!(d.info.init.model, "claude-haiku-4-5");
     t.p.push(MockTurn::text("b"));
     run(d, "again").await;

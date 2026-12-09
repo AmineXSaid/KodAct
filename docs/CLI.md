@@ -889,6 +889,13 @@ package manager; `go build ./...` and `go test ./...`; pytest or unittest;
 `make check` and `make test`; `./build.sh`, `./test.sh` and others. They're
 listed in the system prompt's environment section.
 
+The environment section also gives the model's context window and reply
+limit as KodAct holds them (from the built-in table, `modelLimits` or the
+endpoint; a guessed window is said to be a guess), so the model plans with
+them instead of inventing one. It doesn't say which model is running: the
+model would only repeat a name, or guess when it doesn't know it.
+`{{model}}` and `{{model_name}}` still work in a `KODACT_PROMPTS_DIR` prompt.
+
 | Setting | Default | Meaning |
 | --- | --- | --- |
 | `reminders` | `true` | KodAct's own reminders to the model: the verification reminder, the loop guard, the act, attempt, next-step and todo reminders, the budget and time wrap-up, and the warning about background commands. Off, the model works on its own between tool results, and only what you and the CLI did is told to it (plan mode, a mode switch, attached files, a subtask's result). `false` (or `KODACT_REMINDERS=0`) turns them all off. The ones due as a turn would end (no attempt yet, a step announced and not made, open todos, the constraint report, an unsaved result, a passing version, unchecked changes) go together in one message: one model call, not one each. |

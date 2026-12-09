@@ -509,3 +509,22 @@ async fn request_params_reach_the_openai_endpoint_for_the_models_they_name() {
         }
     }
 }
+
+/// The model is told its context window and reply limit, as KodAct holds them (stated in
+/// `modelLimits` here), and never which model it is.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_model_is_told_its_limits_and_not_its_name() {
+    let e = env();
+    std::fs::create_dir_all(e.cwd.join(".kodact")).unwrap();
+    std::fs::write(
+        e.cwd.join(".kodact/settings.json"),
+        r#"{"modelLimits": {"gateway-model": {"contextWindow": 262144, "maxOutputTokens": 65536}}}"#,
+    )
+    .unwrap();
+    let api = MockApi::start(vec![MockTurn::text("ok")]).await;
+    let (code, _, err) = run(with_api(kodact(&e, &["-p", "q", "--model", "gateway-model"]), &api));
+    assert_eq!(code, 0, "{err}");
+    let sent = api.requests()[0].to_string();
+    assert!(sent.contains("Context window: 262,144 tokens; reply limit: 65,536 tokens"), "{sent}");
+    assert!(!sent.contains("powered by") && !sent.contains("You are powered"), "{sent}");
+}
