@@ -99,7 +99,10 @@ fn subagent_blocks(blocks: Vec<kodact_types::ContentBlock>) -> Option<Vec<kodact
     let kept: Vec<ContentBlock> = blocks
         .into_iter()
         .filter(|b| {
-            !matches!(b, ContentBlock::Text { .. } | ContentBlock::Thinking { .. } | ContentBlock::RedactedThinking { .. })
+            !matches!(
+                b,
+                ContentBlock::Text { .. } | ContentBlock::Thinking { .. } | ContentBlock::RedactedThinking { .. }
+            )
         })
         .collect();
     (!kept.is_empty()).then_some(kept)
@@ -140,7 +143,13 @@ impl EventSink for StreamSink {
                     let Some(kept) = subagent_blocks(std::mem::take(&mut message.content)) else { return };
                     message.content = kept;
                 }
-                SdkMessage::Assistant(AssistantMessage { message, parent_tool_use_id, session_id: sid, uuid, error: None })
+                SdkMessage::Assistant(AssistantMessage {
+                    message,
+                    parent_tool_use_id,
+                    session_id: sid,
+                    uuid,
+                    error: None,
+                })
             }
             EngineEvent::User { mut message, uuid, tool_use_result, is_meta, parent_tool_use_id } => {
                 if parent_tool_use_id.is_some() && !self.forward_subagent_text {

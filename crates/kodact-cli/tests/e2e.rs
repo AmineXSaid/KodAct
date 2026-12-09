@@ -1156,9 +1156,35 @@ async fn forward_subagent_text_adds_the_agents_text_to_the_stream() {
             .collect();
         let text = sub.iter().any(|v| v["message"]["content"].to_string().contains("\"type\":\"text\""));
         assert_eq!(text, forward, "{sub:?}");
-        let calls_ls = |v: &Value| v["message"]["content"].as_array().is_some_and(|c| c.iter().any(|b| b["name"] == "LS"));
+        let calls_ls =
+            |v: &Value| v["message"]["content"].as_array().is_some_and(|c| c.iter().any(|b| b["name"] == "LS"));
         assert!(sub.iter().any(|v| v["type"] == "assistant" && calls_ls(v)), "{sub:?}");
         assert!(sub.iter().any(|v| v["type"] == "user" && v["message"]["content"][0]["type"] == "tool_result"));
         assert!(out.contains("\"result\":\"done\""), "{out}");
     }
+}
+
+/// `--prompt-suggestions`: after the turn, one short call predicts the next prompt, sent as a
+/// `prompt_suggestion` line before the result's run ends; without the flag, no call is made.
+#[tokio::test]
+async fn prompt_suggestions_follow_the_turn() {
+    let e = env();
+    let api = MockApi::start(vec![MockTurn::text("Fixed the off-by-one."), MockTurn::text("\"run the tests\"")]).await;
+    let args = ["-p", "--output-format", "stream-json", "--verbose", "--prompt-suggestions", "fix the bug"];
+    let (code, out, err) = run(&e, &api, &args, None).await;
+    assert_eq!(code, 0, "{err}");
+    let lines: Vec<Value> = out.lines().filter_map(|l| serde_json::from_str(l).ok()).collect();
+    let s = lines.iter().find(|v| v["type"] == "prompt_suggestion").expect("a suggestion line");
+    assert_eq!(s["suggestion"], "run the tests");
+    assert!(s["session_id"].as_str().is_some_and(|id| !id.is_empty()));
+    let reqs = api.requests();
+    assert_eq!(reqs.len(), 2);
+    assert!(reqs[1].to_string().contains("Fixed the off-by-one."), "the prediction reads the conversation");
+    assert!(reqs[1]["tools"].as_array().is_none_or(|t| t.is_empty()), "no tools for the prediction");
+
+    let api = MockApi::start(vec![MockTurn::text("ok")]).await;
+    let (_, out, _) = run(&e, &api, &["-p", "--output-format", "stream-json", "--verbose", "hi"], None).await;
+    assert!(!out.contains("prompt_suggestion") && api.requests().len() == 1);
+    let (code, _, err) = run(&e, &api, &["-p", "--prompt-suggestions", "hi"], None).await;
+    assert_eq!(code, 2, "{err}");
 }

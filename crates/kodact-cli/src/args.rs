@@ -64,6 +64,9 @@ pub struct Opts {
     /// Include hook lifecycle events in the output stream
     #[arg(long = "include-hook-events")]
     pub include_hook_events: bool,
+    /// After each turn, a `prompt_suggestion` line with a predicted next prompt (needs -p, stream-json and --verbose; one more short model call a turn)
+    #[arg(long = "prompt-suggestions")]
+    pub prompt_suggestions: bool,
     /// Include sub-agents' text and thinking in the output stream (tool calls and results always are)
     #[arg(long = "forward-subagent-text")]
     pub forward_subagent_text: bool,

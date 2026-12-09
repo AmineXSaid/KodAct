@@ -165,6 +165,11 @@ the files as they are then). Other slash commands and `!shell` lines aren't scan
     `--forward-subagent-text` (or `KODACT_FORWARD_SUBAGENT_TEXT=1`). Each
     hook's `system/hook_started` and `system/hook_response` come with
     `--include-hook-events`.
+    With `--prompt-suggestions` (and `--verbose`), each turn is followed by
+    `{"type":"prompt_suggestion","suggestion":"run the tests",...}`: one
+    short extra model call, with no tools, predicts the next prompt for a host
+    to offer. None comes when the model sees no likely next step; its tokens
+    aren't counted in the turn's `result`.
 - **Structured output:** `--json-schema '<schema>'` asks for the final answer as
   JSON fitting the schema; it comes back in `structured_output`. A reply that
   isn't JSON (one fenced JSON block counts) or doesn't fit is sent back to the

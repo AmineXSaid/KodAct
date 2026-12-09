@@ -252,6 +252,9 @@ async fn run_print(cli_prompt: Option<String>, o: Opts) -> Result<i32, Fail> {
             "--replay-user-messages requires --input-format=stream-json and --output-format=stream-json",
         ));
     }
+    if o.prompt_suggestions && !(stream_out && o.verbose) {
+        return Err(Fail::usage("--prompt-suggestions requires --output-format=stream-json and --verbose"));
+    }
     if o.include_partial_messages && !stream_out {
         return Err(Fail::usage("--include-partial-messages requires --output-format=stream-json"));
     }
@@ -516,6 +519,17 @@ async fn run_print(cli_prompt: Option<String>, o: Opts) -> Result<i32, Fail> {
                         }
                         let joined = kodact_types::MessageContent::Blocks(blocks);
                         flow = driver.input(joined, &mut |r| rep.report(r)).await;
+                    }
+                    if o.prompt_suggestions && flow != kodact_core::Flow::Exit {
+                        if let Some(suggestion) = kodact_core::suggest::next_prompt(&driver.engine).await {
+                            let session_id = driver.info.init.session_id.clone();
+                            let uuid = uuid::Uuid::new_v4().to_string();
+                            out.line(&SdkMessage::PromptSuggestion(kodact_types::sdk::PromptSuggestion {
+                                suggestion,
+                                session_id,
+                                uuid,
+                            }));
+                        }
                     }
                     // A single prompt that set a goal fails when the goal ends unmet.
                     if !stream_in && rep.code == exit::OK && driver.goal.as_ref().is_some_and(|g| g.ended_unmet()) {
