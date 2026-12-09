@@ -244,7 +244,11 @@ impl McpManager {
     /// Connect to every server at once; a failing server is reported, not fatal.
     pub async fn connect(resolved: &Resolved, opts: &ConnectOptions) -> Self {
         let futs = resolved.servers.iter().map(|s| async move {
-            let state = match start(s, opts).await {
+            // A server in the SDK host waits for the host to read its answers: pending until then.
+            let waits =
+                matches!(s.config, crate::config::ServerConfig::Sdk { .. }) && opts.sdk.0.read().unwrap().is_none();
+            let state = match if waits { Err(String::new()) } else { start(s, opts).await } {
+                Err(_) if waits => ServerState::off(Status::Pending),
                 Ok((c, tools, prompts)) => ServerState::connected(c, tools, prompts),
                 Err(e) => ServerState::off(Status::Failed(e)),
             };
@@ -425,6 +429,18 @@ impl McpManager {
     /// `Err` when `target` names no server; otherwise one result per server,
     /// where `Err` means nothing changed for it. `all` leaves out servers
     /// waiting for approval, and disabled ones for a reconnect.
+    /// Let `type: "sdk"` servers reach the host through `bridge`; the caller then reconnects them.
+    pub fn set_sdk_bridge(&self, bridge: Arc<dyn crate::client::SdkBridge>) {
+        if let Some(o) = &self.opts {
+            *o.sdk.0.write().unwrap() = Some(bridge);
+        }
+    }
+
+    /// The servers that run in the SDK host.
+    pub fn sdk_servers(&self) -> Vec<String> {
+        self.servers.iter().filter(|s| s.transport == "sdk").map(|s| s.name.clone()).collect()
+    }
+
     pub async fn apply(&self, action: ServerAction, target: &str) -> Result<Vec<Result<Outcome, String>>, String> {
         let all = target == "all";
         let servers: Vec<Arc<ServerEntry>> = self

@@ -112,6 +112,8 @@ pub struct Driver {
     /// What immediate commands read while a turn holds the driver (C17).
     view: crate::view::SessionView,
     rebuild: Option<Rebuild>,
+    /// The hooks an SDK host registered in `initialize`, kept across session switches.
+    sdk_hooks: Option<(serde_json::Value, Arc<dyn kodact_hooks::HookCallbacks>)>,
     /// Scheduled prompts (`None` when KODACT_DISABLE_CRON is set).
     pub scheduler: Option<crate::schedule_tools::SharedScheduler>,
     /// The self-paced `/loop` iteration in progress, if any.
@@ -198,6 +200,7 @@ impl Driver {
             live,
             view,
             rebuild: None,
+            sdk_hooks: None,
             scheduler: s.scheduler,
             self_paced: None,
             fallback_pending: None,
@@ -336,6 +339,14 @@ impl Driver {
     }
 
     /// Let the driver build other sessions: `opts` as the session was launched.
+    /// Keep the hooks an SDK host registered in `initialize`; `cb` runs them. Returns what
+    /// could not be read.
+    pub fn set_sdk_hooks(&mut self, hooks: serde_json::Value, cb: Arc<dyn kodact_hooks::HookCallbacks>) -> Vec<String> {
+        let errors = self.engine.hooks().add_callback_hooks(&hooks, cb.clone());
+        self.sdk_hooks = Some((hooks, cb));
+        errors
+    }
+
     pub fn set_rebuild(
         &mut self,
         opts: LaunchOptions,
@@ -559,6 +570,10 @@ impl Driver {
         }
         next.subtasks = std::mem::take(&mut self.subtasks);
         next.rebuild = self.rebuild.take();
+        if let Some((hooks, cb)) = self.sdk_hooks.take() {
+            next.engine.hooks().add_callback_hooks(&hooks, cb.clone());
+            next.sdk_hooks = Some((hooks, cb));
+        }
         next.live = self.live.clone();
         next.live.set(&next.engine, &next.info.session_id);
         // The view too: front ends hold it. Effects still waiting apply to the new session.

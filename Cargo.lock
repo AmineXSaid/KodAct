@@ -1330,6 +1330,7 @@ dependencies = [
  "kodact-engine",
  "kodact-eval",
  "kodact-git",
+ "kodact-hooks",
  "kodact-mcp",
  "kodact-permissions",
  "kodact-platform",
@@ -1455,6 +1456,7 @@ dependencies = [
 name = "kodact-hooks"
 version = "0.1.0"
 dependencies = [
+ "async-trait",
  "futures",
  "kodact-platform",
  "regex",

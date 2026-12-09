@@ -102,6 +102,26 @@ impl HookEvent {
 pub struct HookCommand {
     pub command: String,
     pub timeout: Duration,
+    /// A hook the SDK host registered (`initialize` `hooks`): the host runs it when KodAct
+    /// sends `hook_callback` with this id. `command` only names it then.
+    pub callback: Option<String>,
+}
+
+/// Runs the hooks an SDK host registered: sends it the hook's input and takes back its output
+/// (the JSON a command hook would print).
+#[async_trait::async_trait]
+pub trait HookCallbacks: Send + Sync {
+    async fn call(&self, callback_id: &str, input: Value, tool_use_id: Option<String>) -> Result<Value, String>;
+}
+
+/// Where the host's hook callbacks go once it has registered some; shared by every clone.
+#[derive(Clone, Default)]
+pub struct CallbackSlot(pub std::sync::Arc<std::sync::RwLock<Option<std::sync::Arc<dyn HookCallbacks>>>>);
+
+impl std::fmt::Debug for CallbackSlot {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(if self.0.read().unwrap().is_some() { "CallbackSlot(set)" } else { "CallbackSlot(empty)" })
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -156,7 +176,7 @@ impl HooksConfig {
                             .and_then(Value::as_f64)
                             .map(Duration::from_secs_f64)
                             .unwrap_or(DEFAULT_TIMEOUT);
-                        Some(HookCommand { command, timeout })
+                        Some(HookCommand { command, timeout, callback: None })
                     })
                     .collect();
                 if hooks.is_empty() {
@@ -300,11 +320,20 @@ pub struct HookRunner {
     /// for the rest of the session. Shared by every clone of this runner, so
     /// sub-agents see them too.
     pub session: std::sync::Arc<std::sync::RwLock<HooksConfig>>,
+    /// The SDK host's hook callbacks, once `initialize` registered some.
+    pub callbacks: CallbackSlot,
 }
 
 impl HookRunner {
     pub fn new(config: HooksConfig, base: HookBase) -> Self {
-        HookRunner { config, base, disabled: false, shell: None, session: Default::default() }
+        HookRunner {
+            config,
+            base,
+            disabled: false,
+            shell: None,
+            session: Default::default(),
+            callbacks: Default::default(),
+        }
     }
 
     pub fn enabled_for(&self, event: HookEvent) -> bool {
@@ -315,6 +344,43 @@ impl HookRunner {
     /// Returns what could not be read.
     pub fn add_session_hooks(&self, hooks: &Value) -> Vec<String> {
         let (cfg, errors) = HooksConfig::from_settings(Some(hooks));
+        self.session.write().unwrap().extend(cfg);
+        errors
+    }
+
+    /// Keep the hooks an SDK host registered in `initialize`
+    /// (`{"PreToolUse": [{"matcher": "Bash", "hookCallbackIds": ["hook_0"], "timeout": 30}]}`) for
+    /// the rest of the session; `cb` runs them. Returns what could not be read.
+    pub fn add_callback_hooks(&self, hooks: &Value, cb: std::sync::Arc<dyn HookCallbacks>) -> Vec<String> {
+        let mut errors = vec![];
+        let mut cfg = HooksConfig::default();
+        for (name, list) in hooks.as_object().into_iter().flatten() {
+            let Some(event) = HookEvent::parse(name) else {
+                errors.push(format!("unknown hook event {name}"));
+                continue;
+            };
+            for m in list.as_array().into_iter().flatten() {
+                let timeout =
+                    m.get("timeout").and_then(Value::as_f64).map(Duration::from_secs_f64).unwrap_or(DEFAULT_TIMEOUT);
+                let hooks: Vec<HookCommand> = m
+                    .get("hookCallbackIds")
+                    .and_then(Value::as_array)
+                    .into_iter()
+                    .flatten()
+                    .filter_map(Value::as_str)
+                    .map(|id| HookCommand {
+                        command: format!("SDK hook {id}"),
+                        timeout,
+                        callback: Some(id.to_string()),
+                    })
+                    .collect();
+                if !hooks.is_empty() {
+                    let pattern = m.get("matcher").and_then(Value::as_str).map(str::to_string);
+                    cfg.events.entry(event).or_default().push(Matcher { pattern, hooks });
+                }
+            }
+        }
+        *self.callbacks.0.write().unwrap() = Some(cb);
         self.session.write().unwrap().extend(cfg);
         errors
     }
@@ -360,11 +426,42 @@ impl HookRunner {
         }
         let stdin = serde_json::to_string(&input).unwrap_or_default();
         let shell = self.shell.as_ref().unwrap_or_else(|| kodact_platform::shell::detect());
-        let runs = commands.iter().map(|c| run_one(shell, c, &stdin, &self.base, cancel));
+        let cb = self.callbacks.0.read().unwrap().clone();
+        let tool_use_id = input.get("tool_use_id").and_then(Value::as_str).map(str::to_string);
+        let runs = commands.iter().map(|c| {
+            let (cb, input, tool_use_id, stdin) = (cb.clone(), input.clone(), tool_use_id.clone(), &stdin);
+            async move {
+                match (&c.callback, cb) {
+                    (Some(id), Some(cb)) => run_callback(&*cb, id, input, tool_use_id, c.timeout, cancel).await,
+                    (Some(id), None) => (Some(1), String::new(), format!("SDK hook {id}: the host isn't connected")),
+                    (None, _) => run_one(shell, c, stdin, &self.base, cancel).await,
+                }
+            }
+        });
         for (cmd, (code, stdout, stderr)) in commands.iter().zip(futures::future::join_all(runs).await) {
             out.absorb(event, code, &stdout, &stderr, &cmd.command);
         }
         out
+    }
+}
+
+/// An SDK host's hook: its answer is read like a command hook's JSON output on exit 0.
+async fn run_callback(
+    cb: &dyn HookCallbacks,
+    id: &str,
+    input: Value,
+    tool_use_id: Option<String>,
+    timeout: Duration,
+    cancel: &CancellationToken,
+) -> (Option<i32>, String, String) {
+    tokio::select! {
+        r = cb.call(id, input, tool_use_id) => match r {
+            Ok(v) if v.is_null() => (Some(0), String::new(), String::new()),
+            Ok(v) => (Some(0), v.to_string(), String::new()),
+            Err(e) => (Some(1), String::new(), format!("SDK hook {id} failed: {e}")),
+        },
+        _ = tokio::time::sleep(timeout) => (Some(124), String::new(), format!("SDK hook {id} timed out after {timeout:?}")),
+        _ = cancel.cancelled() => (Some(130), String::new(), "hook cancelled".into()),
     }
 }
 

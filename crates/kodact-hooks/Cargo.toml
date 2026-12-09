@@ -12,6 +12,7 @@ keywords.workspace = true
 categories.workspace = true
 
 [dependencies]
+async-trait.workspace = true
 kodact-platform.workspace = true
 futures.workspace = true
 regex.workspace = true

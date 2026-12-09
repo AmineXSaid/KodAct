@@ -619,6 +619,58 @@ impl Transport for SseTransport {
     }
 }
 
+// ---------------------------------------------------------------- SDK (in the host)
+
+/// A server that runs inside the SDK host: each message goes to the host (`mcp_message`), whose
+/// answer is the server's JSON-RPC reply.
+pub struct SdkTransport {
+    server: String,
+    bridge: Arc<dyn crate::client::SdkBridge>,
+    dispatch: Arc<Dispatch>,
+    next_id: std::sync::atomic::AtomicU64,
+}
+
+impl SdkTransport {
+    pub fn new(server: &str, bridge: Arc<dyn crate::client::SdkBridge>, roots: Vec<String>) -> Self {
+        SdkTransport {
+            server: server.to_string(),
+            bridge,
+            dispatch: Arc::new(Dispatch::new(roots)),
+            next_id: std::sync::atomic::AtomicU64::new(1),
+        }
+    }
+}
+
+#[async_trait::async_trait]
+impl Transport for SdkTransport {
+    async fn request(&self, method: &str, params: Value, timeout: Duration) -> Reply {
+        let id = self.next_id.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let send = self.bridge.send(&self.server, request_body(id, method, params));
+        let reply = match tokio::time::timeout(timeout, send).await {
+            Err(_) => return Err(McpError::Timeout(timeout)),
+            Ok(Err(e)) => return Err(McpError::Transport(e)),
+            Ok(Ok(v)) => v,
+        };
+        if let Some(e) = reply.get("error").filter(|e| !e.is_null()) {
+            return Err(McpError::Rpc {
+                code: e.get("code").and_then(Value::as_i64).unwrap_or(-32603),
+                message: e.get("message").and_then(Value::as_str).unwrap_or("error").to_string(),
+            });
+        }
+        Ok(reply.get("result").cloned().unwrap_or(Value::Null))
+    }
+
+    async fn notify(&self, method: &str, params: Value) -> Result<(), McpError> {
+        self.bridge.send(&self.server, notification_body(method, params)).await.map(|_| ()).map_err(McpError::Transport)
+    }
+
+    async fn close(&self) {}
+
+    fn dispatch(&self) -> &Dispatch {
+        &self.dispatch
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

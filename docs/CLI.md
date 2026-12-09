@@ -236,7 +236,20 @@ the files as they are then). Other slash commands and `!shell` lines aren't scan
     error `No running agent <id>`. `set_permission_mode` to
     `bypassPermissions` needs `--allow-dangerously-skip-permissions` (or a
     launch in that mode) and is refused when managed settings disable it;
-  - `control_response` answers to KodAct's `can_use_tool` requests.
+  - `control_response` answers to KodAct's `can_use_tool`, `hook_callback`
+    and `mcp_message` requests.
+- **Hooks in the host:** `initialize` may carry `hooks`, shaped
+  `{"PreToolUse": [{"matcher": "Bash", "hookCallbackIds": ["hook_0"],
+  "timeout": 30}]}`. When one matches, KodAct sends `hook_callback`
+  (`callback_id`, the hook's `input`, `tool_use_id`) and reads the answer as
+  a command hook's JSON output (`decision`, `hookSpecificOutput`,
+  `continue`...). They run beside the settings' hooks and last the session,
+  across `/clear` and `/resume`.
+- **MCP servers in the host:** `--mcp-config` entries
+  `{"type": "sdk", "name": "calc"}` run inside the host. KodAct sends each
+  JSON-RPC message as `mcp_message` (`server_name`, `message`); the answer
+  is `{"mcp_response": <the server's reply>}`. They connect once the host is
+  reading, and the first prompt waits for them (a minute at most).
 - **Output:** NDJSON on stdout, as in print mode, plus `control_request` and
   `control_response` lines.
 - **Permission prompts** go to the host when

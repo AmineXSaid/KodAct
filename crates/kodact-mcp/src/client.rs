@@ -21,6 +21,24 @@ pub struct ConnectOptions {
     pub request_timeout: Duration,
     /// Where OAuth tokens are read and refreshed (default: `mcp-oauth.json` in the config directory).
     pub oauth_store: Option<PathBuf>,
+    /// Carries `type: "sdk"` servers' messages to the host, once it can answer.
+    pub sdk: SdkSlot,
+}
+
+/// Carries an SDK server's JSON-RPC messages to the host that runs it and returns its reply.
+#[async_trait::async_trait]
+pub trait SdkBridge: Send + Sync {
+    async fn send(&self, server: &str, message: Value) -> Result<Value, String>;
+}
+
+/// Where the host's bridge goes once its input is read (shared by every clone of the options).
+#[derive(Clone, Default)]
+pub struct SdkSlot(pub std::sync::Arc<std::sync::RwLock<Option<std::sync::Arc<dyn SdkBridge>>>>);
+
+impl std::fmt::Debug for SdkSlot {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(if self.0.read().unwrap().is_some() { "SdkSlot(set)" } else { "SdkSlot(empty)" })
+    }
 }
 
 impl ConnectOptions {
@@ -37,6 +55,7 @@ impl ConnectOptions {
             timeout: ms("MCP_TIMEOUT", 30_000),
             request_timeout: ms("MCP_TOOL_TIMEOUT", 600_000),
             oauth_store: None,
+            sdk: SdkSlot::default(),
         }
     }
 }
@@ -77,6 +96,14 @@ impl McpClient {
             ),
             ServerConfig::Sse { url, headers } => {
                 Box::new(SseTransport::connect(url, headers, roots, opts.timeout).await?)
+            }
+            ServerConfig::Sdk { name } => {
+                let Some(bridge) = opts.sdk.0.read().unwrap().clone() else {
+                    return Err(McpError::Transport(
+                        "an SDK server runs in the host: it connects once the host is reading (stream-json)".into(),
+                    ));
+                };
+                Box::new(crate::transport::SdkTransport::new(name, bridge, roots))
             }
         };
         let init = transport

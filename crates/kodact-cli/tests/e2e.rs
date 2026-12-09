@@ -907,3 +907,109 @@ async fn json_schema_replies_that_dont_fit_are_sent_back() {
     let r: Value = serde_json::from_str(&out).unwrap();
     assert_eq!(r["subtype"], "error_max_structured_output_retries", "{r}");
 }
+
+/// Hooks an SDK host registers in `initialize` (`hookCallbackIds`) run in the host: KodAct sends
+/// `hook_callback` with the hook's input and reads the answer as a hook's JSON output. Here a
+/// PreToolUse hook blocks the Bash call, and the model is told why.
+#[tokio::test]
+async fn host_hooks_from_initialize_run_through_hook_callback() {
+    let e = env();
+    let api =
+        MockApi::start(vec![MockTurn::tool("Bash", json!({"command": "rm -rf build"})), MockTurn::text("ok, left it")])
+            .await;
+    let mut h = Host::spawn(command(
+        &kodact_bin(),
+        &e.cwd,
+        &e.home,
+        &api.url,
+        &stream_args(&["--permission-mode", "bypassPermissions", "--allow-dangerously-skip-permissions"]),
+    ));
+    h.send(json!({"type": "control_request", "request_id": "init_1", "request": {"subtype": "initialize",
+        "hooks": {"PreToolUse": [{"matcher": "Bash", "hookCallbackIds": ["hook_0"], "timeout": 30}]}}}))
+        .await;
+    h.until(|v| v["type"] == "control_response" && v["response"]["request_id"] == "init_1").await;
+    h.send_user("clean the build").await;
+    let req = h.until(|v| v["type"] == "control_request").await;
+    assert_eq!(req["request"]["subtype"], "hook_callback");
+    assert_eq!(req["request"]["callback_id"], "hook_0");
+    assert_eq!(req["request"]["input"]["hook_event_name"], "PreToolUse");
+    assert_eq!(req["request"]["input"]["tool_input"]["command"], "rm -rf build");
+    assert!(req["request"]["tool_use_id"].is_string());
+    let id = req["request_id"].as_str().unwrap().to_string();
+    h.send(json!({"type": "control_response", "response": {"subtype": "success", "request_id": id, "response": {
+        "hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
+                               "permissionDecisionReason": "the host keeps build/"}}}}))
+        .await;
+    let tr = h.until(|v| v["type"] == "user").await;
+    assert_eq!(tr["message"]["content"][0]["is_error"], true);
+    assert!(tr["message"]["content"][0]["content"].to_string().contains("the host keeps build/"), "{tr}");
+    let r = h.until_type("result").await;
+    assert_eq!(r["result"], "ok, left it");
+}
+
+/// Answer the `mcp_message` requests of an SDK `calc` server (one tool, `add`) until `stop`
+/// matches a line; returns that line.
+async fn serve_sdk_calc(h: &mut Host, stop: impl Fn(&Value) -> bool) -> Value {
+    loop {
+        let v =
+            h.until(|v| (v["type"] == "control_request" && v["request"]["subtype"] == "mcp_message") || stop(v)).await;
+        if stop(&v) {
+            return v;
+        }
+        assert_eq!(v["request"]["server_name"], "calc");
+        let m = &v["request"]["message"];
+        let result = match m["method"].as_str().unwrap_or("") {
+            "initialize" => {
+                json!({"protocolVersion": "2025-06-18", "capabilities": {"tools": {}}, "serverInfo": {"name": "calc", "version": "1"}})
+            }
+            "tools/list" => json!({"tools": [{"name": "add", "description": "Add two numbers.",
+                "inputSchema": {"type": "object", "properties": {"a": {"type": "number"}, "b": {"type": "number"}}}}]}),
+            "tools/call" => {
+                let a = &m["params"]["arguments"];
+                let sum = a["a"].as_f64().unwrap_or(0.0) + a["b"].as_f64().unwrap_or(0.0);
+                json!({"content": [{"type": "text", "text": format!("{sum}")}]})
+            }
+            _ => json!({}),
+        };
+        let reply =
+            if m.get("id").is_some() { json!({"jsonrpc": "2.0", "id": m["id"], "result": result}) } else { json!({}) };
+        let id = v["request_id"].as_str().unwrap().to_string();
+        h.send(json!({"type": "control_response", "response": {"subtype": "success", "request_id": id, "response": {"mcp_response": reply}}})).await;
+    }
+}
+
+/// An MCP server that runs inside the SDK host (`{"type": "sdk"}` in `--mcp-config`): KodAct
+/// reaches it through `mcp_message` control requests once the host is reading, and the model
+/// calls its tools like any other.
+#[tokio::test]
+async fn sdk_mcp_servers_run_in_the_host() {
+    let e = env();
+    let api =
+        MockApi::start(vec![MockTurn::tool("mcp__calc__add", json!({"a": 2, "b": 3})), MockTurn::text("it's 5")]).await;
+    let mut h = Host::spawn(command(
+        &kodact_bin(),
+        &e.cwd,
+        &e.home,
+        &api.url,
+        &stream_args(&[
+            "--mcp-config",
+            r#"{"mcpServers": {"calc": {"type": "sdk", "name": "calc"}}}"#,
+            "--allowedTools",
+            "mcp__calc__add",
+        ]),
+    ));
+    h.send(json!({"type": "control_request", "request_id": "init_1", "request": {"subtype": "initialize"}})).await;
+    serve_sdk_calc(&mut h, |v| v["type"] == "control_response" && v["response"]["request_id"] == "init_1").await;
+    // The first prompt waits for the server to connect, so its tools are there for it.
+    h.send_user("what is 2 + 3?").await;
+    let tr = serve_sdk_calc(&mut h, |v| v["type"] == "user").await;
+    assert_eq!(tr["message"]["content"][0]["type"], "tool_result", "{tr}");
+    assert!(tr["message"]["content"][0]["content"].to_string().contains('5'), "{tr}");
+    let r = h.until_type("result").await;
+    assert_eq!(r["result"], "it's 5");
+    let first = &api.requests()[0];
+    assert!(
+        first["tools"].as_array().unwrap().iter().any(|t| t["name"] == "mcp__calc__add"),
+        "the host's tool is offered"
+    );
+}

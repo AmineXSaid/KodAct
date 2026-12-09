@@ -31,6 +31,7 @@ kodact-git.workspace = true
 chrono.workspace = true
 anyhow.workspace = true
 async-trait.workspace = true
+kodact-hooks.workspace = true
 clap.workspace = true
 clap_complete = "4"
 serde_json.workspace = true

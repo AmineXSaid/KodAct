@@ -661,6 +661,9 @@ fn http_url(cwd: &std::path::Path, opts: &Opts, name: &str) -> Result<String, Fa
         Some(ServerConfig::Sse { .. }) => Err(Fail::usage(format!(
             "{name} uses the older SSE transport: sign-in works with http servers; give its token with -H instead"
         ))),
+        Some(ServerConfig::Sdk { .. }) => {
+            Err(Fail::usage(format!("{name} runs inside the SDK host: the host signs it in, not KodAct")))
+        }
         Some(ServerConfig::Stdio { .. }) => {
             Err(Fail::usage(format!("{name} runs locally (stdio): it has no sign-in; give it what it needs with -e")))
         }

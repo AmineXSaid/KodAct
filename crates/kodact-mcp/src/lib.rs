@@ -18,7 +18,7 @@ pub mod server;
 pub mod tools;
 pub mod transport;
 
-pub use client::{ConnectOptions, McpClient, ToolInfo};
+pub use client::{ConnectOptions, McpClient, SdkBridge, SdkSlot, ToolInfo};
 pub use config::{resolve, NamedServer, Resolved, Scope, ServerConfig};
 pub use manager::{McpManager, Outcome, ServerAction, ServerEntry, Status};
 pub use transport::McpError;

@@ -346,6 +346,8 @@ async fn run_print(cli_prompt: Option<String>, o: Opts) -> Result<i32, Fail> {
 
     let (tx, mut rx) = mpsc::unbounded_channel::<Input>();
     let mut control: Option<Arc<ControlContext>> = None;
+    // SDK servers connecting through the host: the first prompt waits for them (at most a minute).
+    let mut sdk_ready: Option<tokio::task::JoinHandle<()>> = None;
     if stream_in {
         // The endpoint's own models (none built in), with what KodAct knows about each.
         let _ = driver.load_models().await;
@@ -376,7 +378,18 @@ async fn run_print(cli_prompt: Option<String>, o: Opts) -> Result<i32, Fail> {
             view: driver.view(),
         });
         control = Some(ctx.clone());
-        tokio::spawn(host::read_stdin(ctx, tx));
+        tokio::spawn(host::read_stdin(ctx, tx.clone()));
+        // MCP servers that run in the host connect now that its answers are read.
+        let sdk = mcp.sdk_servers();
+        if !sdk.is_empty() {
+            mcp.set_sdk_bridge(Arc::new(host::HostMcp(host::HostCalls::new(out.clone(), pending.clone()))));
+            let m = mcp.clone();
+            sdk_ready = Some(tokio::spawn(async move {
+                for name in sdk {
+                    let _ = m.apply(kodact_mcp::ServerAction::Reconnect, &name).await;
+                }
+            }));
+        }
     } else {
         let _ = tx.send(Input::User(MessageContent::Text(first_prompt.unwrap_or_default())));
         let _ = tx.send(Input::Eof);
@@ -455,6 +468,14 @@ async fn run_print(cli_prompt: Option<String>, o: Opts) -> Result<i32, Fail> {
             };
             match input {
                 Some(Input::User(content)) => {
+                    if let Some(t) = sdk_ready.take() {
+                        let _ = tokio::time::timeout(std::time::Duration::from_secs(60), t).await;
+                        // Their tools join the session's tool list with a reload (the conversation stays).
+                        if let Err(e) = driver.switch(kodact_core::driver::Switch::Reload).await {
+                            eprintln!("{} SDK MCP servers: {e}", term::yellow("kodact: warning:"));
+                        }
+                        driver.refresh_mcp();
+                    }
                     let content = if !o.images.is_empty() {
                         if o.images.len() > tui::clipboard::MAX_IMAGES {
                             return Err(Fail::usage(format!(
@@ -502,6 +523,12 @@ async fn run_print(cli_prompt: Option<String>, o: Opts) -> Result<i32, Fail> {
                 }
                 Some(Input::SystemPrompt { replace, append }) => driver.set_system_prompt(replace, append),
                 Some(Input::McpChanged) => driver.refresh_mcp(),
+                Some(Input::SdkHooks(h)) => {
+                    let calls = host::HostCalls::new(out.clone(), pending.clone());
+                    for w in driver.set_sdk_hooks(h, Arc::new(host::HostHooks(calls))) {
+                        eprintln!("{} initialize hooks: {w}", term::yellow("kodact: warning:"));
+                    }
+                }
                 Some(Input::Eof) | None => closed = true,
             }
         }
