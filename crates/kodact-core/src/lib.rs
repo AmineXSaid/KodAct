@@ -229,6 +229,17 @@ pub fn resolve_mcp(opts: &LaunchOptions) -> kodact_mcp::Resolved {
 }
 
 /// `--plugin-dir` plus the `pluginDirs` setting (relative to the project). None in `--bare`.
+/// The sub-agents a session in `cwd` can use (`kodact agents`), as it would load them: built-in,
+/// then user, project and plugin agents, a later one replacing an earlier one of the same name.
+/// Also the warnings for agent files that don't parse.
+pub fn session_agents(cwd: &Path) -> (Vec<kodact_agents::AgentDef>, Vec<String>) {
+    let settings = kodact_config::load_settings(&kodact_config::SettingsOptions::new(cwd));
+    let mut warnings = vec![];
+    let plugins = session_plugins(&LaunchOptions::default(), &settings, cwd, &mut warnings);
+    let agents = kodact_agents::load_agents(cwd, &plugins, &[], &mut warnings);
+    (agents, warnings)
+}
+
 fn session_plugins(
     opts: &LaunchOptions,
     settings: &LoadedSettings,

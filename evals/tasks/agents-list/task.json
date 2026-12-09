@@ -1,0 +1,8 @@
+{
+  "instruction": "Which of this project's own sub-agents can I use here (not the built-in ones)? Write their names to agents.txt, one per line, and nothing else.",
+  "check": "python3 \"$KODACT_EVAL_TASK_DIR/hidden/check.py\"",
+  "pillar": "compatibility",
+  "tags": ["agents", "everyday"],
+  "timeout_secs": 300,
+  "args": ["--permission-mode", "acceptEdits"]
+}

@@ -447,6 +447,15 @@ Each request goes to, in this order:
 `set`, `add` and `remove` write only the file of the scope given (`user` by
 default) and keep its other keys. The output goes to stdout.
 
+### `kodact agents [--json]`
+
+Lists the sub-agents a session in this folder can use, grouped as project
+agents (`.kodact/agents`, `.claude/agents` and plugins), yours and built-in,
+with each one's model when it sets one and the first line of its description.
+An agent of the same name in a later group replaces the earlier one, as in a
+session. A file that doesn't parse is named on stderr. `--json` prints name,
+description, source, model and tools for each.
+
 ### `kodact mcp ...`: MCP servers
 
 | Command | Does |

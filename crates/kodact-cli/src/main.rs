@@ -665,6 +665,52 @@ async fn run_doctor(probe: bool) -> Result<i32, Fail> {
     Ok(if checks.iter().all(|c| c.ok) { exit::OK } else { exit::CONFIG })
 }
 
+/// `kodact agents`: the sub-agents a session here can use, by where they come from.
+fn run_agents(as_json: bool) -> Result<i32, Fail> {
+    use kodact_agents::AgentSource;
+    let cwd = std::env::current_dir().map_err(|e| Fail::config(e.to_string()))?;
+    let (agents, warnings) = kodact_core::session_agents(&cwd);
+    for w in &warnings {
+        eprintln!("{} {w}", term::yellow("kodact: warning:"));
+    }
+    let source = |s: AgentSource| match s {
+        AgentSource::Builtin => "built-in",
+        AgentSource::User => "user",
+        AgentSource::Project => "project",
+        AgentSource::Flag => "flag",
+    };
+    if as_json {
+        let list: Vec<Value> = agents
+            .iter()
+            .map(|a| {
+                json!({"name": a.name, "description": a.description, "source": source(a.source),
+                    "model": a.model.as_deref().unwrap_or("inherit"), "tools": a.tools})
+            })
+            .collect();
+        outln!("{}", serde_json::to_string_pretty(&list).unwrap_or_default());
+        return Ok(exit::OK);
+    }
+    for kind in [AgentSource::Project, AgentSource::User, AgentSource::Builtin] {
+        let group: Vec<_> = agents.iter().filter(|a| a.source == kind).collect();
+        if group.is_empty() {
+            continue;
+        }
+        let title = match kind {
+            AgentSource::Project => "Project agents (.kodact/agents, .claude/agents, plugins)",
+            AgentSource::User => "Your agents",
+            _ => "Built-in agents",
+        };
+        outln!("{title}:");
+        for a in group {
+            let model = a.model.as_deref().filter(|m| *m != "inherit").map(|m| format!(" · {m}")).unwrap_or_default();
+            let what = a.description.lines().next().unwrap_or("").trim();
+            outln!("  {}{model}  {}", a.name, what);
+        }
+        outln!("");
+    }
+    Ok(exit::OK)
+}
+
 fn run_config(action: Option<ConfigAction>) -> Result<i32, Fail> {
     let cwd = std::env::current_dir().map_err(|e| Fail::config(e.to_string()))?;
     let opts = kodact_config::SettingsOptions::new(&cwd);
@@ -834,6 +880,7 @@ fn main() {
             Some(Command::Mcp { action }) => mcp_cmd::run(action, &cli.opts).await,
             Some(Command::Skill { action }) => install::run_skill(action),
             Some(Command::Plugin { action }) => install::run_plugin(action),
+            Some(Command::Agents { json }) => run_agents(json),
             Some(Command::Relay { port }) => relay::run(port).await,
             None if cli.opts.print => run_print(cli.prompt, cli.opts).await,
             None => {

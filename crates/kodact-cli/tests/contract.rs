@@ -585,3 +585,24 @@ fn doctor_checks_mcp_programs_the_state_dir_and_memory() {
     assert_eq!(code, 3, "{out}");
     assert!(out.lines().any(|l| l.contains("state dir") && l.contains("FAIL")), "{out}");
 }
+
+#[test]
+fn agents_lists_built_in_and_project_agents_and_names_broken_files() {
+    let e = env();
+    let agent =
+        |name: &str, desc: &str| format!("---\nname: {name}\ndescription: {desc}\nmodel: haiku\n---\nYou do it.\n");
+    std::fs::create_dir_all(e.cwd.join(".kodact/agents")).unwrap();
+    std::fs::write(e.cwd.join(".kodact/agents/reviewer.md"), agent("reviewer", "Reviews this project's diffs"))
+        .unwrap();
+    std::fs::write(e.cwd.join(".kodact/agents/broken.md"), "no front matter").unwrap();
+    let (code, out, err) = run(kodact(&e, &["agents"]));
+    assert_eq!(code, 0, "{err}");
+    assert!(out.contains("Project agents") && out.contains("reviewer · haiku  Reviews this project's diffs"), "{out}");
+    assert!(out.contains("Built-in agents") && out.contains("general-purpose"), "{out}");
+    assert!(err.contains("broken.md"), "a file that doesn't parse is named: {err}");
+    let (code, out, _) = run(kodact(&e, &["agents", "--json"]));
+    assert_eq!(code, 0);
+    let list: Value = serde_json::from_str(&out).unwrap();
+    let reviewer = list.as_array().unwrap().iter().find(|a| a["name"] == "reviewer").unwrap();
+    assert_eq!((reviewer["source"].as_str(), reviewer["model"].as_str()), (Some("project"), Some("haiku")));
+}

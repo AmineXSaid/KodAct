@@ -258,6 +258,12 @@ pub enum Command {
         #[command(subcommand)]
         action: SkillAction,
     },
+    /// List the sub-agents a session here can use: built-in, yours, the project's and plugins'
+    Agents {
+        /// Print them as JSON
+        #[arg(long)]
+        json: bool,
+    },
     /// Install plugins (or a marketplace's plugins) from a git repository or a folder
     Plugin {
         #[command(subcommand)]
