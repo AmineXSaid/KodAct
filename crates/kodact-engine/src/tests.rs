@@ -218,6 +218,65 @@ async fn tool_loop_reads_file() {
     );
 }
 
+/// A PDF of `n` pages, each saying "Page N".
+fn pdf_of(n: u32) -> Vec<u8> {
+    use lopdf::{dictionary, Document, Object, Stream};
+    let mut doc = Document::with_version("1.5");
+    let pages_id = doc.new_object_id();
+    let font = doc.add_object(dictionary! {"Type" => "Font", "Subtype" => "Type1", "BaseFont" => "Helvetica"});
+    let mut kids = vec![];
+    for i in 1..=n {
+        let text = format!("BT /F1 12 Tf 72 720 Td (Page {i}) Tj ET");
+        let content = doc.add_object(Stream::new(dictionary! {}, text.into_bytes()));
+        let page = doc.add_object(dictionary! {
+            "Type" => "Page", "Parent" => pages_id, "Contents" => content,
+            "Resources" => dictionary! {"Font" => dictionary! {"F1" => font}},
+            "MediaBox" => vec![0.into(), 0.into(), 612.into(), 792.into()],
+        });
+        kids.push(Object::Reference(page));
+    }
+    doc.objects.insert(pages_id, Object::Dictionary(dictionary! {"Type" => "Pages", "Kids" => kids, "Count" => n}));
+    let catalog = doc.add_object(dictionary! {"Type" => "Catalog", "Pages" => pages_id});
+    doc.trailer.set("Root", catalog);
+    let mut out = vec![];
+    doc.save_to(&mut out).unwrap();
+    out
+}
+
+/// Read with `pages` sends only those pages of a long PDF, not the whole file.
+#[tokio::test]
+async fn read_sends_only_the_pdf_pages_asked_for() {
+    use base64::Engine as _;
+    let h = Harness::new(vec![]);
+    std::fs::create_dir_all(h.cwd()).unwrap();
+    let f = h.cwd().join("manual.pdf");
+    std::fs::write(&f, pdf_of(30)).unwrap();
+    h.provider.push(MockTurn::tool("Read", json!({"file_path": f, "pages": "12-13"})));
+    h.provider.push(MockTurn::text("done"));
+    let mut e = h.engine();
+    e.submit(prompt("what do pages 12 and 13 say?")).await;
+    let second = &h.provider.requests()[1];
+    let last = second.messages.last().unwrap();
+    let ContentBlock::ToolResult { content: kodact_types::ToolResultContent::Blocks(blocks), .. } = &last.content[0]
+    else {
+        panic!("{:?}", last.content)
+    };
+    let pdf = blocks
+        .iter()
+        .find_map(|b| match b {
+            ContentBlock::Document { source: kodact_types::MediaSource::Base64 { data, .. }, .. } => {
+                Some(base64::engine::general_purpose::STANDARD.decode(data).unwrap())
+            }
+            _ => None,
+        })
+        .expect("a document");
+    let doc = lopdf::Document::load_mem(&pdf).unwrap();
+    assert_eq!(doc.get_pages().len(), 2, "only the two pages asked for");
+    let text = String::from_utf8_lossy(&pdf);
+    assert!(text.contains("(Page 12)") && text.contains("(Page 13)") && !text.contains("(Page 14)"), "the right ones");
+    assert!(blocks.iter().any(|b| matches!(b, ContentBlock::Text { text, .. } if text.contains("Pages 12-13 of 30"))));
+}
+
 #[tokio::test]
 async fn c2_result_order_survives_concurrency() {
     let calls = vec![

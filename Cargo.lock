@@ -1406,6 +1406,7 @@ name = "kodact-engine"
 version = "0.1.0"
 dependencies = [
  "async-trait",
+ "base64 0.22.1",
  "chrono",
  "futures",
  "kodact-api",
@@ -1416,6 +1417,7 @@ dependencies = [
  "kodact-session",
  "kodact-tools",
  "kodact-types",
+ "lopdf",
  "serde",
  "serde_json",
  "tempfile",
@@ -1555,6 +1557,7 @@ dependencies = [
  "kodact-permissions",
  "kodact-platform",
  "kodact-types",
+ "lopdf",
  "regex",
  "reqwest",
  "serde",
