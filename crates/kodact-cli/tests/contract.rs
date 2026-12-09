@@ -528,3 +528,15 @@ async fn the_model_is_told_its_limits_and_not_its_name() {
     assert!(sent.contains("Context window: 262,144 tokens; reply limit: 65,536 tokens"), "{sent}");
     assert!(!sent.contains("powered by") && !sent.contains("You are powered"), "{sent}");
 }
+
+#[test]
+fn config_set_writes_the_scope_asked_and_get_reads_it_back() {
+    let e = env();
+    let (code, _, err) = run(kodact(&e, &["config", "set", "permissions.defaultMode", "plan", "--scope", "project"]));
+    assert_eq!(code, 0, "{err}");
+    let saved: Value =
+        serde_json::from_str(&std::fs::read_to_string(e.cwd.join(".kodact/settings.json")).unwrap()).unwrap();
+    assert_eq!(saved["permissions"]["defaultMode"], "plan");
+    let (code, out, _) = run(kodact(&e, &["config", "get", "permissions.defaultMode"]));
+    assert_eq!((code, out.trim()), (0, "plan"));
+}
