@@ -160,6 +160,11 @@ the files as they are then). Other slash commands and `!shell` lines aren't scan
   - `stream-json`: NDJSON. A `system/init` line, then `assistant`, `user` and
     `system` lines (plus `stream_event` lines with
     `--include-partial-messages`), and a `result` line after each turn.
+- **Structured output:** `--json-schema '<schema>'` asks for the final answer as
+  JSON fitting the schema; it comes back in `structured_output`. A reply that
+  isn't JSON (one fenced JSON block counts) or doesn't fit is sent back to the
+  model with what's wrong, at most twice; then the run ends
+  `error_max_structured_output_retries`.
 - **Permissions:** tool calls that need approval are denied, and the model is
   told how to allow them (contract C1). They are listed in
   `result.permission_denials`. To allow them, use `--allowedTools`,

@@ -1,0 +1,8 @@
+{
+  "instruction": "How many .txt files are in the data folder, and what are their names (sorted)?",
+  "check": "python3 \"$KODACT_EVAL_TASK_DIR/hidden/check.py\"",
+  "pillar": "verification",
+  "tags": ["json-schema", "scripting", "everyday"],
+  "timeout_secs": 300,
+  "args": ["--json-schema", "{\"type\":\"object\",\"properties\":{\"count\":{\"type\":\"integer\"},\"names\":{\"type\":\"array\",\"items\":{\"type\":\"string\"}}},\"required\":[\"count\",\"names\"],\"additionalProperties\":false}"]
+}

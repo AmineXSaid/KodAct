@@ -874,3 +874,36 @@ fn kodact_tools_sandbox_missing() -> bool {
         .map(|s| s.success())
         .unwrap_or(false)
 }
+
+/// `--json-schema`: a final reply that isn't JSON, or doesn't fit, goes back to the model with
+/// what's wrong; the run reports the JSON that fits. Replies that never fit end the run as
+/// `error_max_structured_output_retries`, not as a success with no output.
+#[tokio::test]
+async fn json_schema_replies_that_dont_fit_are_sent_back() {
+    let schema = r#"{"type":"object","properties":{"count":{"type":"integer"}},"required":["count"],"additionalProperties":false}"#;
+    let e = env();
+    let api = MockApi::start(vec![
+        MockTurn::text("There are 3 files."),
+        MockTurn::text("{\"count\": \"3\"}"),
+        MockTurn::text("```json\n{\"count\": 3}\n```"),
+    ])
+    .await;
+    let (code, out, err) =
+        run(&e, &api, &["-p", "--output-format", "json", "--json-schema", schema, "count the files"], None).await;
+    assert_eq!(code, 0, "{err}");
+    let r: Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(r["subtype"], "success");
+    assert_eq!(r["structured_output"], json!({"count": 3}));
+    let reqs = api.requests();
+    assert_eq!(reqs.len(), 3, "two replies sent back");
+    let second = serde_json::to_string(&reqs[2]["messages"]).unwrap();
+    assert!(second.contains("$.count should be integer"), "{second}");
+
+    let e = env();
+    let api = MockApi::start(vec![MockTurn::text("no"), MockTurn::text("still no"), MockTurn::text("nope")]).await;
+    let (code, out, _) =
+        run(&e, &api, &["-p", "--output-format", "json", "--json-schema", schema, "count the files"], None).await;
+    assert_ne!(code, 0);
+    let r: Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(r["subtype"], "error_max_structured_output_retries", "{r}");
+}

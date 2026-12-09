@@ -413,6 +413,8 @@ pub const ESCALATED_OUTPUT_TOKENS: u32 = 64_000;
 const MAX_CONTINUATIONS: u32 = 3;
 /// Reasoning-only cut-offs in a row, with no tool call between them, that get [`ACT_PROMPT`]. A
 /// tool call resets the count; past it the model is not making progress and the turn may end.
+/// Times a `--json-schema` reply that doesn't fit is sent back before the run fails.
+const MAX_SCHEMA_RETRIES: u32 = 2;
 const MAX_REASONING_CUTOFFS: u32 = 3;
 const CONTINUE_PROMPT: &str = "<system-reminder>\nYour reply was cut off by the output token limit. Continue \
                                exactly where it stopped: no apology, no recap, and do not repeat what you already \
@@ -3388,6 +3390,8 @@ impl Engine {
         let mut fallback: Option<String> = None;
         let mut fallbacks = self.cfg.fallback_models.clone().into_iter();
         let mut stop_hook_active = false;
+        // `--json-schema` replies sent back for not fitting the schema, this turn.
+        let mut schema_retries = 0u32;
         // Compactions for length this turn, and the conversation's length right after the last.
         let mut length_compactions = 0u32;
         let mut compacted_len: Option<usize> = None;
@@ -4253,6 +4257,48 @@ impl Engine {
             if reply_has_text && stop_reason != Some(StopReason::Refusal) {
                 if let Some(text) = self.finish_missing_note(refused, turn.tool_calls) {
                     self.push_user(Message::user_text(text), true, None, true);
+                    continue;
+                }
+            }
+
+            // `--json-schema`: a final reply that isn't JSON, or doesn't fit the schema, goes back to
+            // the model with what's wrong (some endpoints ignore the schema the request carries).
+            if let (Some(schema), false) = (self.cfg.json_schema.clone(), refused) {
+                let text = last_text.clone().unwrap_or_default();
+                let issues = match crate::schema_check::reply_json(&text) {
+                    None => vec!["the reply is not JSON".to_string()],
+                    Some(v) => crate::schema_check::problems(&schema, &v),
+                };
+                if !issues.is_empty() {
+                    if schema_retries >= MAX_SCHEMA_RETRIES {
+                        let msg = format!(
+                            "The final reply still doesn't match --json-schema after {MAX_SCHEMA_RETRIES} retries: {}",
+                            issues.join("; ")
+                        );
+                        self.notice(NoticeLevel::Error, msg.clone());
+                        turn.errors.push(msg);
+                        return self.finish(
+                            started,
+                            turn,
+                            ResultSubtype::ErrorMaxStructuredOutputRetries,
+                            last_text,
+                            Some("end_turn".into()),
+                            None,
+                        );
+                    }
+                    schema_retries += 1;
+                    self.system_event("schema_retry", json!({"attempt": schema_retries, "problems": issues}));
+                    self.push_user(
+                        Message::user_text(format!(
+                            "<system-reminder>\nYour final answer must be only a JSON value that matches the \
+                             requested schema, with no other text. What's wrong with the last one:\n- {}\nReply \
+                             again with the corrected JSON only.\n</system-reminder>",
+                            issues.join("\n- ")
+                        )),
+                        true,
+                        None,
+                        true,
+                    );
                     continue;
                 }
             }
@@ -5707,7 +5753,7 @@ impl Engine {
             }
         }
         let structured_output = if self.cfg.json_schema.is_some() && subtype == ResultSubtype::Success {
-            result.as_deref().and_then(|r| serde_json::from_str::<Value>(r.trim()).ok())
+            result.as_deref().and_then(crate::schema_check::reply_json)
         } else {
             None
         };
