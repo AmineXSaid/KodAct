@@ -275,7 +275,14 @@ Checks the local setup:
   masked to its last four characters; a key set for the other provider is
   named as the likely mistake;
 - git, and the shell commands will run in;
-- the sandbox, and the config and state directories.
+- the sandbox, and the config directory;
+- `state dir`: fails when it can't be written, since sessions, history and
+  checkpoints are saved there;
+- `mcp`: the servers a session here would start, `.mcp.json` servers waiting
+  for approval, and fails on a stdio server whose program isn't installed (no
+  server is started);
+- `memory`: the memory files a session here loads and roughly how many tokens
+  they add to every request.
 
 Prints one line per check to stdout. Exits `0` when everything passes and `3`
 when anything fails. Without `--probe` it makes no network calls and runs no

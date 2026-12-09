@@ -562,3 +562,26 @@ fn config_add_and_remove_edit_a_list_setting() {
     let (code, _, _) = run(kodact(&e, &["config", "add", "model", "x", "--scope", "project"]));
     assert_ne!(code, 0, "a non-list key is refused");
 }
+
+#[test]
+fn doctor_checks_mcp_programs_the_state_dir_and_memory() {
+    let e = env();
+    std::fs::create_dir_all(e.cwd.join(".kodact")).unwrap();
+    std::fs::write(e.cwd.join("KODACT.md"), "Use tabs.\n".repeat(40)).unwrap();
+    let local = e.cwd.join(".kodact/settings.local.json");
+    std::fs::write(&local, r#"{"mcpServers": {"notes": {"command": "no-such-mcp-server-xyz"}}}"#).unwrap();
+    let (code, out, _) = run(kodact(&e, &["doctor"]).env("KODACT_API_KEY", "x"));
+    assert_eq!(code, 3, "{out}");
+    let line = |name: &str| out.lines().find(|l| l.contains(&format!(" {name} "))).unwrap_or("").to_string();
+    assert!(line("mcp").contains("FAIL") && line("mcp").contains("no-such-mcp-server-xyz"), "{out}");
+    assert!(line("memory").contains("1 file(s)"), "{out}");
+    std::fs::write(&local, r#"{"mcpServers": {"notes": {"command": "sh"}}}"#).unwrap();
+    let (code, out, _) = run(kodact(&e, &["doctor"]).env("KODACT_API_KEY", "x"));
+    assert_eq!(code, 0, "{out}");
+    assert!(out.contains("1 server(s)"), "{out}");
+    let blocked = e.cwd.join("not-a-dir");
+    std::fs::write(&blocked, "").unwrap();
+    let (code, out, _) = run(kodact(&e, &["doctor"]).env("KODACT_API_KEY", "x").env("KODACT_HOME", &blocked));
+    assert_eq!(code, 3, "{out}");
+    assert!(out.lines().any(|l| l.contains("state dir") && l.contains("FAIL")), "{out}");
+}

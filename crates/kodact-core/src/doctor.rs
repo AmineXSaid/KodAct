@@ -306,13 +306,73 @@ pub fn checks(cwd: &Path) -> Vec<Check> {
         name: "config dir",
         detail: kodact_config::short_path(&kodact_config::config_dir()),
     });
-    out.push(Check {
-        note: false,
-        ok: true,
-        name: "state dir",
-        detail: kodact_config::short_path(&kodact_config::state_dir()),
-    });
+    out.push(state_dir_check(&kodact_config::state_dir()));
+    out.push(mcp_check(&settings, cwd));
+    out.push(memory_check(cwd));
     out
+}
+
+/// Sessions, history and checkpoints are written here: a directory that can't be written
+/// means no `--continue` and no rewind, so it fails rather than warns.
+fn state_dir_check(dir: &Path) -> Check {
+    let probe = dir.join(format!(".doctor-{}", std::process::id()));
+    let res = std::fs::create_dir_all(dir).and_then(|_| std::fs::write(&probe, b"ok"));
+    let _ = std::fs::remove_file(&probe);
+    let shown = kodact_config::short_path(dir);
+    match res {
+        Ok(()) => Check { note: false, ok: true, name: "state dir", detail: shown },
+        Err(e) => Check {
+            note: false,
+            ok: false,
+            name: "state dir",
+            detail: format!("{shown} can't be written ({e}): sessions won't be saved"),
+        },
+    }
+}
+
+/// The MCP servers a session here would start, and any whose program isn't installed.
+/// Nothing is started or connected: `/mcp` in a session shows live status.
+fn mcp_check(settings: &kodact_config::LoadedSettings, cwd: &Path) -> Check {
+    let r = kodact_mcp::resolve(settings, cwd, &[], false);
+    let mut missing = vec![];
+    for s in &r.servers {
+        if let kodact_mcp::config::ServerConfig::Stdio { command, .. } = &s.config {
+            let found = if command.contains('/') || command.contains('\\') {
+                Path::new(command).exists() || cwd.join(command).exists()
+            } else {
+                which(command)
+            };
+            if !found {
+                missing.push(format!("{}: `{command}` not found", s.name));
+            }
+        }
+    }
+    let pending = r.skipped.iter().filter(|s| s.config.is_none()).count();
+    let mut detail = format!("{} server(s)", r.servers.len());
+    if pending > 0 {
+        detail.push_str(&format!(", {pending} in .mcp.json waiting for approval"));
+    }
+    for w in r.warnings.iter().chain(&missing) {
+        detail.push_str(&format!("; {w}"));
+    }
+    Check {
+        note: pending > 0 && missing.is_empty(),
+        ok: missing.is_empty() && r.warnings.is_empty(),
+        name: "mcp",
+        detail,
+    }
+}
+
+/// The memory files a session here loads into every request, and their rough size in tokens.
+fn memory_check(cwd: &Path) -> Check {
+    let files = kodact_config::load_memory(cwd);
+    let bytes: usize = files.iter().map(|f| f.content.len()).sum();
+    let detail = if files.is_empty() {
+        "no memory files".to_string()
+    } else {
+        format!("{} file(s), about {} tokens sent with every request", files.len(), bytes / 4)
+    };
+    Check { note: false, ok: true, name: "memory", detail }
 }
 
 impl Check {

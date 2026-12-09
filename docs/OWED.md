@@ -49,6 +49,7 @@ known to help until it is measured.
 | `--include-hook-events` emits hook events; `--disable-slash-commands` | this commit | compatibility / host and script parity | `hook-events`, `no-slash-commands` | `kodact-eval` before/after on these two tasks | no API key |
 | `kodact config add` / `remove` for list settings | this commit | compatibility / settings edits that keep the file | `config-allow` | `kodact-eval` before/after | no API key |
 | SSE MCP transport tested against a server | this commit | compatibility / older MCP servers work | `mcp-sse` | `kodact-eval` before/after | no API key |
+| `doctor`: state dir, MCP programs, memory size | this commit | failure recovery / setup problems found before a session | `doctor-mcp` | `kodact-eval` before/after | no API key |
 
 ## Done
 
