@@ -1821,6 +1821,15 @@ impl Engine {
         }
     }
 
+    /// How many retries [`Self::api_retry_wait`] allows at most: `KODACT_MAX_RETRIES`, else
+    /// more for a run with a time limit, which stops on its clock instead.
+    fn api_retry_cap(&self) -> u32 {
+        std::env::var("KODACT_MAX_RETRIES")
+            .ok()
+            .and_then(|v| v.trim().parse::<u32>().ok())
+            .unwrap_or(if self.cfg.time_limit.is_some() { API_RETRY_MAX_ATTEMPTS } else { API_RETRY_ATTEMPTS })
+    }
+
     fn system_event(&self, subtype: &str, data: Value) {
         self.shared.transcript.append_system(subtype, data.clone());
         self.emit(EngineEvent::System { subtype: subtype.into(), data });
@@ -3634,9 +3643,17 @@ impl Engine {
                                 wait.as_secs_f64().ceil() as u64
                             ),
                         );
+                        // The SDK's `SDKAPIRetryMessage`: an IDE shows "Endpoint error 502.
+                        // Retrying 3/10…" from `error_status` and `max_retries`.
+                        let status = match &e {
+                            ApiError::Http { status, .. } => json!(status),
+                            _ => Value::Null,
+                        };
                         self.system_event(
                             "api_retry",
-                            json!({"attempt": api_retries, "retry_delay_ms": wait.as_millis() as u64, "error": e.to_string()}),
+                            json!({"attempt": api_retries, "max_retries": self.api_retry_cap(),
+                                   "retry_delay_ms": wait.as_millis() as u64, "error_status": status,
+                                   "error": e.to_string()}),
                         );
                         tokio::select! {
                             _ = cancel.cancelled() => {}

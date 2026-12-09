@@ -38,6 +38,7 @@ known to help until it is measured.
 | Auto redefined (asks only before damage or what leaves the machine); Accept edits out of the TUI | this commit | tool design / prompts per task in Auto, tasks finished in Auto | `auto-scratch`, `deck-in-auto` | `kodact-eval run` before/after on both, 3 attempts | no API key |
 | Probe set A/B of the current main against `a4cb8795` | — | all / TB2.1 pass@1 | `evals/harbor/probe-set.txt` | `evals/harbor/run.sh` in probe mode, 3 attempts | needs the user's Harbor machine |
 | Reruns of `qemu-alpine-ssh` and `reshard-c4-data` | — | recovery / infrastructure losses not counted | TB2.1 tasks | Harbor, 3 attempts each | needs the user's Harbor machine |
+| Effort for a model KodAct doesn't know (`modelLimits.<id>.effortLevels`, `KODACT_EFFORT_LEVELS`); output styles named `Explanatory` / `Learning` and `<plugin>:<name>` | this commit | compatibility / the effort chosen in an IDE reaching a custom endpoint | `effort-stated` | `kodact-eval run` on `effort-stated` before/after against an endpoint that serves a model outside the table (before: no `output_config.effort` on the request). Then the KodAct VS Code extension's code-server run, scenarios 7, 11, 14 and 21 | no API key here; `e2e::effort_reaches_a_model_kodact_does_not_know_when_its_levels_are_stated` drives the request |
 
 ## Done
 

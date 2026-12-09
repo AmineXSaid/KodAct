@@ -693,24 +693,42 @@ fn keep_learned_limits(settings: &LoadedSettings) {
     }
 }
 
-/// `modelLimits`: `{"<model id>": {"contextWindow": 131072, "maxOutputTokens": 8192}}`.
+/// `modelLimits`: `{"<model id>": {"contextWindow": 131072, "maxOutputTokens": 8192, "effortLevels": ["low", "high"]}}`.
 /// Returns warnings for entries that can't be used.
 fn apply_model_limits(s: &LoadedSettings) -> Vec<String> {
     let mut warnings = vec![];
     let Some(m) = s.get("/modelLimits").and_then(Value::as_object) else { return warnings };
     for (model, v) in m {
         let n = |k: &str| v.get(k).and_then(Value::as_u64).filter(|n| *n > 0);
+        let id = kodact_api::resolve_model(model);
+        // `effortLevels`: the levels a model the built-in table doesn't know takes.
+        let effort = match v.get("effortLevels") {
+            None => false,
+            Some(Value::Array(a))
+                if kodact_api::models::configure_effort_levels(&id, a.iter().filter_map(Value::as_str)) =>
+            {
+                true
+            }
+            Some(_) => {
+                warnings.push(format!(
+                    "modelLimits.{model}.effortLevels: expected a list of low, medium, high, xhigh or max"
+                ));
+                false
+            }
+        };
         let l = kodact_api::models::Limits {
             context_window: n("contextWindow"),
             max_output: n("maxOutputTokens").map(|n| n.min(u64::from(u32::MAX)) as u32),
         };
         if l == kodact_api::models::Limits::default() {
-            warnings.push(format!(
-                "modelLimits.{model}: set \"contextWindow\" and/or \"maxOutputTokens\" to positive token counts"
-            ));
+            if !effort {
+                warnings.push(format!(
+                    "modelLimits.{model}: set \"contextWindow\" and/or \"maxOutputTokens\" to positive token counts"
+                ));
+            }
             continue;
         }
-        kodact_api::models::configure_limits(&kodact_api::resolve_model(model), l);
+        kodact_api::models::configure_limits(&id, l);
     }
     warnings
 }

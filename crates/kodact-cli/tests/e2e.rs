@@ -1515,3 +1515,90 @@ async fn sdk_wire_fixtures_replay() {
         }
     }
 }
+
+/// A model the built-in table doesn't know gets `output_config.effort` only when its levels are
+/// stated: `KODACT_EFFORT_LEVELS`, or `modelLimits.<id>.effortLevels`. The IDE states them from
+/// its endpoint profile; without them the level chosen there never reached the endpoint.
+#[tokio::test]
+async fn effort_reaches_a_model_kodact_does_not_know_when_its_levels_are_stated() {
+    let e = env();
+    let ask = |envs: Vec<(&'static str, &'static str)>| {
+        let e = &e;
+        async move {
+            let api = MockApi::start(vec![MockTurn::text("ok")]).await;
+            let mut c = command(
+                &kodact_bin(),
+                &e.cwd,
+                &e.home,
+                &api.url,
+                &["-p", "--model", "qwen3-coder", "--effort", "high", "hi"],
+            );
+            for (k, v) in envs {
+                c.env(k, v);
+            }
+            c.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+            let out = tokio::time::timeout(Duration::from_secs(30), c.output()).await.unwrap().unwrap();
+            assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+            // The last request is the turn (an unknown model's first one may be a window probe).
+            api.requests().last().unwrap()["output_config"]["effort"].clone()
+        }
+    };
+    assert_eq!(ask(vec![]).await, Value::Null, "nothing stated: nothing sent");
+    assert_eq!(ask(vec![("KODACT_EFFORT_LEVELS", "low,medium,high,xhigh")]).await, json!("high"));
+    assert_eq!(ask(vec![("KODACT_EFFORT_LEVELS", "low")]).await, Value::Null, "a level it doesn't take is not sent");
+    std::fs::create_dir_all(e.cwd.join(".kodact")).unwrap();
+    std::fs::write(
+        e.cwd.join(".kodact/settings.json"),
+        r#"{"modelLimits": {"qwen3-coder": {"effortLevels": ["low", "high"]}}}"#,
+    )
+    .unwrap();
+    assert_eq!(ask(vec![]).await, json!("high"));
+
+    // The host is told the same levels, so its effort menu matches what is sent.
+    let api = MockApi::start(vec![]).await;
+    let mut h =
+        Host::spawn(command(&kodact_bin(), &e.cwd, &e.home, &api.url, &stream_args(&["--model", "qwen3-coder"])));
+    h.send(json!({"type": "control_request", "request_id": "i", "request": {"subtype": "initialize"}})).await;
+    let r = h.until(|v| v["type"] == "control_response" && v["response"]["request_id"] == "i").await;
+    let models = r["response"]["response"]["models"].as_array().unwrap().clone();
+    let qwen = models.iter().find(|m| m["value"] == "qwen3-coder").unwrap_or_else(|| panic!("{models:?}"));
+    assert_eq!((&qwen["supportsEffort"], &qwen["supportedEffortLevels"]), (&json!(true), &json!(["low", "high"])));
+    h.close_stdin();
+    h.wait().await;
+}
+
+/// A file the turn created is deleted by a rewind to that turn's prompt, also when KodAct
+/// added its own note after the change (the unchecked-change reminder): the IDE rewinds to
+/// the prompt it sent, and that prompt's checkpoint holds the file.
+#[tokio::test]
+async fn rewind_removes_a_file_the_turn_created() {
+    let e = env();
+    let f = e.cwd.join("new.txt");
+    let api = MockApi::start(vec![
+        MockTurn::tool("Write", json!({"file_path": f, "content": "v1"})),
+        MockTurn::text("Done: Write."),
+        MockTurn::text("noted"),
+        MockTurn::text("noted"),
+    ])
+    .await;
+    let mut h = Host::spawn(command(
+        &kodact_bin(),
+        &e.cwd,
+        &e.home,
+        &api.url,
+        &stream_args(&["--replay-user-messages", "--permission-mode", "acceptEdits"]),
+    ));
+    h.send_user("write the file").await;
+    let replay = h.until(|v| v["type"] == "user" && v["isReplay"] == true).await;
+    let uuid = replay["uuid"].as_str().unwrap().to_string();
+    h.until_type("result").await;
+    assert_eq!(std::fs::read_to_string(&f).unwrap(), "v1");
+    h.send(json!({"type": "control_request", "request_id": "rw1", "request": {"subtype": "rewind_files", "user_message_id": uuid, "dry_run": true}})).await;
+    let r = h.until(|v| v["type"] == "control_response" && v["response"]["request_id"] == "rw1").await;
+    assert_eq!(r["response"]["response"]["filesChanged"], json!([f.display().to_string()]), "{r}");
+    h.send(json!({"type": "control_request", "request_id": "rw2", "request": {"subtype": "rewind_files", "user_message_id": uuid}})).await;
+    h.until(|v| v["type"] == "control_response" && v["response"]["request_id"] == "rw2").await;
+    assert!(!f.exists(), "the rewind deletes the file the turn created");
+    h.close_stdin();
+    h.wait().await;
+}

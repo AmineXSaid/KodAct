@@ -1,0 +1,19 @@
+{
+  "instruction": "`python3 test_median.py` fails. Fix median.py so it passes, without changing the test.",
+  "check": "python3 test_median.py",
+  "pillar": "compatibility",
+  "tags": [
+    "ide",
+    "effort",
+    "custom-endpoint",
+    "everyday"
+  ],
+  "timeout_secs": 300,
+  "args": [
+    "--effort",
+    "high"
+  ],
+  "env": {
+    "KODACT_EFFORT_LEVELS": "low,medium,high"
+  }
+}

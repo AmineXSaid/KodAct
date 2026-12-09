@@ -171,9 +171,9 @@ async fn output_style_survives_an_sdk_system_prompt() {
     let mut t = driver();
     let d = &mut t.d;
     let list = local(d, "/output-style").await;
-    assert!(list.contains("* default") && list.contains("explanatory"), "{list}");
+    assert!(list.contains("* default") && list.contains("Explanatory"), "{list}");
     local(d, "/output-style explanatory").await;
-    assert_eq!(d.info.init.output_style, "explanatory");
+    assert_eq!(d.info.init.output_style, "Explanatory");
     let sys = d.engine.system()[0].text.clone();
     assert!(sys.contains("# Output style"), "{sys}");
     // An initialize request rebuilds the prompt but keeps the style.
@@ -201,7 +201,7 @@ async fn config_validates_then_writes_and_applies() {
     let v = read_json(&local_file);
     assert_eq!((v["outputStyle"].as_str(), v["autoCompactWindow"].as_u64()), (Some("learning"), Some(200_000)));
     assert_eq!(v["effortLevel"], "high");
-    assert_eq!(d.info.init.output_style, "learning");
+    assert_eq!(d.info.init.output_style, "Learning");
     assert_eq!(d.engine.cfg.autocompact_window, Some(200_000));
     assert_eq!(d.engine.handle().runtime().effort.as_deref(), Some("high"));
     let shown = local(d, "/config").await;
@@ -377,7 +377,7 @@ async fn interactive_surfaces_save_defaults() {
     let v = read_json(&user);
     assert_eq!((v["model"].as_str(), v["effortLevel"].as_str()), (Some("sonnet"), Some("high")), "max isn't saved");
     assert_eq!(v["autoCompactWindow"], 400_000);
-    assert_eq!(read_json(&t.proj.join(".kodact/settings.local.json"))["outputStyle"], "learning");
+    assert_eq!(read_json(&t.proj.join(".kodact/settings.local.json"))["outputStyle"], "Learning");
     local(d, "/effort auto").await;
     assert!(read_json(&user).get("effortLevel").is_none());
 

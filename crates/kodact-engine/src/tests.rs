@@ -2596,6 +2596,10 @@ async fn unattended_runs_retry_failed_model_calls() {
     assert_eq!(retries.len(), 3);
     assert_eq!(retries[2]["attempt"], 3);
     assert!(retries[0]["error"].as_str().unwrap().contains("429"), "{}", retries[0]);
+    // The SDK's fields, which an IDE shows ("Endpoint error 429. Retrying 1/10…").
+    assert_eq!((&retries[0]["error_status"], &retries[1]["error_status"]), (&json!(429), &json!(503)));
+    assert_eq!(retries[2]["error_status"], Value::Null, "a broken stream has no status");
+    assert!(retries.iter().all(|r| r["max_retries"].as_u64().is_some_and(|n| n >= 3)), "{retries:?}");
 }
 
 /// Everyday runs too: a 429 or an outage at the terminal is waited out and the work goes on,

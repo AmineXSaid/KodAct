@@ -575,8 +575,14 @@ them.
 
 **Models KodAct doesn't know** (a gateway's or a local server's): KodAct needs
 the context window to compact in time, and prices to show costs.
-- `modelLimits`: `{"<model id>": {"contextWindow": 131072, "maxOutputTokens": 8192}}`.
+- `modelLimits`: `{"<model id>": {"contextWindow": 131072, "maxOutputTokens": 8192, "effortLevels": ["low", "medium", "high"]}}`.
   `KODACT_CONTEXT_WINDOW` sets the window for every model without one of its own.
+  `effortLevels` (or `KODACT_EFFORT_LEVELS=low,medium,high` for every model
+  KodAct doesn't know) states the reasoning levels the model takes: `--effort`
+  and `effortLevel` then reach it as `output_config.effort` on the Messages
+  wire. Without it, such a model gets no effort there (an OpenAI-compatible
+  endpoint gets `reasoning_effort` anyway, and the request again without it if
+  refused).
 - An OpenAI-compatible endpoint's model list is read for the window when it
   reports one (`context_length`, `max_model_len`, `max_input_tokens`, ...;
   a whole number, also as text or a decimal). For a model KodAct doesn't know,
@@ -654,6 +660,7 @@ the context window to compact in time, and prices to show costs.
 | `KODACT_LEARNED_LIMITS` | `off` (or `0`, `false`, `no`): don't read or keep the limits endpoints stated by refusing a request in earlier sessions |
 | `KODACT_COMPACTION_MODEL` | The model that writes compaction summaries, for A/B runs (overrides `compaction.model`) |
 | `KODACT_CONTEXT_WINDOW` | Context window, in tokens, for a model with none of its own: not in `modelLimits`, the endpoint's list or the built-in table |
+| `KODACT_EFFORT_LEVELS` | Effort levels (comma-separated: `low`, `medium`, `high`, `xhigh`, `max`) for a model the built-in table doesn't know and `modelLimits` gives none for; `--effort` then reaches it as `output_config.effort` |
 | `KODACT_MAX_THINKING_TOKENS` | Thinking budget |
 | `KODACT_MAX_RETRIES` | API retries (default 3) |
 | `KODACT_MAX_CONCURRENT_REQUESTS` | Model requests in flight at once for the whole session (default 4; also `maxConcurrentRequests`) |

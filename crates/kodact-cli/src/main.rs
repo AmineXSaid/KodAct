@@ -363,10 +363,12 @@ async fn run_print(cli_prompt: Option<String>, o: Opts) -> Result<i32, Fail> {
             .model_choices()
             .into_iter()
             .map(|id| {
-                let m = kodact_api::models::model_info(&id);
+                // The table's levels, or those stated for a model it doesn't know (`modelLimits`,
+                // `KODACT_EFFORT_LEVELS`): what a request for it will actually carry.
+                let levels = kodact_api::models::model_info_or_default(&id).effort_levels;
                 json!({"value": id, "displayName": id,
-                       "supportsEffort": m.is_some_and(|m| m.supports_effort()),
-                       "supportedEffortLevels": m.map(|m| m.effort_levels).unwrap_or_default()})
+                       "supportsEffort": !levels.is_empty(),
+                       "supportedEffortLevels": levels})
             })
             .collect();
         let ctx = Arc::new(ControlContext {
