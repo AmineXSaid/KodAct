@@ -259,3 +259,29 @@ async fn an_edit_is_approved_at_the_files_own_line_numbers() {
     tui.wait_for("Fixed the sign.", WAIT).unwrap_or_else(|s| panic!("turn never finished:\n{s}"));
     assert!(std::fs::read_to_string(&file).unwrap().contains("    return a + b"));
 }
+
+/// `/memory edit` hands the terminal to your editor, comes back, and the next message is sent
+/// with what you wrote.
+#[tokio::test(flavor = "multi_thread")]
+async fn memory_edit_opens_the_editor_and_the_next_message_uses_it() {
+    let d = dirs();
+    let editor = d.home.join("editor.sh");
+    std::fs::write(&editor, "#!/bin/sh\necho 'Always indent with tabs.' >> \"$1\"\n").unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&editor, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let api = MockApi::start(vec![MockTurn::text("Noted")]).await;
+    let ed = editor.display().to_string();
+    let mut tui =
+        Pty::spawn_with_env(&kodact_bin(), &d.cwd, &d.home, &api.url, &[], &[("VISUAL", ed.as_str())], 100, 30);
+    tui.wait_for("What shall we build?", WAIT).unwrap_or_else(|s| panic!("no front page:\n{s}"));
+    tui.keys("/memory edit\r");
+    tui.wait_for("Memory reloaded", WAIT).unwrap_or_else(|s| panic!("no reload:\n{s}"));
+    assert_eq!(std::fs::read_to_string(d.cwd.join("KODACT.md")).unwrap(), "Always indent with tabs.\n");
+    tui.keys("hello\r");
+    tui.wait_for("Noted", WAIT).unwrap_or_else(|s| panic!("no answer:\n{s}"));
+    let sent = api.requests()[0].to_string();
+    assert!(sent.contains("Always indent with tabs."), "the edited memory is sent: {sent}");
+}

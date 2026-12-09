@@ -1227,6 +1227,21 @@ pub async fn run(prompt: Option<String>, o: Opts) -> Result<i32, Fail> {
             }
             app.dirty = true;
         }
+        if let Some(path) = app.pending_edit.take() {
+            // The editor gets the terminal: the UI steps aside, then comes back whole.
+            restore();
+            let edited = kodact_core::commands::run_editor(&path);
+            std::mem::forget(setup(full).map_err(|e| Fail::config(format!("cannot set up the terminal: {e}")))?);
+            match &mut screen {
+                Display::Inline(s) => s.clear().map_err(io_fail)?,
+                Display::Full(f) => f.clear().map_err(io_fail)?,
+            }
+            match edited {
+                Ok(()) => send("/memory reload".into(), &to_session),
+                Err(e) => app.on_event(UiEvent::Action { text: e, is_error: true }),
+            }
+            app.dirty = true;
+        }
         if let Some(text) = app.clipboard.take() {
             let mut out = std::io::stdout();
             let _ = out.write_all(osc52(&text).as_bytes());

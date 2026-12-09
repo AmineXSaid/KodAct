@@ -31,7 +31,7 @@ mod switching;
 pub use immediate::{context_usage, execute_immediate, immediate};
 pub(crate) use looping::scheduled_prompt;
 pub(crate) use run::{duration, expand_inline};
-pub use run::{execute, Exec};
+pub use run::{execute, memory_target, run_editor, Exec};
 pub use session::{clean_title, render_conversation};
 pub(crate) use session::{goal_model, side_request_within};
 pub use settings::{Scope, STYLES, THEMES};
@@ -233,7 +233,7 @@ builtins! {
         Surfaces::ALL,
         true
     ),
-    (Memory, "memory", [], "", "List the memory files in use (KODACT.md, AGENTS.md)"),
+    (Memory, "memory", [], "[edit [user|project|local|n] | reload]", "List the memory files in use (KODACT.md, AGENTS.md), or edit one"),
     (Model, "model", [], "[model]", "Show the models, or switch to one"),
     (OutputStyle, "output-style", [], "[style]", "Show the output styles, or switch to one"),
     (

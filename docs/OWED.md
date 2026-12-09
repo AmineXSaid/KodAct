@@ -55,6 +55,7 @@ known to help until it is measured.
 | `--restricted` | this commit | tool design / runs that stay in their folder | `restricted-run` | `kodact-eval` before/after with `--restricted` | no API key |
 | `--forward-subagent-text`, `--prompt-suggestions` | this and the two commits before | compatibility / host parity | none: they change only the stream a host reads, not the work; e2e tests cover them | a host session (the desktop app or editor extension) with each flag | no host here |
 | `-n/--name`: terminal title, `--resume <name>` | this commit | long-horizon execution / getting back to the right session | none: it changes how a session is found, not the work in it; e2e and TUI tests cover it | resume by name in a real terminal and check the title | no terminal here |
+| `/memory edit`, `/memory reload` | this commit | context management / project rules kept current | none: it changes how a person edits KODACT.md, not the model's work; the PTY test drives it | edit a memory file in a real terminal session | no API key |
 
 ## Done
 

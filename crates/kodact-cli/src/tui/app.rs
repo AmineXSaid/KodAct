@@ -103,6 +103,8 @@ pub enum UiEvent {
     Look(String),
     /// The session's name (`--name`, `/rename`), for the terminal title.
     Title(String),
+    /// Open this file in the person's editor, then reload memory (`/memory edit`).
+    EditMemory(std::path::PathBuf),
     /// Put this text on the clipboard (`/copy`).
     Copy(String),
     /// The `statusLine` command's output, or `None` when there is none.
@@ -464,6 +466,8 @@ pub struct App {
     pub todos: Vec<(String, String)>,
     /// A terminal title to set before the next frame (the session's name changed).
     pub pending_title: Option<String>,
+    /// A memory file to open in the editor, with the UI suspended (`/memory edit`).
+    pub pending_edit: Option<std::path::PathBuf>,
     /// The plan's task in progress, as the spinner says it while the model works: its
     /// `activeForm` ("Running the tests"), or its content when it has none.
     pub todo_active: Option<String>,
@@ -575,6 +579,7 @@ impl App {
             skills_used: vec![],
             todos: vec![],
             pending_title: None,
+            pending_edit: None,
             todo_active: None,
             endpoint: String::new(),
             branch: String::new(),
@@ -994,6 +999,7 @@ impl App {
             }
             UiEvent::Look(name) => self.look = super::look::Look::named(&name).unwrap_or_default(),
             UiEvent::Title(name) => self.pending_title = Some(name),
+            UiEvent::EditMemory(path) => self.pending_edit = Some(path),
             UiEvent::Copy(text) => self.clipboard = Some(text),
             UiEvent::StatusLine(text) => self.status_text = text,
             UiEvent::Picker(picker) => self.open_picker(picker),

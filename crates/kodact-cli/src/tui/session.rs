@@ -230,13 +230,20 @@ fn code_picker(blocks: &[(String, String)]) -> kodact_core::commands::picker::Pi
 }
 
 /// Commands the UI answers itself, since they need the terminal: `/copy`,
-/// `/keybindings`, `/terminal-setup`. `None` for everything else.
+/// `/keybindings`, `/terminal-setup`, `/memory edit`. `None` for everything else.
 fn ui_command(d: &Driver, text: &str) -> Option<Vec<UiEvent>> {
     let Invocation::Builtin { spec, args } = parse(text, &d.catalog) else { return None };
     let reply = |text: String, is_error: bool| UiEvent::Action { text, is_error };
     Some(match spec.id {
         Builtin::Keybindings => vec![reply(super::app::keys_text(&super::keys::Keymap::load().0), false)],
         Builtin::TerminalSetup => vec![reply(super::app::terminal_setup_text(super::keyboard_protocol()), false)],
+        // The editor needs the terminal: the UI steps aside for it, then asks for `/memory reload`.
+        Builtin::Memory if args.split_whitespace().next() == Some("edit") => {
+            match kodact_core::commands::memory_target(&d.info.cwd, args.split_whitespace().nth(1)) {
+                Ok(path) => vec![UiEvent::EditMemory(path)],
+                Err(e) => vec![reply(e, true)],
+            }
+        }
         Builtin::Copy => {
             let trimmed = args.trim();
             if let Some(rest) = trimmed.strip_prefix("code") {
