@@ -32,7 +32,7 @@ pub use immediate::{context_usage, execute_immediate, immediate};
 pub(crate) use looping::scheduled_prompt;
 pub(crate) use run::{duration, expand_inline};
 pub use run::{execute, memory_target, plugin_cli_args, run_editor, run_kodact, Exec};
-pub use session::{clean_title, render_conversation};
+pub use session::{clean_title, export_text, render_conversation};
 pub(crate) use session::{goal_model, side_request_within};
 pub use settings::{Scope, STYLES, THEMES};
 

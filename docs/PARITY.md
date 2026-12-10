@@ -291,7 +291,7 @@ and T; every command marked R also runs in T.
 | `/sandbox [on\|off\|mode]` | done | PR | `core::driver_tests::autocompact_and_sandbox` | Changes the live policy, sub-agents included |
 | `/reload-skills`, `/reload-plugins` | done | PR | `core::driver_tests::cd_and_reload_rebuild_the_session` | Rebuilds the session in place (same id and conversation) and reports counts added and removed. Plugin MCP servers start with a new session |
 | `/rename [name]` | done | PR | `core::driver_tests::rename_export_context_and_diff` | Without a name, the small model suggests one |
-| `/export [file]` | done | PR | `core::driver_tests::rename_export_context_and_diff` | No argument prints it (no clipboard dialog) |
+| `/export [file]` | done | PR | `core::driver_tests::rename_export_context_and_diff`, `tui::session::tests::export_copies_the_conversation_or_writes_a_file` | No argument: the terminal UI copies it to the clipboard (OSC 52, no dialog); the line REPL and `-p` print it |
 | `/diff` | done | PRT | `core::driver_tests::rename_export_context_and_diff`, `commands::screens::tests::diffs_list_files_then_hunks_with_jumps`, `tui::render::tests::screens_scroll_inside_a_box_that_fits_the_terminal` | Text output elsewhere. In the TUI a scrolling viewer: files with +/- counts (Enter jumps to the hunks, Esc back), then hunks coloured by side |
 | `/debug [description]` | done | PR | `cmds::debug_turns_on_a_session_log` | A reloadable logger that is off until `/debug`; requests, responses, tool calls, permission checks, hooks and compaction are logged |
 | `/plan [description]` | done | PR | `core::driver_tests::recap_plan_and_shell_mode` | Plan mode; with a description, that prompt runs in plan mode |

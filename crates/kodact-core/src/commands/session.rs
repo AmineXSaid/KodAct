@@ -203,17 +203,25 @@ pub(super) async fn rename(d: &mut Driver, args: &str) -> Exec {
     ok(format!("Session renamed to: {name}"))
 }
 
-pub(super) fn export(d: &Driver, args: &str) -> Exec {
+/// The conversation as `/export` writes it, or why there is none.
+pub fn export_text(d: &Driver) -> Result<String, String> {
     let body = render_conversation(&d.engine.state.messages);
     if body.is_empty() {
-        return err("Nothing to export yet.");
+        return Err("Nothing to export yet.".into());
     }
     let title = d.engine.transcript().title().map(|t| format!(" ({t})")).unwrap_or_default();
-    let text = format!(
+    Ok(format!(
         "KodAct conversation {}{title}\nExported {}\n\n{body}\n",
         d.info.session_id,
         chrono::Local::now().format("%Y-%m-%d %H:%M")
-    );
+    ))
+}
+
+pub(super) fn export(d: &Driver, args: &str) -> Exec {
+    let text = match export_text(d) {
+        Ok(t) => t,
+        Err(e) => return err(e),
+    };
     if args.is_empty() {
         return ok(text.trim_end());
     }

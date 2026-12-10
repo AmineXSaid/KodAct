@@ -833,7 +833,7 @@ them all. The built-ins so far:
 | `/permissions` (`/allowed-tools`) | Lists rules (with the layer each comes from) and working directories; `add <allow\|ask\|deny> <rule> [--scope local\|project\|user\|session]`, `remove <rule>` |
 | `/add-dir <path> [--save]` | Adds a working directory; `--save` keeps it in local settings |
 | `/rename [name]` | Names the session; without a name, a small model suggests one |
-| `/export [file]` | The conversation as plain text, to a file or stdout |
+| `/export [file]` | The conversation as plain text, to a file. With no file, the terminal UI copies it to the clipboard (OSC 52); the line REPL and `-p` print it |
 | `/diff` | Uncommitted changes (`git diff HEAD` and untracked files), or outside git the files KodAct changed; then the files each prompt changed |
 | `/context [all]` | Estimated tokens for the system prompt, tools, skills, memory and messages against the window, with suggestions |
 | `/rewind [<n> <action> [instructions]]` (`/checkpoint`, `/undo`) | Lists your prompts; then goes back to before prompt `n`. Actions: `both` (code and conversation, the default), `conversation`, `code`, `summarize-from`, `summarize-to` |

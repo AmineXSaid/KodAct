@@ -230,7 +230,7 @@ fn code_picker(blocks: &[(String, String)]) -> kodact_core::commands::picker::Pi
 }
 
 /// Commands the UI answers itself, since they need the terminal: `/copy`,
-/// `/keybindings`, `/terminal-setup`, `/memory edit`, `/plugin add|update|remove`. `None` for
+/// `/keybindings`, `/terminal-setup`, `/memory edit`, `/plugin add|update|remove`, `/export`. `None` for
 /// everything else.
 fn ui_command(d: &Driver, text: &str) -> Option<Vec<UiEvent>> {
     let Invocation::Builtin { spec, args } = parse(text, &d.catalog) else { return None };
@@ -251,6 +251,18 @@ fn ui_command(d: &Driver, text: &str) -> Option<Vec<UiEvent>> {
                 Err(e) => vec![reply(e, true)],
             }
         }
+        // The terminal's clipboard takes the conversation; `/export <file>` still writes a file.
+        Builtin::Export if args.trim().is_empty() => match kodact_core::commands::export_text(d) {
+            Ok(text) => {
+                let note = format!(
+                    "Copied the conversation ({} characters) to the clipboard. Terminals without clipboard \
+                     access (OSC 52) ignore it; /export <file> writes it to a file.",
+                    text.chars().count()
+                );
+                vec![UiEvent::Copy(text), reply(note, false)]
+            }
+            Err(e) => vec![reply(e, true)],
+        },
         Builtin::Copy => {
             let trimmed = args.trim();
             if let Some(rest) = trimmed.strip_prefix("code") {
@@ -1196,6 +1208,40 @@ mod tests {
             blocks,
             vec![("rust".to_string(), "fn main() {}".to_string()), ("sh".to_string(), "echo hi".to_string()),]
         );
+    }
+
+    /// `/export` with no file copies the conversation to the terminal's clipboard (it used to
+    /// print it into the conversation); with a file it writes the file.
+    #[tokio::test]
+    async fn export_copies_the_conversation_or_writes_a_file() {
+        let mut t = start(|_| {});
+        until_idle(&mut t.ui).await;
+        t.to.send(ToSession::Input("/export".into())).unwrap();
+        let evs = until_idle(&mut t.ui).await;
+        assert!(evs
+            .iter()
+            .any(|e| matches!(e, UiEvent::Action { is_error: true, text } if text.contains("Nothing to export"))));
+
+        t.p.push(MockTurn::text("The answer is 42."));
+        t.to.send(ToSession::Input("what is the answer?".into())).unwrap();
+        until_idle(&mut t.ui).await;
+        t.to.send(ToSession::Input("/export".into())).unwrap();
+        let evs = until_idle(&mut t.ui).await;
+        let copied = evs.iter().find_map(|e| match e {
+            UiEvent::Copy(c) => Some(c.clone()),
+            _ => None,
+        });
+        let copied = copied.expect("/export copies the conversation");
+        assert!(copied.contains("what is the answer?") && copied.contains("The answer is 42."), "{copied}");
+        assert!(evs.iter().any(
+            |e| matches!(e, UiEvent::Action { is_error: false, text } if text.starts_with("Copied the conversation"))
+        ));
+
+        let file = t._dir.path().join("talk.txt");
+        t.to.send(ToSession::Input(format!("/export {}", file.display()))).unwrap();
+        let evs = until_idle(&mut t.ui).await;
+        assert!(!evs.iter().any(|e| matches!(e, UiEvent::Copy(_))));
+        assert!(std::fs::read_to_string(&file).unwrap().contains("The answer is 42."));
     }
 
     #[tokio::test]
