@@ -431,3 +431,75 @@ async fn mcp_login_from_a_session_signs_in_and_reconnects() {
     let (_, out, _) = kodact(&e, "http://unused", &["mcp", "get", "vault"]).await;
     assert!(out.contains("mcp login vault"), "{out}");
 }
+
+/// A stdio MCP server with one prompt, `review(file, focus)`, that refuses a call without `file`.
+const PROMPT_SERVER: &str = r#"
+import json, sys
+def send(m):
+    sys.stdout.write(json.dumps(m) + "\n"); sys.stdout.flush()
+while True:
+    line = sys.stdin.readline()
+    if not line: break
+    m = json.loads(line); mid = m.get("id"); method = m.get("method")
+    if mid is None: continue
+    if method == "initialize":
+        send({"jsonrpc": "2.0", "id": mid, "result": {"protocolVersion": m["params"]["protocolVersion"],
+              "capabilities": {"prompts": {}}, "serverInfo": {"name": "notes", "version": "1"}}})
+    elif method == "prompts/list":
+        send({"jsonrpc": "2.0", "id": mid, "result": {"prompts": [{"name": "review", "description": "Review a file",
+              "arguments": [{"name": "file", "required": True}, {"name": "focus"}]}]}})
+    elif method == "prompts/get":
+        a = m["params"].get("arguments") or {}
+        if "file" not in a:
+            send({"jsonrpc": "2.0", "id": mid, "error": {"code": -32602, "message": "file is required"}})
+        else:
+            text = "Review %s, focusing on %s." % (a["file"], a.get("focus", "anything"))
+            send({"jsonrpc": "2.0", "id": mid, "result": {"messages": [
+                  {"role": "user", "content": {"type": "text", "text": text}}]}})
+    elif method in ("tools/list", "resources/list"):
+        send({"jsonrpc": "2.0", "id": mid, "result": {"tools": [], "resources": []}})
+    else:
+        send({"jsonrpc": "2.0", "id": mid, "error": {"code": -32601, "message": "nope"}})
+"#;
+
+/// `/mcp__<server>__<prompt> args` from a real MCP server: the words fill its declared arguments
+/// in order (the last takes the rest), the prompt it returns goes to the model, the command is
+/// listed among the session's slash commands, and the server's refusal is the command's error.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_mcp_prompt_runs_as_a_slash_command() {
+    if std::process::Command::new("python3").arg("--version").output().is_err() {
+        eprintln!("skipped: python3 not found");
+        return;
+    }
+    let e = env();
+    let script = e.home.join("notes.py");
+    std::fs::write(&script, PROMPT_SERVER).unwrap();
+    let config = json!({"mcpServers": {"notes": {"command": "python3", "args": [script]}}}).to_string();
+    let api = MockApi::start(vec![MockTurn::text("Reviewed.")]).await;
+    let (code, out, err) = kodact(
+        &e,
+        &api.url,
+        &[
+            "-p",
+            "/mcp__notes__review src/main.rs security and speed",
+            "--mcp-config",
+            &config,
+            "--output-format",
+            "stream-json",
+            "--verbose",
+        ],
+    )
+    .await;
+    assert_eq!(code, 0, "{err}");
+    let init: Value =
+        out.lines().filter_map(|l| serde_json::from_str(l).ok()).find(|v: &Value| v["subtype"] == "init").unwrap();
+    assert!(init["slash_commands"].as_array().unwrap().iter().any(|c| c == "mcp__notes__review"), "{init}");
+    let sent = api.requests()[0]["messages"].to_string();
+    assert!(sent.contains("Review src/main.rs, focusing on security and speed."), "{sent}");
+    assert!(!sent.contains("/mcp__notes__review"), "the prompt's text goes, not the command: {sent}");
+
+    let (code, out, err) = kodact(&e, &api.url, &["-p", "/mcp__notes__review", "--mcp-config", &config]).await;
+    assert_eq!(code, 1, "{out}");
+    assert!(err.contains("/mcp__notes__review") && err.contains("file is required"), "{err}");
+    assert_eq!(api.requests().len(), 1, "nothing reached the model");
+}
