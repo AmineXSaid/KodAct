@@ -859,7 +859,7 @@ them all. The built-ins so far:
 | `/copy [n]` | Terminal UI only: the latest answer (or the nth latest) to the clipboard through the terminal (OSC 52; inside tmux, `set -g set-clipboard on`) |
 | `/keybindings` | Terminal UI only: the keyboard shortcuts (also `?` on an empty prompt) |
 | `/statusline [command\|off]` | Terminal UI only: shows the first output line of `command` on the right of the status line. It runs after each turn (at most 3 s) with the session as JSON on stdin: `session_id`, `cwd`, `model.id`, `model.display_name`, `workspace.current_dir`, `cost.total_cost_usd`, `context.used_percentage`, `permission_mode`, `version`. Saved as `statusLine` in user settings; off while `disableAllHooks` is set |
-| `/terminal-setup` | Terminal UI only: whether Shift+Enter works here, and how to get it (or use Alt+Enter, Ctrl+J or `\` Enter) |
+| `/terminal-setup [install]` | Terminal UI only: whether Shift+Enter works here, and how to get it (or use Alt+Enter, Ctrl+J or `\` Enter). `install` sets it up where KodAct can edit the config safely: in VS Code's terminal (and Cursor, Windsurf, VSCodium) a Shift+Enter key binding in the user `keybindings.json`, in Alacritty one in `alacritty.toml`, and inside tmux `extended-keys` in `~/.tmux.conf`. It keeps what is in the file (comments too), copies the old file to `<file>.kodact-backup`, and changes nothing that is already set. `/terminal-setup` lists the files first. WezTerm, kitty, Ghostty and iTerm2 are explained, not edited |
 | `/exit` (`/quit`) | Ends the session |
 | `/<custom> [args]` | A custom command from `commands/*.md` |
 | `/<skill> [args]` | Loads a skill; `/a /b text` chains up to six |

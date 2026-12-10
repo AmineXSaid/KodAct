@@ -59,6 +59,7 @@ known to help until it is measured.
 | `/plugin add/update/remove` in a session | this commit | compatibility / plugins usable in the session that installed them | none: an installer, not a model behaviour (the PTY test drives it) | install a marketplace plugin from a running TUI session and use its command in the next message | no API key |
 | WebSearch on OpenAI-compatible endpoints (Tavily, Brave, SearXNG, DuckDuckGo) | this commit | tool design / tasks that need facts from the web, on NVIDIA and gateway endpoints | `web-search` | `kodact-eval run` on an OpenAI-compatible endpoint before/after, 3 attempts, with and without a search key | no API key for a model here; the search itself checked live against DuckDuckGo |
 | A command's `allowed-tools` and `model` hold for its turn | this commit | compatibility / commands written for the reference CLI that run without prompts | `command-grants` | `kodact-eval run`, 1 attempt (harness behaviour: the model only has to run the command's step) | no API key |
+| `/terminal-setup install` (VS Code, Alacritty, tmux) | this commit | compatibility / multi-line prompts in the terminals people use | none: it edits a terminal's config, not the model's work; the PTY test drives it | run it in a real VS Code terminal (and Cursor) and press Shift+Enter | no desktop terminal here |
 
 ## Done
 

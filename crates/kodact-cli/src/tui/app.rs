@@ -305,13 +305,17 @@ for this through the keyboard protocol that kitty, WezTerm, foot, Ghostty, Alacr
 `set -s extended-keys on` and `set -as terminal-features 'xterm*:extkeys'` to ~/.tmux.conf.";
 
 /// `/terminal-setup`: whether Shift+Enter works here, and the ways around it.
-pub fn terminal_setup_text(keyboard_protocol: bool) -> String {
+/// `install` says what `/terminal-setup install` would change here (empty: nothing it can).
+pub fn terminal_setup_text(keyboard_protocol: bool, install: &str) -> String {
     let now = if keyboard_protocol {
         "This terminal has the keyboard protocol on: Shift+Enter works."
     } else {
         "This terminal didn't turn the keyboard protocol on, so Shift+Enter may arrive as Enter."
     };
-    format!("{now}\n\n{TERMINAL_SETUP}")
+    match install {
+        "" => format!("{now}\n\n{TERMINAL_SETUP}"),
+        _ => format!("{now}\n\n{install}\n\n{TERMINAL_SETUP}"),
+    }
 }
 
 /// Rows the `@` menu offers at most.
@@ -3171,7 +3175,10 @@ impl App {
         // The UI's own immediate commands answer at once, even while a turn runs.
         let local = match text.trim() {
             "/keybindings" => Some((keys_text(&self.keymap), false)),
-            "/terminal-setup" => Some((terminal_setup_text(super::keyboard_protocol()), false)),
+            "/terminal-setup" => {
+                let install = super::terminal_setup::install_note(&super::terminal_setup::Env::current());
+                Some((terminal_setup_text(super::keyboard_protocol(), &install), false))
+            }
             t if t == "/color" || t.starts_with("/color ") => Some(self.color_command(t["/color".len()..].trim())),
             t if t == "/focus" || t.starts_with("/focus ") => Some(self.focus_command(t["/focus".len()..].trim())),
             // The agents' manager: a screen of what the UI saw, at once, even mid-turn.
@@ -5549,7 +5556,9 @@ mod tests {
         let (screen, _, _) = a.viewer().expect("a panel");
         assert_eq!(screen.title, "/keybindings");
         assert!(screen.rows.iter().any(|r| r.spans.iter().any(|s| s.text.contains("Shift+Tab"))));
-        assert!(terminal_setup_text(false).contains("Alt+Enter") && terminal_setup_text(true).contains("works"));
+        assert!(
+            terminal_setup_text(false, "").contains("Alt+Enter") && terminal_setup_text(true, "").contains("works")
+        );
     }
 
     #[test]

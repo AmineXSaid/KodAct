@@ -34,6 +34,7 @@ pub mod session;
 pub mod setup;
 pub mod shellbox;
 pub mod sidebar;
+pub mod terminal_setup;
 pub mod text;
 
 use std::io::Write;

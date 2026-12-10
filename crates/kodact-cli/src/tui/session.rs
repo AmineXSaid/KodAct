@@ -237,7 +237,20 @@ fn ui_command(d: &Driver, text: &str) -> Option<Vec<UiEvent>> {
     let reply = |text: String, is_error: bool| UiEvent::Action { text, is_error };
     Some(match spec.id {
         Builtin::Keybindings => vec![reply(super::app::keys_text(&super::keys::Keymap::load().0), false)],
-        Builtin::TerminalSetup => vec![reply(super::app::terminal_setup_text(super::keyboard_protocol()), false)],
+        Builtin::TerminalSetup => {
+            let env = super::terminal_setup::Env::current();
+            match args.trim() {
+                "" => {
+                    let install = super::terminal_setup::install_note(&env);
+                    vec![reply(super::app::terminal_setup_text(super::keyboard_protocol(), &install), false)]
+                }
+                "install" => match super::terminal_setup::install(&env) {
+                    Ok(done) => vec![reply(done, false)],
+                    Err(e) => vec![reply(e, true)],
+                },
+                _ => vec![reply("Usage: /terminal-setup [install]".into(), true)],
+            }
+        }
         // So do a plugin install's review and questions: it runs as `kodact plugin ...`.
         Builtin::Plugin => match kodact_core::commands::plugin_cli_args(args) {
             Some(Ok(cli)) => vec![UiEvent::PluginCommand(cli)],

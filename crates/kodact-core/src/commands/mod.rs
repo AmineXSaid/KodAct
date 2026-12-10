@@ -290,8 +290,8 @@ builtins! {
         TerminalSetup,
         "terminal-setup",
         [],
-        "",
-        "How to get Shift+Enter for new lines in your terminal",
+        "[install]",
+        "Shift+Enter for new lines; install sets up VS Code, Alacritty or tmux",
         Surfaces::TUI,
         true
     ),

@@ -310,3 +310,41 @@ async fn plugin_add_from_the_session_asks_installs_and_reloads() {
     tui.keys("/plugin\r");
     tui.wait_for("greeter", WAIT).unwrap_or_else(|s| panic!("the plugin isn't loaded:\n{s}"));
 }
+
+/// `/terminal-setup` in VS Code's terminal (inside tmux) says what `install` adds, and `install`
+/// adds the Shift+Enter binding to VS Code's keybindings and tmux's extended keys, keeping the
+/// key bindings already there and a backup of the file.
+#[tokio::test(flavor = "multi_thread")]
+async fn terminal_setup_install_writes_the_shift_enter_binding() {
+    let d = dirs();
+    let user = d.home.join(".config/Code/User");
+    std::fs::create_dir_all(&user).unwrap();
+    let mine = "// Place your key bindings in this file\n[\n  { \"key\": \"ctrl+k\", \"command\": \"mine\" }\n]\n";
+    std::fs::write(user.join("keybindings.json"), mine).unwrap();
+    let api = MockApi::start(vec![]).await;
+    let env = [("TERM_PROGRAM", "vscode"), ("TMUX", "/tmp/tmux-1/default,1,0")];
+    let mut tui = Pty::spawn_with_env(&kodact_bin(), &d.cwd, &d.home, &api.url, &[], &env, 120, 40);
+    tui.wait_for("What shall we build?", WAIT).unwrap_or_else(|s| panic!("no front page:\n{s}"));
+    tui.keys("/terminal-setup\r");
+    tui.wait_for("/terminal-setup install adds", WAIT).unwrap_or_else(|s| panic!("no plan:\n{s}"));
+    tui.keys("\x1b");
+    // Apart, or Esc and `/` arrive as Alt+/.
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    tui.keys("/terminal-setup install\r");
+    tui.wait_for("once the terminal reloads", WAIT).unwrap_or_else(|s| panic!("not installed:\n{s}"));
+    let kb = std::fs::read_to_string(user.join("keybindings.json")).unwrap();
+    assert!(kb.contains("\"shift+enter\"") && kb.contains("\\u001b\\r") && kb.contains("\"mine\""), "{kb}");
+    assert_eq!(std::fs::read_to_string(user.join("keybindings.json.kodact-backup")).unwrap(), mine);
+    let tmux = std::fs::read_to_string(d.home.join(".tmux.conf")).unwrap();
+    assert!(tmux.contains("set -s extended-keys on"), "{tmux}");
+
+    // What the binding sends (ESC, CR) is a new line, not a send: both lines go as one message.
+    tui.keys("\x1b");
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    tui.keys("first line");
+    tui.keys("\x1b\r");
+    tui.keys("second line\r");
+    tui.wait_for("mock api exhausted", WAIT).unwrap_or_else(|s| panic!("not sent:\n{s}"));
+    let sent = prompt_sent(&api);
+    assert!(sent.contains("first line\\nsecond line"), "{sent}");
+}
