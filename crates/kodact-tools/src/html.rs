@@ -39,6 +39,7 @@ pub fn decode_entities(s: &str) -> String {
                     "mdash" => Some('—'),
                     "ndash" => Some('–'),
                     "hellip" => Some('…'),
+                    "middot" => Some('·'),
                     "copy" => Some('©'),
                     "rsquo" | "lsquo" => Some('\''),
                     "rdquo" | "ldquo" => Some('"'),
@@ -48,6 +49,20 @@ pub fn decode_entities(s: &str) -> String {
             ch.map(|c| c.to_string()).unwrap_or_else(|| c[0].to_string())
         })
         .into_owned()
+}
+
+/// Text without its tags or entities, on one line.
+pub fn strip_tags(s: &str) -> String {
+    // Inline tags join their words; any other tag separates them.
+    let text = TAG.replace_all(s, |c: &regex::Captures| {
+        let inline = ["a", "b", "i", "em", "strong", "span", "code", "mark", "u", "small", "sub", "sup"];
+        if inline.contains(&c[2].to_ascii_lowercase().as_str()) {
+            ""
+        } else {
+            " "
+        }
+    });
+    decode_entities(&text).split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 fn attr(re: &Regex, attrs: &str) -> Option<String> {

@@ -1,5 +1,5 @@
 //! The web tools' backend: page summaries with a small model, and web search
-//! through the Messages API's web-search server tool.
+//! through the Messages API's web-search server tool or a search KodAct runs itself.
 
 use std::sync::Arc;
 
@@ -23,6 +23,8 @@ pub struct ProviderWeb {
     pub search: bool,
     /// `web_search_20250305` unless settings `webSearch.toolType` says otherwise.
     pub search_tool: String,
+    /// A search KodAct runs itself, used in place of the server tool.
+    pub searcher: Option<kodact_tools::builtin::Searcher>,
 }
 
 fn request(model: &str, system: &str, user: String, tools: Vec<ToolSpec>, max_tokens: u32) -> MessagesRequest {
@@ -95,7 +97,7 @@ impl WebBackend for ProviderWeb {
     }
 
     fn can_search(&self) -> bool {
-        self.search
+        self.search || self.searcher.is_some()
     }
 
     async fn search(
@@ -105,6 +107,12 @@ impl WebBackend for ProviderWeb {
         blocked: &[String],
         cancel: &CancellationToken,
     ) -> Result<String, String> {
+        if let Some(searcher) = &self.searcher {
+            return tokio::select! {
+                r = searcher.search(query, allowed, blocked) => r,
+                _ = cancel.cancelled() => Err("interrupted".into()),
+            };
+        }
         let mut extra = serde_json::Map::new();
         extra.insert("max_uses".into(), json!(5));
         if !allowed.is_empty() {

@@ -231,7 +231,16 @@ the files as they are then). Other slash commands and `!shell` lines aren't scan
     full to a file), for exact text such as code or flags. A failed fetch
     quotes the start of the error page; a URL without a scheme is taken as
     https (http for localhost or a loopback address).
-  - `WebSearch` uses the provider's web-search server tool.
+  - `WebSearch` uses the provider's web-search server tool on the Messages API.
+    On an OpenAI-compatible endpoint, which has none, KodAct runs the search
+    itself and gives the model the results as a list (title, URL, snippet),
+    with no model call in between. It uses Tavily when `KODACT_TAVILY_API_KEY`
+    is set, else Brave with `KODACT_BRAVE_API_KEY`, else a SearXNG instance at
+    `webSearch.url`, else DuckDuckGo, which needs no key but may refuse
+    automated queries (the error then says what to set). The setting
+    `webSearch.provider` (`server`, `tavily`, `brave`, `searxng`,
+    `duckduckgo`, `off`) picks one on any endpoint. `allowed_domains` and
+    `blocked_domains` hold for every engine.
   - Both need permission. Allow sites with rules like
     `WebFetch(domain:docs.rs)`.
 

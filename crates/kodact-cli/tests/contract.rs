@@ -432,7 +432,14 @@ async fn rate_limits_are_waited_out_and_reported() {
 
 /// A one-request OpenAI-compatible server: records the body, streams "ok".
 fn chat_server() -> (String, std::sync::mpsc::Receiver<serde_json::Value>) {
+    chat_script(vec![])
+}
+
+/// An OpenAI-compatible server that streams `script`'s chunks, one list per request made with
+/// tools (a title or summary request gets "ok"), then "ok". Records each body.
+fn chat_script(script: Vec<Vec<Value>>) -> (String, std::sync::mpsc::Receiver<serde_json::Value>) {
     use std::io::{BufRead, BufReader, Read, Write};
+    let mut script = std::collections::VecDeque::from(script);
     let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let url = format!("http://{}/v1", l.local_addr().unwrap());
     let (tx, rx) = std::sync::mpsc::channel();
@@ -457,8 +464,15 @@ fn chat_server() -> (String, std::sync::mpsc::Receiver<serde_json::Value>) {
                 let _ = s.write_all(b"HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: 11\r\nconnection: close\r\n\r\n{\"data\":[]}");
                 continue;
             }
-            let _ = tx.send(serde_json::from_slice(&body).unwrap_or_default());
-            let sse = "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"ok\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n";
+            let body: Value = serde_json::from_slice(&body).unwrap_or_default();
+            let ok =
+                serde_json::json!({"choices": [{"index": 0, "delta": {"content": "ok"}, "finish_reason": "stop"}]});
+            let chunks = match body.get("tools") {
+                Some(_) => script.pop_front().unwrap_or_else(|| vec![ok]),
+                None => vec![ok],
+            };
+            let _ = tx.send(body);
+            let sse: String = chunks.iter().map(|c| format!("data: {c}\n\n")).collect::<String>() + "data: [DONE]\n\n";
             let _ = write!(
                 s,
                 "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{sse}",
@@ -605,4 +619,71 @@ fn agents_lists_built_in_and_project_agents_and_names_broken_files() {
     let list: Value = serde_json::from_str(&out).unwrap();
     let reviewer = list.as_array().unwrap().iter().find(|a| a["name"] == "reviewer").unwrap();
     assert_eq!((reviewer["source"].as_str(), reviewer["model"].as_str()), (Some("project"), Some("haiku")));
+}
+
+/// One GET server answering every request with `body` as JSON; sends each request line.
+fn json_server(body: Value) -> (String, std::sync::mpsc::Receiver<String>) {
+    use std::io::{BufRead, BufReader, Write};
+    let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}", l.local_addr().unwrap());
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        for s in l.incoming().flatten() {
+            let mut r = BufReader::new(s.try_clone().unwrap());
+            let mut first = String::new();
+            let _ = r.read_line(&mut first);
+            let mut line = String::new();
+            while r.read_line(&mut line).unwrap_or(0) > 0 && line != "\r\n" {
+                line.clear();
+            }
+            let _ = tx.send(first.trim().to_string());
+            let out = body.to_string();
+            let mut s = s;
+            let _ = write!(
+                s,
+                "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{out}",
+                out.len()
+            );
+        }
+    });
+    (url, rx)
+}
+
+/// On an OpenAI-compatible endpoint (no web-search server tool), WebSearch is still offered and
+/// goes through a search KodAct runs itself: here a SearXNG instance named in `webSearch.url`.
+/// The model gets the results as a list, and the domain filter holds.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn web_search_works_on_an_openai_compatible_endpoint() {
+    let e = env();
+    let (search_url, searches) = json_server(serde_json::json!({"results": [
+        {"title": "Overview · Serde", "url": "https://serde.rs/", "content": "Serde is a <b>framework</b>."},
+        {"title": "Elsewhere", "url": "https://elsewhere.example/serde", "content": "Not this one."}
+    ]}));
+    std::fs::create_dir_all(e.cwd.join(".kodact")).unwrap();
+    std::fs::write(
+        e.cwd.join(".kodact/settings.json"),
+        serde_json::json!({"webSearch": {"url": search_url}}).to_string(),
+    )
+    .unwrap();
+    let call = serde_json::json!({"choices": [{"index": 0, "delta": {"tool_calls": [{"index": 0, "id": "c1", "type": "function",
+        "function": {"name": "WebSearch", "arguments": "{\"query\": \"serde docs\", \"allowed_domains\": [\"serde.rs\"]}"}}]},
+        "finish_reason": "tool_calls"}]});
+    let done =
+        serde_json::json!({"choices": [{"index": 0, "delta": {"content": "found it"}, "finish_reason": "stop"}]});
+    let (url, bodies) = chat_script(vec![vec![call], vec![done]]);
+    let mut c = kodact(&e, &["-p", "find the serde docs", "--model", "some-model", "--allowedTools=WebSearch"]);
+    c.env("KODACT_OPENAI_BASE_URL", &url).env("KODACT_OPENAI_API_KEY", "sk-x").env("KODACT_MAX_RETRIES", "0");
+    let (code, out, err) = tokio::task::spawn_blocking(move || run(c)).await.unwrap();
+    assert_eq!(code, 0, "{err}");
+    assert_eq!(out.trim(), "found it", "{err}");
+    let asked = searches.recv_timeout(Duration::from_secs(5)).expect("the search server was asked");
+    assert!(asked.starts_with("GET /search?") && asked.contains("format=json") && asked.contains("serde"), "{asked}");
+    let sent: Vec<Value> = bodies.try_iter().filter(|b| b.get("tools").is_some()).collect();
+    assert!(sent[0]["tools"].to_string().contains("\"WebSearch\""), "WebSearch is offered: {}", sent[0]["tools"]);
+    let result = sent.last().unwrap()["messages"].to_string();
+    assert!(
+        result.contains("[Overview · Serde](https://serde.rs/)") && result.contains("Serde is a framework."),
+        "{result}"
+    );
+    assert!(!result.contains("elsewhere.example"), "allowed_domains filters the results: {result}");
 }

@@ -12,6 +12,7 @@ mod near;
 mod notebook;
 mod omission;
 mod read;
+mod search;
 mod tasks;
 mod todo;
 mod web;
@@ -32,6 +33,7 @@ pub use memory::{drop_checkpoint, notes_path, Checkpoint, Checkpoints, Notes, No
 pub use near::{NearKind, NearMatch};
 pub use notebook::NotebookEdit;
 pub use read::{Read, MAX_LINE_CHARS};
+pub use search::{SearchEngine, Searcher};
 pub use tasks::{TaskCreate, TaskGet, TaskList, TaskUpdate, TASK_TOOLS};
 pub use todo::TodoWrite;
 pub use web::{normalize_url, WebBackend, WebFetch, WebSearch};

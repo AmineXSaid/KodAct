@@ -141,8 +141,33 @@ pub struct LaunchOptions {
     pub store_root: Option<PathBuf>,
 }
 
-/// WebFetch (always) and WebSearch (when the provider can search), backed by a small model.
-fn web_tools(provider: &Arc<dyn Provider>, settings: &LoadedSettings, model: &str) -> Vec<Arc<dyn kodact_tools::Tool>> {
+/// WebFetch (always) and WebSearch, backed by a small model. WebSearch goes through the
+/// provider's web-search server tool on the Messages API, and through a search KodAct runs
+/// itself on an OpenAI-compatible endpoint (`webSearch.provider`: `server`, `brave`, `tavily`,
+/// `searxng`, `duckduckgo` or `off`).
+fn web_tools(
+    provider: &Arc<dyn Provider>,
+    settings: &LoadedSettings,
+    model: &str,
+    warnings: &mut Vec<String>,
+) -> Vec<Arc<dyn kodact_tools::Tool>> {
+    let named = settings.str("/webSearch/provider").map(str::to_ascii_lowercase);
+    let server = match named.as_deref() {
+        Some("server") => true,
+        Some(_) => false,
+        None => provider.name() != "openai",
+    };
+    let searcher = match named.as_deref() {
+        Some("server") | Some("off") => None,
+        _ if server => None,
+        named => match kodact_tools::builtin::Searcher::choose(named, settings.str("/webSearch/url"), env_nonempty) {
+            Ok(s) => Some(s),
+            Err(e) => {
+                warnings.push(format!("WebSearch is off: {e}"));
+                None
+            }
+        },
+    };
     let backend = Arc::new(web::ProviderWeb {
         provider: provider.clone(),
         // An OpenAI-compatible endpoint may not serve the default small model: use the session's.
@@ -151,8 +176,9 @@ fn web_tools(provider: &Arc<dyn Provider>, settings: &LoadedSettings, model: &st
             None if provider.name() == "openai" => model.to_string(),
             None => kodact_api::models::SMALL_FAST_MODEL.to_string(),
         },
-        search: provider.name() != "openai",
+        search: server,
         search_tool: settings.str("/webSearch/toolType").unwrap_or("web_search_20250305").to_string(),
+        searcher,
     });
     let mut out: Vec<Arc<dyn kodact_tools::Tool>> =
         vec![Arc::new(kodact_tools::builtin::WebFetch::new(Some(backend.clone())))];
@@ -1144,7 +1170,7 @@ pub fn build_session(
     });
     let task_tools = named_tasks || memory_tool(&settings, "KODACT_TASKS", "/tools/tasks");
     kodact_tools::builtin::set_task_tools(&mut tools, task_tools);
-    let web_tools = web_tools(&provider, &settings, &session_model(&opts, &settings));
+    let web_tools = web_tools(&provider, &settings, &session_model(&opts, &settings), &mut warnings);
     for t in &web_tools {
         tools.register(t.clone());
     }
