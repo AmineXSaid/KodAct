@@ -69,6 +69,18 @@ pub(crate) async fn invoke_skills(d: &Driver, chain: &[kodact_agents::SkillDef],
     Ok(parts.join("\n\n"))
 }
 
+/// A command's frontmatter for the turn it starts, as a skill's: `allowed-tools` grants those
+/// tools without asking until the turn ends, and `model` serves the turn. When that model
+/// can't be served here, the note to add to the command's text says so.
+pub(crate) fn command_turn(d: &Driver, def: &kodact_agents::CommandDef) -> Option<String> {
+    let h = d.engine.handle();
+    let rules = def.allowed_tools.iter().filter_map(|r| kodact_permissions::Rule::parse(r).ok()).collect();
+    h.permissions.write().unwrap().grant_turn(rules, vec![]);
+    let why = h.override_for_turn(def.model.as_deref(), None)?;
+    tracing::warn!(command = %def.name, %why, "command model");
+    Some(format!("\n\n(This command's model: {why}.)"))
+}
+
 enum InlineOwned {
     Custom(kodact_agents::CommandDef),
     Skill(Box<kodact_agents::SkillDef>),
@@ -122,7 +134,7 @@ pub(crate) async fn expand_inline(
                     after.as_str()
                 };
                 match kodact_agents::commands::expand(&def, args, &cwd, &shell).await {
-                    Ok(p) => p,
+                    Ok(p) => p + &command_turn(d, &def).unwrap_or_default(),
                     Err(e) => {
                         d.engine.handle().end_turn_overrides();
                         return Err(e);
@@ -181,10 +193,13 @@ pub async fn execute(d: &mut Driver, text: &str) -> Exec {
             let def = def.clone();
             let args = args.to_string();
             let shell = d.engine.tool_ctx().shell.clone();
-            let primary = match kodact_agents::commands::expand(&def, &args, &cwd, &shell).await {
+            let mut primary = match kodact_agents::commands::expand(&def, &args, &cwd, &shell).await {
                 Ok(p) => p,
                 Err(e) => return err(e),
             };
+            if let Some(note) = command_turn(d, &def) {
+                primary.push_str(&note);
+            }
             return match expand_inline(d, &args, &[def.name.as_str()], false).await {
                 Ok(note) => with_inline_note(primary, note),
                 Err(e) => err(e),

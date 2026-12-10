@@ -2172,6 +2172,39 @@ async fn a_typed_skill_holds_its_frontmatter_for_its_turn_only() {
     assert!(t.d.engine.handle().skills_context().unwrap().contains("Ship v2"), "kept for compaction");
 }
 
+/// A custom command's `allowed-tools` and `model` hold for the turn it starts, as a skill's do,
+/// and end with it.
+#[tokio::test]
+async fn a_typed_command_holds_its_frontmatter_for_its_turn_only() {
+    let mut t = driver_with(|_, o| {
+        o.setting_sources = Some(vec![SettingSource::Project, SettingSource::Local]);
+    });
+    let dir = t.proj.join(".claude/commands");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("release.md"),
+        "---\ndescription: Cut a release\nallowed-tools: Bash(touch *)\nmodel: sonnet\n---\nRelease $ARGUMENTS.",
+    )
+    .unwrap();
+    t.d.engine.handle().set_known_models(vec![kodact_api::resolve_model("sonnet")]);
+    local(&mut t.d, "/reload-skills").await;
+    t.p.push(MockTurn::tool("Bash", serde_json::json!({"command": "touch released.txt"})));
+    t.p.push(MockTurn::text("Released."));
+    let r = run(&mut t.d, "/release v2").await;
+    assert!(!r.is_error, "{:?}", r.result);
+    let reqs = t.p.requests();
+    assert!(texts(&reqs[0]).contains("Release v2."), "{}", texts(&reqs[0]));
+    assert_eq!(reqs[0].model, kodact_api::resolve_model("sonnet"), "the command's model serves its turn");
+    assert!(t.proj.join("released.txt").exists(), "the grant let touch run: {}", texts(&reqs[1]));
+
+    t.p.push(MockTurn::tool("Bash", serde_json::json!({"command": "touch again.txt"})));
+    t.p.push(MockTurn::text("ok"));
+    run(&mut t.d, "and again").await;
+    let reqs = t.p.requests();
+    assert_eq!(reqs[2].model, "claude-opus-5-5", "the session's model is back");
+    assert!(!t.proj.join("again.txt").exists(), "the grant ended with its turn: {}", texts(&reqs[3]));
+}
+
 #[tokio::test]
 async fn the_model_loads_a_skill_and_its_grants_hold_for_the_rest_of_the_turn() {
     let mut t = driver();

@@ -122,6 +122,7 @@ pub(crate) async fn scheduled_prompt(d: &Driver, prompt: &str) -> MessageContent
         Invocation::Custom { def, args } => {
             match kodact_agents::commands::expand(def, args, &d.info.cwd, &d.engine.tool_ctx().shell).await {
                 Ok(p) => {
+                    let p = p + &super::run::command_turn(d, def).unwrap_or_default();
                     let note = super::expand_inline(d, args, &[def.name.as_str()], true).await.ok().flatten();
                     with_inline(p, note)
                 }

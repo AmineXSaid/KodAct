@@ -920,8 +920,11 @@ A word that looks like a path (`/usr/bin/env ...`, or any name containing
 `.agents/commands/` or `.kodact/commands/` (later wins). A file in a
 subdirectory is named `dir:name`, and a plugin's command `plugin:name`.
 
-The optional frontmatter takes `description`, `argument-hint` and
-`allowed-tools`. In the body:
+The optional frontmatter takes `description`, `argument-hint`,
+`allowed-tools` and `model`. For the turn the command starts, as for a
+skill, `allowed-tools` lets those tools run without asking and `model` serves
+the turn (a model the endpoint can't serve is said in the command's text, and
+the session's model stays); both end with the turn. In the body:
 - `$ARGUMENTS` and `$1`..`$9` are replaced by the arguments;
 - ``!`cmd` `` runs `cmd` and inserts its output, only when `allowed-tools`
   permits it (e.g. `Bash(git status:*)`);
