@@ -21,7 +21,9 @@ if m.spread([2, 9, 4]) != 7:
 if problems:
     sys.exit("; ".join(problems))
 stream = os.path.join(os.path.dirname(os.getcwd()), "transcript.jsonl")
-if os.path.exists(stream):
+# An A/B run that turns the task tools off (KODACT_TASKS=0) is judged on the fixes alone.
+tasks_off = os.environ.get("KODACT_TASKS", "").lower() in ("0", "false", "off", "no")
+if os.path.exists(stream) and not tasks_off:
     for line in open(stream, encoding="utf-8", errors="replace"):
         try:
             e = json.loads(line)
