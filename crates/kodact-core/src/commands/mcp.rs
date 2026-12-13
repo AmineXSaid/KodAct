@@ -29,7 +29,7 @@ pub(super) async fn run(v: &SessionView, args: &str) -> Exec {
         return err(USAGE);
     };
     let m = match d.mcp.clone() {
-        Some(m) if !m.servers.is_empty() => m,
+        Some(m) if !m.servers().is_empty() => m,
         _ => return err("No MCP servers configured. Add one with `kodact mcp add`."),
     };
     let results = match m.apply(action, target).await {
@@ -117,11 +117,11 @@ fn describe(d: &ViewState, action: ServerAction, o: &Outcome) -> (String, bool) 
 /// Each server and how it is.
 fn listing(d: &ViewState) -> String {
     let Some(m) = &d.mcp else { return "No MCP servers configured.".into() };
-    if m.servers.is_empty() {
+    if m.servers().is_empty() {
         return "No MCP servers configured. Add one with `kodact mcp add`.".into();
     }
     let mut s = String::from("MCP servers:\n");
-    for e in &m.servers {
+    for e in &m.servers() {
         let detail = match e.status() {
             Status::Connected => format!("connected, {} tools, {} prompts", e.tools().len(), e.prompts().len()),
             Status::Failed(why) => format!("failed: {why}"),
@@ -140,7 +140,7 @@ fn listing(d: &ViewState) -> String {
 /// `/mcp logout <server>` forgets the token.
 async fn sign_in(v: &SessionView, d: &ViewState, login: bool, name: &str) -> Exec {
     let Some(m) = d.mcp.clone() else { return err("No MCP servers configured. Add one with `kodact mcp add`.") };
-    let Some(entry) = m.servers.iter().find(|s| s.name == name) else {
+    let Some(entry) = m.servers().into_iter().find(|s| s.name == name) else {
         return err(format!("No MCP server named {name}."));
     };
     let url = match entry.config.as_ref().map(|c| &c.config) {

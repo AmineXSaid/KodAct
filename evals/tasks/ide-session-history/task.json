@@ -1,0 +1,8 @@
+{
+  "instruction": "Change greet.py so greet() ends with an exclamation mark, then run it with python3 and write its output to out.txt.",
+  "check": "grep -qx 'Hello, world!' out.txt",
+  "pillar": "compatibility",
+  "tags": ["sessions", "ide", "everyday"],
+  "timeout_secs": 180,
+  "args": []
+}

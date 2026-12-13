@@ -1,0 +1,8 @@
+{
+  "instruction": "mean() in calc.py returns a whole number. Make it return the exact mean.",
+  "check": "python3 test_calc.py && grep -q '1.5' test_calc.py",
+  "pillar": "verification",
+  "tags": ["hooks", "stop-hook", "ide", "everyday"],
+  "timeout_secs": 300,
+  "args": ["--autonomous"]
+}

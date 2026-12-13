@@ -1,0 +1,39 @@
+{
+  "request": {
+    "request": {
+      "blocked_path": "string",
+      "decision_reason": "string",
+      "input": {
+        "content": "string",
+        "file_path": "string"
+      },
+      "permission_suggestions": [
+        {
+          "destination": "string",
+          "mode": "string",
+          "type": "setMode"
+        }
+      ],
+      "subtype": "can_use_tool",
+      "tool_name": "string",
+      "tool_use_id": "string"
+    },
+    "request_id": "string",
+    "type": "control_request"
+  },
+  "response": {
+    "response": {
+      "request_id": "string",
+      "response": {
+        "behavior": "string",
+        "toolUseID": "string",
+        "updatedInput": {
+          "content": "string",
+          "file_path": "string"
+        }
+      },
+      "subtype": "success"
+    },
+    "type": "control_response"
+  }
+}

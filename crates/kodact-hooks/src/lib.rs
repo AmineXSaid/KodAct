@@ -6,6 +6,11 @@
 //! (stdout may be a JSON decision), exit 2 = block, anything else = a
 //! non-blocking error. What "block" means depends on the event; the engine
 //! applies that (see [`HookEvent::exit2_effect`]).
+//!
+//! A host on the stream-json protocol can register its own hooks in
+//! `initialize` (`hooks: {"PreToolUse": [{"matcher", "hookCallbackIds", "timeout"}]}`):
+//! [`HookRunner::add_callback_hooks`]. Each matching callback is a `hook_callback` request to the host,
+//! whose answer is read exactly as a command hook's JSON on exit 0.
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -100,11 +105,26 @@ impl HookEvent {
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct HookCommand {
+    /// The shell command; for an HTTP hook, its URL (what messages name it by).
     pub command: String,
     pub timeout: Duration,
+    /// `type: "http"`: POST the event to a URL instead of running a command.
+    pub http: Option<HttpHook>,
     /// A hook the SDK host registered (`initialize` `hooks`): the host runs it when KodAct
     /// sends `hook_callback` with this id. `command` only names it then.
     pub callback: Option<String>,
+}
+
+/// An HTTP hook: the event's JSON is POSTed to `url`, and a 2xx answer's body is read like a
+/// command hook's stdout. Any other status, or no answer, is a non-blocking error: an HTTP hook
+/// blocks only through its JSON (`decision`, `permissionDecision`, `continue`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct HttpHook {
+    pub url: String,
+    /// Header values may name environment variables (`$VAR`, `${VAR}`), but only those in
+    /// `allowed_env_vars`: a settings file cannot read the rest of the environment into a request.
+    pub headers: Vec<(String, String)>,
+    pub allowed_env_vars: Vec<String>,
 }
 
 /// Runs the hooks an SDK host registered: sends it the hook's input and takes back its output
@@ -146,13 +166,19 @@ pub struct Matcher {
 
 impl Matcher {
     pub fn matches(&self, value: Option<&str>) -> bool {
-        let Some(p) = self.pattern.as_deref().filter(|p| !p.is_empty() && *p != "*") else { return true };
-        let Some(v) = value else { return false };
-        if p == v {
-            return true;
-        }
-        regex::Regex::new(&format!("^(?:{p})$")).map(|r| r.is_match(v)).unwrap_or(false)
+        pattern_matches(self.pattern.as_deref(), value)
     }
+}
+
+/// A matcher pattern against the event's value: none, empty or `*` match everything;
+/// otherwise the exact value or an anchored regex.
+fn pattern_matches(pattern: Option<&str>, value: Option<&str>) -> bool {
+    let Some(p) = pattern.filter(|p| !p.is_empty() && *p != "*") else { return true };
+    let Some(v) = value else { return false };
+    if p == v {
+        return true;
+    }
+    regex::Regex::new(&format!("^(?:{p})$")).map(|r| r.is_match(v)).unwrap_or(false)
 }
 
 /// Parsed `hooks` settings.
@@ -179,17 +205,48 @@ impl HooksConfig {
                     .into_iter()
                     .flatten()
                     .filter_map(|h| {
-                        if h.get("type").and_then(Value::as_str).unwrap_or("command") != "command" {
-                            errors.push(format!("{name}: only command hooks are supported"));
-                            return None;
-                        }
-                        let command = h.get("command").and_then(Value::as_str)?.to_string();
                         let timeout = h
                             .get("timeout")
                             .and_then(Value::as_f64)
                             .map(Duration::from_secs_f64)
                             .unwrap_or(DEFAULT_TIMEOUT);
-                        Some(HookCommand { command, timeout, callback: None })
+                        match h.get("type").and_then(Value::as_str).unwrap_or("command") {
+                            "command" => {
+                                let command = h.get("command").and_then(Value::as_str)?.to_string();
+                                Some(HookCommand { command, timeout, http: None, callback: None })
+                            }
+                            "http" => {
+                                let Some(url) = h.get("url").and_then(Value::as_str) else {
+                                    errors.push(format!("{name}: an http hook needs a url"));
+                                    return None;
+                                };
+                                let headers = h
+                                    .get("headers")
+                                    .and_then(Value::as_object)
+                                    .into_iter()
+                                    .flatten()
+                                    .filter_map(|(k, v)| Some((k.clone(), v.as_str()?.to_string())))
+                                    .collect();
+                                let allowed_env_vars = h
+                                    .get("allowedEnvVars")
+                                    .and_then(Value::as_array)
+                                    .into_iter()
+                                    .flatten()
+                                    .filter_map(|v| v.as_str().map(str::to_string))
+                                    .collect();
+                                let http = HttpHook { url: url.to_string(), headers, allowed_env_vars };
+                                Some(HookCommand {
+                                    command: url.to_string(),
+                                    timeout,
+                                    http: Some(http),
+                                    callback: None,
+                                })
+                            }
+                            other => {
+                                errors.push(format!("{name}: {other} hooks are not supported"));
+                                None
+                            }
+                        }
                     })
                     .collect();
                 if hooks.is_empty() {
@@ -387,6 +444,7 @@ impl HookRunner {
                     .map(|id| HookCommand {
                         command: format!("SDK hook {id}"),
                         timeout,
+                        http: None,
                         callback: Some(id.to_string()),
                     })
                     .collect();
@@ -415,17 +473,20 @@ impl HookRunner {
         if !self.enabled_for(event) {
             return out;
         }
-        let session = self.session.read().unwrap().events.get(&event).cloned().unwrap_or_default();
-        let commands: Vec<HookCommand> = self
-            .config
-            .events
-            .get(&event)
-            .into_iter()
-            .flatten()
-            .chain(session.iter())
-            .filter(|m| m.matches(match_value))
-            .flat_map(|m| m.hooks.iter().cloned())
-            .collect();
+        let commands: Vec<HookCommand> = if self.disabled {
+            vec![]
+        } else {
+            let session = self.session.read().unwrap().events.get(&event).cloned().unwrap_or_default();
+            self.config
+                .events
+                .get(&event)
+                .into_iter()
+                .flatten()
+                .chain(session.iter())
+                .filter(|m| m.matches(match_value))
+                .flat_map(|m| m.hooks.iter().cloned())
+                .collect()
+        };
         if commands.is_empty() {
             return out;
         }
@@ -457,7 +518,10 @@ impl HookRunner {
                 let r = match (&c.callback, cb) {
                     (Some(id), Some(cb)) => run_callback(&*cb, id, input, tool_use_id, c.timeout, cancel).await,
                     (Some(id), None) => (Some(1), String::new(), format!("SDK hook {id}: the host isn't connected")),
-                    (None, _) => run_one(shell, c, stdin, &self.base, cancel).await,
+                    (None, _) => match &c.http {
+                        Some(http) => run_http(http, c.timeout, stdin, cancel).await,
+                        None => run_one(shell, c, stdin, &self.base, cancel).await,
+                    },
                 };
                 if let Some(o) = &observer {
                     let (code, stdout, stderr) = &r;
@@ -499,6 +563,56 @@ async fn run_callback(
             Err(e) => (Some(1), String::new(), format!("SDK hook {id} failed: {e}")),
         },
         _ = tokio::time::sleep(timeout) => (Some(124), String::new(), format!("SDK hook {id} timed out after {timeout:?}")),
+        _ = cancel.cancelled() => (Some(130), String::new(), "hook cancelled".into()),
+    }
+}
+
+/// `$VAR` and `${VAR}` in a header value, for the names `allowed` lists; any other name, and an
+/// unset one, becomes empty.
+pub fn expand_header(value: &str, allowed: &[String], env: impl Fn(&str) -> Option<String>) -> String {
+    let re = regex::Regex::new(r"\$(?:\{([A-Za-z_][A-Za-z0-9_]*)\}|([A-Za-z_][A-Za-z0-9_]*))").expect("valid");
+    re.replace_all(value, |c: &regex::Captures| {
+        let name = c.get(1).or_else(|| c.get(2)).map(|m| m.as_str()).unwrap_or_default();
+        if allowed.iter().any(|a| a == name) {
+            env(name).unwrap_or_default()
+        } else {
+            String::new()
+        }
+    })
+    .into_owned()
+}
+
+/// One HTTP hook, answered in the same shape as a command: `(exit code, stdout, stderr)`. A 2xx
+/// is exit 0 with the body as stdout; anything else is a non-blocking error (exit 1).
+async fn run_http(
+    hook: &HttpHook,
+    timeout: Duration,
+    body: &str,
+    cancel: &CancellationToken,
+) -> (Option<i32>, String, String) {
+    let client = match reqwest::Client::builder().timeout(timeout).build() {
+        Ok(c) => c,
+        Err(e) => return (Some(1), String::new(), format!("http hook {}: {e}", hook.url)),
+    };
+    let mut req = client.post(&hook.url).header("content-type", "application/json").body(body.to_string());
+    for (k, v) in &hook.headers {
+        req = req.header(k, expand_header(v, &hook.allowed_env_vars, |n| std::env::var(n).ok()));
+    }
+    let call = async {
+        let resp = req.send().await.map_err(|e| format!("http hook {}: {e}", hook.url))?;
+        let status = resp.status();
+        let text = resp.text().await.map_err(|e| format!("http hook {}: {e}", hook.url))?;
+        if status.is_success() {
+            Ok(text)
+        } else {
+            Err(format!("http hook {} answered {status}", hook.url))
+        }
+    };
+    tokio::select! {
+        r = call => match r {
+            Ok(text) => (Some(0), text, String::new()),
+            Err(e) => (Some(1), String::new(), e),
+        },
         _ = cancel.cancelled() => (Some(130), String::new(), "hook cancelled".into()),
     }
 }

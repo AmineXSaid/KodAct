@@ -94,6 +94,13 @@ pub struct Opts {
     /// Write debug logs to a file (implies --debug)
     #[arg(long = "debug-file")]
     pub debug_file: Option<PathBuf>,
+    /// Write debug logs to stderr (the default for --debug without --debug-file)
+    #[arg(long = "debug-to-stderr")]
+    pub debug_to_stderr: bool,
+    /// Wait for the host's `initialize` before the first turn. KodAct always reads
+    /// `initialize` first on stream-json input, so this is accepted for hosts that send it.
+    #[arg(long = "await-initialize", hide = true)]
+    pub await_initialize: bool,
 
     /// Model for the session: an alias (opus, sonnet, haiku, fable) or a full name
     #[arg(long)]
@@ -104,6 +111,16 @@ pub struct Opts {
     /// Effort level (low, medium, high, xhigh, max)
     #[arg(long)]
     pub effort: Option<String>,
+    /// Extended thinking: adaptive (the model's default) or disabled
+    #[arg(long, value_enum)]
+    pub thinking: Option<ThinkingArg>,
+    /// Most tokens the model may spend thinking per request (0 turns thinking off)
+    #[arg(long = "max-thinking-tokens")]
+    pub max_thinking_tokens: Option<u32>,
+    /// How thinking is shown to the host: summarized or omitted. KodAct passes
+    /// thinking on as the endpoint returns it, so this is accepted and not applied.
+    #[arg(long = "thinking-display", hide = true)]
+    pub thinking_display: Option<String>,
     /// Beta headers to include in API requests
     #[arg(long, num_args = 1..)]
     pub betas: Vec<String>,
@@ -246,6 +263,9 @@ pub enum Command {
         /// Also contact the endpoint (its model list) and run the key helper, to check the URL and key
         #[arg(long)]
         probe: bool,
+        /// Print the result as JSON (`{version, ok, checks: [{name, status, detail}]}`), for an IDE
+        #[arg(long)]
+        json: bool,
     },
     /// Inspect settings: merged values (secrets redacted), where they came from, and file locations
     Config {
@@ -277,6 +297,18 @@ pub enum Command {
     Plugin {
         #[command(subcommand)]
         action: PluginAction,
+    },
+    /// Browse saved sessions with no session running: list, show, rename, fork, subagent
+    Sessions {
+        #[command(subcommand)]
+        action: SessionsAction,
+    },
+    /// Apply one permission-rule edit read as JSON from stdin (used by IDE extensions)
+    #[command(hide = true)]
+    EditPermissionRules {
+        /// Read the edit as JSON and answer with one JSON line (the only form)
+        #[arg(long)]
+        json: bool,
     },
     /// Carry connections to a localhost port over stdin/stdout (for a host
     /// app that reaches this machine only through a process channel)
@@ -472,6 +504,51 @@ pub enum PluginAction {
 }
 
 #[derive(Debug, Subcommand)]
+pub enum SessionsAction {
+    /// The sessions saved for a folder, newest first
+    List {
+        /// The folder (default: the current one)
+        #[arg(long)]
+        cwd: Option<std::path::PathBuf>,
+        /// One JSON array
+        #[arg(long)]
+        json: bool,
+    },
+    /// A session's conversation, as saved
+    Show {
+        id: String,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Give a session a title
+    Rename {
+        id: String,
+        title: String,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Copy a session into a new one, whole or up to a message
+    Fork {
+        id: String,
+        /// The last message to copy (its transcript uuid)
+        #[arg(long)]
+        at: Option<String>,
+        /// The new session's title
+        #[arg(long)]
+        title: Option<String>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// A sub-agent's own conversation in a session
+    Subagent {
+        id: String,
+        agent_id: String,
+        #[arg(long)]
+        json: bool,
+    },
+}
+
+#[derive(Debug, Subcommand)]
 pub enum ConfigAction {
     /// Print the merged settings as JSON (secrets redacted)
     List {
@@ -555,6 +632,15 @@ impl Cli {
             .flatten()
             .find(|v| v.len() > 1 && v.starts_with('-') && !v.contains(char::is_whitespace))
     }
+}
+
+/// `--thinking`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
+pub enum ThinkingArg {
+    Adaptive,
+    Disabled,
+    /// What the SDK writes for a fixed budget; the budget comes with --max-thinking-tokens.
+    Enabled,
 }
 
 #[cfg(test)]

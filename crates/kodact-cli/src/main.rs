@@ -20,6 +20,7 @@ mod mcp_cmd;
 mod output;
 mod relay;
 mod repl;
+mod sessions_cmd;
 mod term;
 mod tui;
 
@@ -116,6 +117,11 @@ fn launch_options(o: &Opts) -> Result<LaunchOptions, Fail> {
         model: o.model.clone(),
         fallback_models: o.fallback_model.iter().cloned().collect(),
         effort: o.effort.clone(),
+        max_thinking_tokens: match (o.thinking, o.max_thinking_tokens) {
+            (Some(crate::args::ThinkingArg::Disabled), _) => Some(0),
+            (_, Some(n)) => Some(n),
+            _ => None,
+        },
         permission_mode: o.permission_mode.clone(),
         dangerously_skip_permissions: o.dangerously_skip_permissions,
         allow_dangerously_skip_permissions: o.allow_dangerously_skip_permissions,
@@ -160,7 +166,7 @@ fn launch_options(o: &Opts) -> Result<LaunchOptions, Fail> {
 }
 
 fn init_tracing(o: &Opts) {
-    if o.debug.is_some() || o.debug_file.is_some() || std::env::var_os("KODACT_LOG").is_some() {
+    if o.debug.is_some() || o.debug_file.is_some() || o.debug_to_stderr || std::env::var_os("KODACT_LOG").is_some() {
         let filter = std::env::var("KODACT_LOG").unwrap_or_else(|_| "debug".into());
         let builder = tracing_subscriber::fmt().with_env_filter(filter).with_ansi(false);
         match &o.debug_file {
@@ -311,6 +317,7 @@ async fn run_print(cli_prompt: Option<String>, o: Opts) -> Result<i32, Fail> {
     let (mcp, mcp_warnings) = kodact_core::connect_mcp(&lo).await;
     lo.mcp = Some(mcp.clone());
     let rebuild = (lo.clone(), sink.clone(), prompter.clone());
+    let launch = lo.clone();
     let mut session = match build_session(lo, sink, prompter) {
         Ok(s) => s,
         Err(e) => {
@@ -368,10 +375,12 @@ async fn run_print(cli_prompt: Option<String>, o: Opts) -> Result<i32, Fail> {
             .model_choices()
             .into_iter()
             .map(|id| {
-                let m = kodact_api::models::model_info(&id);
+                // The table's levels, or those stated for a model it doesn't know (`modelLimits`,
+                // `KODACT_EFFORT_LEVELS`): what a request for it will actually carry.
+                let levels = kodact_api::models::model_info_or_default(&id).effort_levels;
                 json!({"value": id, "displayName": id,
-                       "supportsEffort": m.is_some_and(|m| m.supports_effort()),
-                       "supportedEffortLevels": m.map(|m| m.effort_levels).unwrap_or_default()})
+                       "supportsEffort": !levels.is_empty(),
+                       "supportedEffortLevels": levels})
             })
             .collect();
         let ctx = Arc::new(ControlContext {
@@ -389,6 +398,10 @@ async fn run_print(cli_prompt: Option<String>, o: Opts) -> Result<i32, Fail> {
             }),
             tasks: Mutex::new(vec![]),
             view: driver.view(),
+            settings: Mutex::new(driver.info.settings.clone()),
+            launch: launch.clone(),
+            flag: Default::default(),
+            project_dir: driver.info.cwd.clone(),
         });
         control = Some(ctx.clone());
         tokio::spawn(host::read_stdin(ctx, tx.clone()));
@@ -404,7 +417,7 @@ async fn run_print(cli_prompt: Option<String>, o: Opts) -> Result<i32, Fail> {
             }));
         }
     } else {
-        let _ = tx.send(Input::User(MessageContent::Text(first_prompt.unwrap_or_default())));
+        let _ = tx.send(Input::User(MessageContent::Text(first_prompt.unwrap_or_default()), None));
         let _ = tx.send(Input::Eof);
     }
 
@@ -480,7 +493,7 @@ async fn run_print(cli_prompt: Option<String>, o: Opts) -> Result<i32, Fail> {
                 }
             };
             match input {
-                Some(Input::User(content)) => {
+                Some(Input::User(content, uuid)) => {
                     if let Some(t) = sdk_ready.take() {
                         let _ = tokio::time::timeout(std::time::Duration::from_secs(60), t).await;
                         // Their tools join the session's tool list with a reload (the conversation stays).
@@ -506,7 +519,10 @@ async fn run_print(cli_prompt: Option<String>, o: Opts) -> Result<i32, Fail> {
                     } else {
                         content
                     };
+                    driver.handle().set_prompt_uuid(uuid);
                     let mut flow = driver.input(content, &mut |r| rep.report(r)).await;
+                    // A command that ran no turn leaves the id unused: it is not the next prompt's.
+                    driver.handle().set_prompt_uuid(None);
                     // Messages sent for the turn's next step that it ended before reaching: they
                     // run now, as one turn, in the order sent (the turn refuses new ones once over).
                     loop {
@@ -547,6 +563,11 @@ async fn run_print(cli_prompt: Option<String>, o: Opts) -> Result<i32, Fail> {
                 }
                 Some(Input::SystemPrompt { replace, append }) => driver.set_system_prompt(replace, append),
                 Some(Input::McpChanged) => driver.refresh_mcp(),
+                Some(Input::OutputStyle(name)) => {
+                    if let Err(e) = kodact_core::commands::set_output_style(&mut driver, &name) {
+                        tracing::warn!("output style: {e}");
+                    }
+                }
                 Some(Input::SdkHooks(h)) => {
                     let calls = host::HostCalls::new(out.clone(), pending.clone());
                     for w in driver.set_sdk_hooks(h, Arc::new(host::HostHooks(calls))) {
@@ -669,13 +690,54 @@ fn use_tui(o: &Opts, t: term::Term) -> bool {
     t.stdin_tty && t.stdout_tty && !o.no_tui && !env_off
 }
 
-async fn run_doctor(probe: bool) -> Result<i32, Fail> {
+/// `kodact edit-permission-rules --json`: one rule edit on stdin, `{ok, warnings, stored}` on
+/// stdout; a refusal is the message on stderr and exit code 1.
+fn edit_permission_rules() -> Result<i32, Fail> {
+    let mut text = String::new();
+    std::io::Read::read_to_string(&mut std::io::stdin(), &mut text).map_err(|e| Fail::usage(e.to_string()))?;
+    let edit: serde_json::Value =
+        serde_json::from_str(&text).map_err(|e| Fail::usage(format!("the edit is not JSON: {e}")))?;
+    let cwd = std::env::current_dir().map_err(|e| Fail::usage(e.to_string()))?;
+    match kodact_core::rules::edit_rules(&edit, &cwd) {
+        Ok(v) => {
+            println!("{v}");
+            Ok(exit::OK)
+        }
+        Err(e) => {
+            eprintln!("Error: {e}");
+            Ok(1)
+        }
+    }
+}
+
+async fn run_doctor(probe: bool, json: bool) -> Result<i32, Fail> {
     let cwd = std::env::current_dir().map_err(|e| Fail::config(e.to_string()))?;
-    outln!("KodAct {}", kodact_core::VERSION);
     let mut checks = kodact_core::doctor::checks(&cwd);
     if probe {
         checks.push(kodact_core::doctor::probe(&cwd).await);
     }
+    let all_ok = checks.iter().all(|c| c.ok);
+    if json {
+        let rows: Vec<Value> = checks
+            .iter()
+            .map(|c| {
+                let status = if !c.ok {
+                    "fail"
+                } else if c.note {
+                    "note"
+                } else {
+                    "ok"
+                };
+                json!({"name": c.name, "status": status, "detail": c.detail})
+            })
+            .collect();
+        outln!(
+            "{}",
+            json!({"version": kodact_core::VERSION, "entrypoint": kodact_types::entrypoint(), "ok": all_ok, "checks": rows})
+        );
+        return Ok(if all_ok { exit::OK } else { exit::CONFIG });
+    }
+    outln!("KodAct {}", kodact_core::VERSION);
     for c in &checks {
         let mark = match (c.ok, c.note) {
             (false, _) => term::red("FAIL"),
@@ -684,7 +746,7 @@ async fn run_doctor(probe: bool) -> Result<i32, Fail> {
         };
         outln!("{mark} {:<12} {}", c.name, c.detail);
     }
-    Ok(if checks.iter().all(|c| c.ok) { exit::OK } else { exit::CONFIG })
+    Ok(if all_ok { exit::OK } else { exit::CONFIG })
 }
 
 /// `kodact agents`: the sub-agents a session here can use, by where they come from.
@@ -874,7 +936,12 @@ fn adopt_forgecli_env() {
 fn main() {
     adopt_forgecli_env();
     // clap prints help and version and exits (0) or reports usage errors (2) before anything else starts.
-    let cli = Cli::parse();
+    let mut cli = Cli::parse();
+    // Stream-json input is a host on the other end of a pipe, never a person: print mode.
+    // The Agent SDK launches the CLI with `--input-format stream-json` and no `-p`.
+    if cli.opts.input_format == InputFormat::StreamJson {
+        cli.opts.print = true;
+    }
     if let Some(word) = cli.mistyped_flag() {
         let msg = format!("unexpected argument '{word}' found (text that starts with a dash needs a space in it)");
         Cli::command().error(clap::error::ErrorKind::UnknownArgument, msg).exit();
@@ -891,7 +958,7 @@ fn main() {
     let result = rt.block_on(async move {
         match cli.command {
             Some(Command::Setup { add }) => tui::setup::run_standalone(add).await,
-            Some(Command::Doctor { probe }) => run_doctor(probe).await,
+            Some(Command::Doctor { probe, json }) => run_doctor(probe, json).await,
             Some(Command::Config { action }) => run_config(action),
             Some(Command::Completion { shell }) => {
                 let mut script = vec![];
@@ -904,6 +971,8 @@ fn main() {
             Some(Command::Plugin { action }) => install::run_plugin(action),
             Some(Command::Agents { json }) => run_agents(json),
             Some(Command::Relay { port }) => relay::run(port).await,
+            Some(Command::EditPermissionRules { json: _ }) => edit_permission_rules(),
+            Some(Command::Sessions { action }) => Ok(sessions_cmd::run_sessions(action)),
             None if cli.opts.print => run_print(cli.prompt, cli.opts).await,
             None => {
                 let t = term::get();

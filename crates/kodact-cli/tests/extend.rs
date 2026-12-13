@@ -65,6 +65,7 @@ async fn commands_skills_styles_and_plugins() {
     let plugin = e.root.join("plug");
     write(plugin.join("plugin.json"), r#"{"name": "kit", "description": "test kit"}"#);
     write(plugin.join("commands/hello.md"), "Say hello to $1.");
+    write(plugin.join("output-styles/brief.md"), "---\ndescription: Short answers\n---\nAnswer in five words.");
     write(plugin.join("agents/greeter.md"), "---\nname: greeter\ndescription: Greets people\n---\nGreet.");
     write(
         plugin.join("hooks/hooks.json"),
@@ -90,7 +91,8 @@ async fn commands_skills_styles_and_plugins() {
     let reviews = init["slash_commands"].as_array().unwrap().iter().filter(|c| *c == "review").count();
     assert_eq!(reviews, 1, "the project's /review command shadows the bundled skill");
     assert_eq!(init["plugins"][0]["name"], "kit");
-    assert_eq!(init["output_style"], "explanatory");
+    // Saved lowercase, reported under the reference CLI's name.
+    assert_eq!(init["output_style"], "Explanatory");
     assert!(init["agents"].as_array().unwrap().iter().any(|a| a == "greeter"));
     assert!(init["tools"].as_array().unwrap().iter().any(|t| t == "Skill"));
     let req = &api.requests()[0];
@@ -125,4 +127,14 @@ async fn commands_skills_styles_and_plugins() {
     let api = MockApi::start(vec![MockTurn::text("it is a shell")]).await;
     let (code, out, _) = kodact(&e, &api.url, &["-p", "/bin/sh: what is it?"]).await;
     assert_eq!((code, out.trim()), (0, "it is a shell"));
+
+    // A plugin's output style is chosen as `<plugin>:<name>`, as its commands are.
+    write(e.cwd.join(".kodact/settings.json"), r#"{"outputStyle": "kit:brief"}"#);
+    let api = MockApi::start(vec![MockTurn::text("ok")]).await;
+    let (code, out, err) =
+        kodact(&e, &api.url, &["-p", "--output-format", "stream-json", "--plugin-dir", &plug, "--", "hi"]).await;
+    assert_eq!(code, 0, "{err}");
+    let init: Value = serde_json::from_str(out.lines().next().unwrap()).unwrap();
+    assert_eq!(init["output_style"], "kit:brief", "{err}");
+    assert!(api.requests()[0]["system"].to_string().contains("Answer in five words."));
 }

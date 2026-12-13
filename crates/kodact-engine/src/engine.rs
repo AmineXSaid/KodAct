@@ -564,6 +564,9 @@ pub struct EngineHandle {
     /// Messages a host sent while the turn ran (a user line with `priority: "next"`): the
     /// model gets them at its next step, between tool calls, as Claude Code does.
     steers: Arc<Mutex<Vec<Steer>>>,
+    /// The host's id for the next prompt (the `uuid` of its user line): the prompt is stored
+    /// and echoed under it, as Claude Code does, so the host knows its own message.
+    prompt_uuid: Arc<Mutex<Option<String>>>,
     /// A turn is running: a steered message can still reach it.
     turn_running: Arc<std::sync::atomic::AtomicBool>,
     /// The model and effort to go back to when the turn ends, while a skill's
@@ -589,6 +592,12 @@ pub const STEER_REMINDER: &str = "<system-reminder>\nThe user sent the message b
     add it to your task list (TodoWrite), finish the step you are on, then do it: do not drop \
     what you were doing, and do not forget the new request. If it is a question, answer it \
     briefly and carry on.\n</system-reminder>";
+
+/// Whether `s` is a uuid in its usual text form (8-4-4-4-12 hex digits).
+fn is_uuid(s: &str) -> bool {
+    s.len() == 36
+        && s.char_indices().all(|(i, c)| if matches!(i, 8 | 13 | 18 | 23) { c == '-' } else { c.is_ascii_hexdigit() })
+}
 
 /// A message sent while a turn runs, waiting for the model's next step.
 #[derive(Clone, Debug)]
@@ -673,6 +682,15 @@ impl EngineHandle {
         }
         steers.push(steer);
         true
+    }
+
+    /// The host's id for the next prompt, or `None` to forget one no turn took.
+    pub fn set_prompt_uuid(&self, uuid: Option<String>) {
+        *self.prompt_uuid.lock().unwrap() = uuid;
+    }
+
+    fn take_prompt_uuid(&self) -> Option<String> {
+        self.prompt_uuid.lock().unwrap().take()
     }
 
     /// Take back a message not yet delivered. False when it was (or never was queued).
@@ -1138,6 +1156,7 @@ impl Engine {
             snapshot: Default::default(),
             agents: Default::default(),
             steers: Default::default(),
+            prompt_uuid: Default::default(),
             turn_running: Default::default(),
             turn_restore: Default::default(),
             skills_loaded: Default::default(),
@@ -1253,6 +1272,20 @@ impl Engine {
 
     pub fn tools(&self) -> &ToolRegistry {
         &self.shared.tools
+    }
+
+    /// Offer tools that joined between turns (an MCP server a host added): each one the
+    /// registry doesn't have yet. Returns how many joined; none while a turn's tools still run.
+    pub fn add_tools(&mut self, tools: Vec<Arc<dyn kodact_tools::Tool>>) -> usize {
+        let Some(shared) = Arc::get_mut(&mut self.shared) else { return 0 };
+        let mut added = 0;
+        for t in tools {
+            if shared.tools.get(t.name()).is_none() {
+                shared.tools.register(t);
+                added += 1;
+            }
+        }
+        added
     }
 
     /// The model provider, for side requests (titles, summaries) outside the conversation.
@@ -1676,6 +1709,23 @@ impl Engine {
             None => json!({}),
         };
         let uuid = self.shared.transcript.append_user(&msg, is_meta, extra);
+        self.record_user(msg, uuid, is_meta, tool_use_result, emit)
+    }
+
+    /// A prompt, stored under the host's id when it gave one.
+    fn push_user_as(&mut self, msg: Message, uuid: Option<String>) -> String {
+        let uuid = self.shared.transcript.append_user_as(&msg, uuid);
+        self.record_user(msg, uuid, false, None, false)
+    }
+
+    fn record_user(
+        &mut self,
+        msg: Message,
+        uuid: String,
+        is_meta: bool,
+        tool_use_result: Option<Value>,
+        emit: bool,
+    ) -> String {
         if emit {
             self.emit(EngineEvent::User {
                 message: msg.clone(),
@@ -1851,6 +1901,15 @@ impl Engine {
             Some(t) => (retries < API_RETRY_MAX_ATTEMPTS && t.remaining() > wait + API_RETRY_RESERVE).then_some(wait),
             None => (retries < API_RETRY_ATTEMPTS).then_some(wait),
         }
+    }
+
+    /// How many retries [`Self::api_retry_wait`] allows at most: `KODACT_MAX_RETRIES`, else
+    /// more for a run with a time limit, which stops on its clock instead.
+    fn api_retry_cap(&self) -> u32 {
+        std::env::var("KODACT_MAX_RETRIES")
+            .ok()
+            .and_then(|v| v.trim().parse::<u32>().ok())
+            .unwrap_or(if self.cfg.time_limit.is_some() { API_RETRY_MAX_ATTEMPTS } else { API_RETRY_ATTEMPTS })
     }
 
     fn system_event(&self, subtype: &str, data: Value) {
@@ -3374,7 +3433,11 @@ impl Engine {
         let model0 = self.handle.model();
         self.maybe_compact(&model0, false, &cancel, &mut turn).await;
         let user_msg = Message::user(blocks);
-        let user_uuid = self.push_user(user_msg.clone(), false, None, false);
+        // Stored under the host's id when it sent one, so its echo matches the row it shows. An
+        // id that is not a uuid, or that the conversation already holds, gets a fresh one.
+        let host_uuid =
+            self.handle.take_prompt_uuid().filter(|u| is_uuid(u) && !self.state.uuids.iter().any(|have| have == u));
+        let user_uuid = self.push_user_as(user_msg.clone(), host_uuid);
         self.emit(EngineEvent::PromptAccepted { message: user_msg, uuid: user_uuid.clone() });
         // Sub-agents write into the caller's checkpoint turn, so rewinding the caller undoes them too.
         if !self.cfg.is_subagent {
@@ -3693,9 +3756,17 @@ impl Engine {
                                 wait.as_secs_f64().ceil() as u64
                             ),
                         );
+                        // The SDK's `SDKAPIRetryMessage`: an IDE shows "Endpoint error 502.
+                        // Retrying 3/10…" from `error_status` and `max_retries`.
+                        let status = match &e {
+                            ApiError::Http { status, .. } => json!(status),
+                            _ => Value::Null,
+                        };
                         self.system_event(
                             "api_retry",
-                            json!({"attempt": api_retries, "retry_delay_ms": wait.as_millis() as u64, "error": e.to_string()}),
+                            json!({"attempt": api_retries, "max_retries": self.api_retry_cap(),
+                                   "retry_delay_ms": wait.as_millis() as u64, "error_status": status,
+                                   "error": e.to_string()}),
                         );
                         tokio::select! {
                             _ = cancel.cancelled() => {}
@@ -4336,11 +4407,10 @@ impl Engine {
 
             // Stop / SubagentStop hook (contract C11: exit 2 makes the model keep going).
             let stop_event = if self.cfg.is_subagent { HookEvent::SubagentStop } else { HookEvent::Stop };
-            let o = self
-                .shared
-                .hooks
-                .run(stop_event, None, self.mode_str(), json!({"stop_hook_active": stop_hook_active}), &cancel)
-                .await;
+            // `last_assistant_message`: the reply the turn would end on, so a hook can check what it
+            // claims without reading the transcript.
+            let fields = json!({"stop_hook_active": stop_hook_active, "last_assistant_message": last_text.clone().unwrap_or_default()});
+            let o = self.shared.hooks.run(stop_event, None, self.mode_str(), fields, &cancel).await;
             for m in &o.user_messages {
                 self.notice(NoticeLevel::Warning, m.clone());
             }
@@ -4350,6 +4420,15 @@ impl Engine {
                     self.push_user(Message::user_text(format!("Stop hook feedback:\n{feedback}")), true, None, true);
                     continue;
                 }
+            }
+            // `additionalContext` from a Stop hook keeps the turn going with it, as the reference CLI
+            // does: the hook has something the model must answer before it finishes. The hook sees
+            // `stop_hook_active` on the next stop, which is how it avoids asking forever.
+            if o.stop.is_none() && !o.additional_context.is_empty() {
+                stop_hook_active = true;
+                let context = o.additional_context.join("\n");
+                self.push_user(Message::user_text(format!("Stop hook feedback:\n{context}")), true, None, true);
+                continue;
             }
             // `continue: false` from a Stop hook: the run stops here, nothing follows it.
             if let Some(reason) = o.stop.clone() {

@@ -1267,3 +1267,804 @@ async fn a_named_session_resumes_by_its_name() {
     assert_ne!(code, 0);
     assert!(err.contains("no session named"), "{err}");
 }
+
+/// The command line the Agent SDK (0.3.274) builds for an IDE host: its fixed
+/// stream-json flags, `--thinking disabled` from `thinking: {type: "disabled"}`,
+/// `--resume=`/`--setting-sources=` written with `=`, and the host's own extras.
+/// Every flag must parse, and `--thinking disabled` must reach the request.
+#[tokio::test]
+async fn sdk_launch_line_is_accepted() {
+    let e = env();
+    let api = MockApi::start(vec![MockTurn::text("ready")]).await;
+    let settings = e.home.join("host-flags.json");
+    std::fs::write(&settings, "{}").unwrap();
+    let args = [
+        "--output-format",
+        "stream-json",
+        "--verbose",
+        "--input-format",
+        "stream-json",
+        "--thinking",
+        "disabled",
+        "--model",
+        "sonnet",
+        "--permission-prompt-tool",
+        "stdio",
+        "--setting-sources=user,project,local",
+        "--permission-mode",
+        "default",
+        "--allow-dangerously-skip-permissions",
+        "--include-partial-messages",
+        "--await-initialize",
+        "--debug",
+        "--debug-to-stderr",
+        "--replay-user-messages",
+        "--settings",
+        settings.to_str().unwrap(),
+    ];
+    let mut h = Host::spawn(command(&kodact_bin(), &e.cwd, &e.home, &api.url, &args));
+    h.send(json!({"type": "control_request", "request_id": "i", "request": {"subtype": "initialize"}})).await;
+    let r = h.until(|v| v["type"] == "control_response" && v["response"]["request_id"] == "i").await;
+    assert_eq!(r["response"]["subtype"], "success");
+    h.send_user("hello").await;
+    assert_eq!(h.until_type("result").await["result"], "ready");
+    // The same request `set_max_thinking_tokens: 0` gives (host_sets_thinking_tokens).
+    assert_eq!(api.requests()[0]["thinking"]["type"], "between_tools");
+    let (code, _) = h.wait().await;
+    assert_eq!(code, 0);
+}
+
+/// A host registers hooks in `initialize` (the SDK's `hooks` option). KodAct asks the
+/// host through `hook_callback` with the hook's input, and applies the answer as a
+/// command hook's JSON: here a PreToolUse deny, so the Bash call never runs.
+#[tokio::test]
+async fn host_hook_blocks_a_tool_call() {
+    let e = env();
+    let api = MockApi::start(vec![
+        MockTurn::tool("Bash", json!({"command": "touch hooked.txt"})),
+        MockTurn::text("understood"),
+    ])
+    .await;
+    let mut h = Host::spawn(command(
+        &kodact_bin(),
+        &e.cwd,
+        &e.home,
+        &api.url,
+        &stream_args(&[
+            "--permission-prompt-tool",
+            "stdio",
+            "--permission-mode",
+            "bypassPermissions",
+            "--allow-dangerously-skip-permissions",
+        ]),
+    ));
+    h.send(json!({"type": "control_request", "request_id": "i", "request": {"subtype": "initialize", "hooks": {
+        "UserPromptSubmit": [{"hookCallbackIds": ["hook_0"]}],
+        "PreToolUse": [{"matcher": "Edit|Write", "hookCallbackIds": ["hook_1"]}, {"matcher": "Bash", "hookCallbackIds": ["hook_2"], "timeout": 30}],
+    }}})).await;
+    h.until(|v| v["type"] == "control_response" && v["response"]["request_id"] == "i").await;
+    h.send_user("make the file").await;
+
+    // UserPromptSubmit first, with the prompt; its context reaches the model.
+    let ups = h.until(|v| v["type"] == "control_request").await;
+    assert_eq!(ups["request"]["subtype"], "hook_callback");
+    assert_eq!(ups["request"]["callback_id"], "hook_0");
+    assert_eq!(ups["request"]["input"]["hook_event_name"], "UserPromptSubmit");
+    assert_eq!(ups["request"]["input"]["prompt"], "make the file");
+    let id = ups["request_id"].as_str().unwrap().to_string();
+    h.send(json!({"type": "control_response", "response": {"subtype": "success", "request_id": id, "response":
+        {"hookSpecificOutput": {"hookEventName": "UserPromptSubmit", "additionalContext": "HOST-RULES-v1"}}}}))
+        .await;
+
+    // PreToolUse for Bash only: the Edit|Write matcher is skipped.
+    let pre = h.until(|v| v["type"] == "control_request").await;
+    assert_eq!(pre["request"]["subtype"], "hook_callback");
+    assert_eq!(pre["request"]["callback_id"], "hook_2");
+    assert_eq!(pre["request"]["input"]["tool_name"], "Bash");
+    assert_eq!(pre["request"]["input"]["tool_input"]["command"], "touch hooked.txt");
+    assert!(pre["request"]["tool_use_id"].is_string());
+    let id = pre["request_id"].as_str().unwrap().to_string();
+    h.send(json!({"type": "control_response", "response": {"subtype": "success", "request_id": id, "response":
+        {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
+         "permissionDecisionReason": "the host's guard said no"}}}}))
+        .await;
+
+    let tr = h.until(|v| v["type"] == "user").await;
+    assert_eq!(tr["message"]["content"][0]["is_error"], true);
+    assert!(tr["message"]["content"][0]["content"].as_str().unwrap().contains("the host's guard said no"), "{tr}");
+    assert_eq!(h.until_type("result").await["result"], "understood");
+    assert!(!e.cwd.join("hooked.txt").exists(), "a denied call ran");
+    assert!(api.requests()[0].to_string().contains("HOST-RULES-v1"), "UserPromptSubmit context missing");
+    let (code, _) = h.wait().await;
+    assert_eq!(code, 0);
+}
+
+/// An HTTP hook from `--settings` (how an IDE's terminal launch passes its guards): the event is
+/// POSTed to the hook's URL, and its JSON answer is applied, here a PreToolUse deny.
+#[tokio::test]
+async fn http_hook_from_settings_blocks_a_tool_call() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let e = env();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let hook_url = format!("http://{}/guard", listener.local_addr().unwrap());
+    let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    let log = seen.clone();
+    tokio::spawn(async move {
+        while let Ok((mut sock, _)) = listener.accept().await {
+            let mut buf = Vec::new();
+            let mut chunk = [0u8; 8192];
+            loop {
+                let n = sock.read(&mut chunk).await.unwrap_or(0);
+                if n == 0 {
+                    break;
+                }
+                buf.extend_from_slice(&chunk[..n]);
+                let text = String::from_utf8_lossy(&buf).to_string();
+                let Some(end) = text.find("\r\n\r\n") else { continue };
+                let len = text[..end]
+                    .lines()
+                    .find_map(|l| l.to_ascii_lowercase().strip_prefix("content-length:").map(|v| v.trim().to_string()))
+                    .and_then(|v| v.parse::<usize>().ok())
+                    .unwrap_or(0);
+                if buf.len() >= end + 4 + len {
+                    break;
+                }
+            }
+            let req = String::from_utf8_lossy(&buf).to_string();
+            let answer = if req.contains(r#""hook_event_name":"PreToolUse""#) {
+                r#"{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"HTTP-GUARD said no"}}"#
+            } else {
+                "{}"
+            };
+            log.lock().unwrap().push(req);
+            let reply = format!(
+                "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{answer}",
+                answer.len()
+            );
+            let _ = sock.write_all(reply.as_bytes()).await;
+        }
+    });
+    let settings = e.home.join("guards.json");
+    std::fs::write(
+        &settings,
+        json!({"hooks": {"PreToolUse": [{"hooks": [{"type": "http", "url": hook_url, "timeout": 10}]}]}}).to_string(),
+    )
+    .unwrap();
+    let api = MockApi::start(vec![
+        MockTurn::tool("Bash", json!({"command": "touch hooked.txt"})),
+        MockTurn::text("understood"),
+    ])
+    .await;
+    let (code, out, err) = run(
+        &e,
+        &api,
+        &["-p", "make the file", "--allowedTools", "Bash", "--settings", settings.to_str().unwrap()],
+        None,
+    )
+    .await;
+    assert_eq!(code, 0, "{err}");
+    assert!(out.contains("understood"), "{out}");
+    assert!(!e.cwd.join("hooked.txt").exists(), "a denied call ran");
+    assert!(seen.lock().unwrap().iter().any(|r| r.contains(r#""tool_name":"Bash""#)), "the hook was never called");
+    assert!(api.requests()[1].to_string().contains("HTTP-GUARD said no"), "the reason did not reach the model");
+}
+
+/// Send a control request and return its answer (`control_response`).
+async fn control(h: &mut Host, id: &str, request: Value) -> Value {
+    h.send(json!({"type": "control_request", "request_id": id, "request": request})).await;
+    h.until(|v| v["type"] == "control_response" && v["response"]["request_id"] == id).await["response"].clone()
+}
+
+/// A host changes effort mid-session through the flag layer (`apply_flag_settings`), reads it back
+/// with `get_settings`, and clears it to fall back to the user's settings file. The model's next
+/// requests carry each effort; an invalid level is refused and changes nothing.
+#[tokio::test]
+async fn host_changes_effort_mid_session() {
+    let e = env();
+    std::fs::create_dir_all(e.home.join(".kodact")).unwrap();
+    std::fs::write(e.home.join(".kodact/settings.json"), r#"{"effortLevel": "low"}"#).unwrap();
+    let api = MockApi::start(vec![MockTurn::text("one"), MockTurn::text("two"), MockTurn::text("three")]).await;
+    let mut h =
+        Host::spawn(command(&kodact_bin(), &e.cwd, &e.home, &api.url, &stream_args(&["--model", "claude-opus-4-7"])));
+    control(&mut h, "i", json!({"subtype": "initialize"})).await;
+    h.send_user("first").await;
+    h.until_type("result").await;
+
+    let r = control(&mut h, "a", json!({"subtype": "apply_flag_settings", "settings": {"effortLevel": "high"}})).await;
+    assert_eq!(r["subtype"], "success", "{r}");
+    let s = control(&mut h, "g", json!({"subtype": "get_settings"})).await;
+    assert_eq!(s["response"]["applied"]["effort"], "high", "{s}");
+    assert_eq!(s["response"]["effective"]["effortLevel"], "high");
+    let sources: Vec<&str> =
+        s["response"]["sources"].as_array().unwrap().iter().map(|l| l["source"].as_str().unwrap()).collect();
+    assert_eq!(sources, ["userSettings", "flagSettings"]);
+
+    let bad =
+        control(&mut h, "b", json!({"subtype": "apply_flag_settings", "settings": {"effortLevel": "huge"}})).await;
+    assert_eq!(bad["subtype"], "error", "{bad}");
+    h.send_user("second").await;
+    h.until_type("result").await;
+
+    control(&mut h, "c", json!({"subtype": "apply_flag_settings", "settings": {"effortLevel": null}})).await;
+    let s = control(&mut h, "g2", json!({"subtype": "get_settings"})).await;
+    assert_eq!(s["response"]["applied"]["effort"], "low", "{s}");
+    h.send_user("third").await;
+    h.until_type("result").await;
+
+    let efforts: Vec<Value> = api.requests().iter().map(|r| r["output_config"]["effort"].clone()).collect();
+    assert_eq!(efforts, [json!("low"), json!("high"), json!("low")]);
+    h.close_stdin();
+    let (code, _) = h.wait().await;
+    assert_eq!(code, 0);
+}
+
+/// `update_settings` writes the project's local settings file (only `outputStyle`, as the SDK
+/// documents) and the next request runs with that style; other keys are refused.
+#[tokio::test]
+async fn host_writes_output_style_to_local_settings() {
+    let e = env();
+    std::fs::create_dir_all(e.cwd.join(".kodact/output-styles")).unwrap();
+    std::fs::write(
+        e.cwd.join(".kodact/output-styles/terse.md"),
+        "---\nname: terse\ndescription: short\n---\nANSWER-IN-ONE-LINE-STYLE",
+    )
+    .unwrap();
+    let api = MockApi::start(vec![MockTurn::text("ok")]).await;
+    let mut h = Host::spawn(command(&kodact_bin(), &e.cwd, &e.home, &api.url, &stream_args(&[])));
+    control(&mut h, "i", json!({"subtype": "initialize"})).await;
+    let bad = control(
+        &mut h,
+        "x",
+        json!({"subtype": "update_settings", "source": "localSettings", "settings": {"effortLevel": "low"}}),
+    )
+    .await;
+    assert_eq!(bad["subtype"], "error", "{bad}");
+    let r = control(
+        &mut h,
+        "u",
+        json!({"subtype": "update_settings", "source": "localSettings", "settings": {"outputStyle": "terse"}}),
+    )
+    .await;
+    assert_eq!(r["subtype"], "success", "{r}");
+    let file: Value =
+        serde_json::from_str(&std::fs::read_to_string(e.cwd.join(".kodact/settings.local.json")).unwrap()).unwrap();
+    assert_eq!(file, json!({"outputStyle": "terse"}));
+    h.send_user("hi").await;
+    h.until_type("result").await;
+    assert!(api.requests()[0].to_string().contains("ANSWER-IN-ONE-LINE-STYLE"), "the style did not reach the model");
+    h.close_stdin();
+    let (code, _) = h.wait().await;
+    assert_eq!(code, 0);
+}
+
+/// Run `kodact edit-permission-rules --json` as an IDE does: the edit on stdin.
+async fn edit_rules(e: &Env, api: &str, edit: Value) -> (i32, String, String) {
+    use tokio::io::AsyncWriteExt;
+    let mut c = command(&kodact_bin(), &e.cwd, &e.home, api, &["edit-permission-rules", "--json"]);
+    c.stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped());
+    let mut child = c.spawn().unwrap();
+    child.stdin.take().unwrap().write_all(edit.to_string().as_bytes()).await.unwrap();
+    let out = child.wait_with_output().await.unwrap();
+    (
+        out.status.code().unwrap_or(-1),
+        String::from_utf8_lossy(&out.stdout).into_owned(),
+        String::from_utf8_lossy(&out.stderr).into_owned(),
+    )
+}
+
+fn listed(state: &Value) -> Vec<(String, String, String)> {
+    state["rules"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| {
+            (
+                r["behavior"].as_str().unwrap().into(),
+                r["source"].as_str().unwrap().into(),
+                r["rule"].as_str().unwrap().into(),
+            )
+        })
+        .collect()
+}
+
+/// A host lists the session's rules with where each comes from; an IDE saves a rule with
+/// `edit-permission-rules`, the running session lists it and lets the call it allows run
+/// unasked; removing it takes it away again. A bad edit is refused and writes nothing.
+#[tokio::test]
+async fn host_lists_rules_by_source() {
+    let e = env();
+    std::fs::create_dir_all(e.home.join(".kodact")).unwrap();
+    std::fs::write(e.home.join(".kodact/settings.json"), r#"{"permissions": {"allow": ["Bash(ls *)"]}}"#).unwrap();
+    std::fs::create_dir_all(e.cwd.join(".kodact")).unwrap();
+    std::fs::write(e.cwd.join(".kodact/settings.local.json"), r#"{"permissions": {"deny": ["Read(./secret.txt)"]}}"#)
+        .unwrap();
+    let api =
+        MockApi::start(vec![MockTurn::tool("Bash", json!({"command": "touch made.txt"})), MockTurn::text("made")])
+            .await;
+    let mut h = Host::spawn(command(
+        &kodact_bin(),
+        &e.cwd,
+        &e.home,
+        &api.url,
+        &stream_args(&["--permission-prompt-tool", "stdio", "--allowedTools", "Grep"]),
+    ));
+    control(&mut h, "i", json!({"subtype": "initialize"})).await;
+    let r = control(&mut h, "l1", json!({"subtype": "list_permission_rules"})).await;
+    let state = &r["response"]["state"];
+    assert_eq!(
+        listed(state),
+        [
+            ("allow".into(), "userSettings".into(), "Bash(ls *)".into()),
+            ("deny".into(), "localSettings".into(), "Read(./secret.txt)".into()),
+            ("allow".into(), "cliArg".into(), "Grep".into()),
+        ],
+        "{r}"
+    );
+    assert_eq!(state["rules"][0]["editability"], "persistent");
+    assert_eq!(state["rules"][2]["editability"], "session");
+    assert_eq!(state["originalCwd"].as_str().map(std::path::PathBuf::from), Some(e.cwd.clone()));
+
+    let bad = edit_rules(
+        &e,
+        &api.url,
+        json!({"op": "add", "rules": ["Bash(x)"], "behavior": "maybe", "destination": "localSettings"}),
+    )
+    .await;
+    assert_eq!(bad.0, 1, "{bad:?}");
+    assert!(bad.2.contains("behavior"), "{bad:?}");
+    let add = edit_rules(
+        &e,
+        &api.url,
+        json!({"op": "add", "rules": ["Bash(touch made.txt)"], "behavior": "allow", "destination": "localSettings"}),
+    )
+    .await;
+    assert_eq!(add.0, 0, "{add:?}");
+    let answer: Value = serde_json::from_str(add.1.trim().lines().last().unwrap()).unwrap();
+    assert_eq!(answer["stored"], json!(["Bash(touch made.txt)"]));
+
+    let r = control(&mut h, "l2", json!({"subtype": "list_permission_rules"})).await;
+    assert!(listed(&r["response"]["state"]).contains(&(
+        "allow".into(),
+        "localSettings".into(),
+        "Bash(touch made.txt)".into()
+    )));
+    // Saved by the IDE, so in effect: the call runs without a permission prompt.
+    h.send_user("make it").await;
+    let next = h.until(|v| v["type"] == "result" || v["type"] == "control_request").await;
+    assert_eq!(next["type"], "result", "the saved rule was not in effect: {next}");
+    assert!(e.cwd.join("made.txt").exists());
+
+    let rm = edit_rules(
+        &e,
+        &api.url,
+        json!({"op": "remove", "rule": "Bash(touch made.txt)", "behavior": "allow", "source": "localSettings"}),
+    )
+    .await;
+    assert_eq!(rm.0, 0, "{rm:?}");
+    let r = control(&mut h, "l3", json!({"subtype": "list_permission_rules"})).await;
+    assert!(!r["response"]["state"].to_string().contains("touch made.txt"), "{r}");
+    h.close_stdin();
+    let (code, _) = h.wait().await;
+    assert_eq!(code, 0);
+}
+
+/// `kodact sessions ... --json` with no session running: a real session (with a sub-agent) is
+/// listed, shown, renamed, forked up to a message and opened again; the agent's own
+/// conversation is read; bad ids are refused.
+#[tokio::test]
+async fn sessions_json_round_trip() {
+    let e = env();
+    let api = MockApi::start(vec![
+        MockTurn::tool("Task", json!({"description": "look around", "prompt": "Survey the project."})),
+        MockTurn::text("AGENT-SURVEY-DONE"),
+        MockTurn::text("first answer"),
+        MockTurn::text("second answer"),
+    ])
+    .await;
+    let (code, out, err) = run(&e, &api, &["-p", "--output-format", "json", "first question"], None).await;
+    assert_eq!(code, 0, "{err}");
+    let sid = serde_json::from_str::<Value>(&out).unwrap()["session_id"].as_str().unwrap().to_string();
+    let (code, _, err) = run(&e, &api, &["-p", "--resume", &sid, "second question"], None).await;
+    assert_eq!(code, 0, "{err}");
+    let sessions = |args: Vec<String>| {
+        let e = &e;
+        let api = &api;
+        async move {
+            let mut a = vec!["sessions".to_string()];
+            a.extend(args);
+            a.push("--json".into());
+            let refs: Vec<&str> = a.iter().map(String::as_str).collect();
+            run(e, api, &refs, None).await
+        }
+    };
+
+    let (code, out, err) = sessions(vec!["list".into()]).await;
+    assert_eq!(code, 0, "{err}");
+    let list: Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(list.as_array().unwrap().len(), 1, "{list}");
+    assert_eq!(list[0]["sessionId"], sid);
+    assert_eq!(list[0]["firstPrompt"], "first question");
+    assert_eq!(list[0]["summary"], "first question");
+    assert!(list[0]["lastModified"].as_u64().unwrap() > 0 && list[0]["fileSize"].as_u64().unwrap() > 0);
+
+    let (_, out, _) = sessions(vec!["show".into(), sid.clone()]).await;
+    let rows: Vec<Value> = serde_json::from_str(&out).unwrap();
+    let said: Vec<String> = rows
+        .iter()
+        .filter(|r| r["type"] == "user" && r["isMeta"].is_null())
+        .map(|r| r["message"]["content"].to_string())
+        .filter(|c| c.contains("question"))
+        .collect();
+    assert_eq!(said.len(), 2, "{said:?}");
+    assert!(rows.iter().all(|r| r["uuid"].is_string() && r["sessionId"] == sid));
+
+    let (code, _, _) = sessions(vec!["rename".into(), sid.clone(), "  Survey   work ".into()]).await;
+    assert_eq!(code, 0);
+    let (_, out, _) = sessions(vec!["list".into()]).await;
+    let list: Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(
+        (list[0]["customTitle"].as_str(), list[0]["summary"].as_str()),
+        (Some("Survey work"), Some("Survey work"))
+    );
+
+    // Fork up to the first answer: the copy ends there, and carries its title.
+    let first_answer =
+        rows.iter().find(|r| r["type"] == "assistant" && r["message"].to_string().contains("first answer")).unwrap()
+            ["uuid"]
+            .as_str()
+            .unwrap()
+            .to_string();
+    let (code, out, err) = sessions(vec![
+        "fork".into(),
+        sid.clone(),
+        "--at".into(),
+        first_answer.clone(),
+        "--title".into(),
+        "Branch".into(),
+    ])
+    .await;
+    assert_eq!(code, 0, "{err}");
+    let fork = serde_json::from_str::<Value>(&out).unwrap()["sessionId"].as_str().unwrap().to_string();
+    assert_ne!(fork, sid);
+    let (_, out, _) = sessions(vec!["show".into(), fork.clone()]).await;
+    let forked: Vec<Value> = serde_json::from_str(&out).unwrap();
+    let text = serde_json::to_string(&forked).unwrap();
+    assert!(text.contains("first answer") && !text.contains("second question"), "{text}");
+    assert_eq!(forked.last().unwrap()["uuid"], first_answer);
+    let (_, out, _) = sessions(vec!["list".into()]).await;
+    let titles: Vec<&str> = serde_json::from_str::<Value>(&out)
+        .unwrap()
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|s| s["summary"].as_str().map(|t| if t == "Branch" { "Branch" } else { "other" }))
+        .collect();
+    assert!(titles.contains(&"Branch"), "{titles:?}");
+
+    // The sub-agent's own conversation: its id is its transcript's name (the Task result's agentId).
+    let agents = e.home.join(".kodact/state/projects/agents").join(&sid);
+    let agent_id = std::fs::read_dir(&agents)
+        .unwrap()
+        .flatten()
+        // The store keeps an `index.json` beside its project folders.
+        .filter(|p| p.path().is_dir())
+        .flat_map(|p| std::fs::read_dir(p.path()).unwrap().flatten())
+        .find_map(|f| f.path().file_stem().map(|s| s.to_string_lossy().into_owned()))
+        .expect("an agent transcript");
+    let (code, out, err) = sessions(vec!["subagent".into(), sid.clone(), agent_id.clone()]).await;
+    assert_eq!(code, 0, "{err}");
+    assert!(out.contains("AGENT-SURVEY-DONE"), "{out}");
+
+    for bad in [
+        vec!["show".to_string(), "../../etc/passwd".into()],
+        vec!["show".into(), "00000000-0000-0000-0000-000000000000".into()],
+        vec!["rename".into(), sid.clone(), "   ".into()],
+        vec!["fork".into(), sid.clone(), "--at".into(), "nope".into()],
+        vec!["subagent".into(), sid.clone(), "../x".into()],
+    ] {
+        let (code, _, err) = sessions(bad.clone()).await;
+        assert_eq!(code, 1, "{bad:?} was accepted");
+        assert!(err.starts_with("Error: "), "{err}");
+    }
+}
+
+/// `KODACT_ENTRYPOINT` (the IDE sets `kodact-vscode`) tags every transcript row
+/// and the endpoint user agent; a value that isn't a short tag is ignored.
+#[tokio::test]
+async fn entrypoint_tags_rows_and_user_agent() {
+    let e = env();
+    let api = MockApi::start(vec![MockTurn::text("one"), MockTurn::text("two")]).await;
+    let launch = |entry: &str| {
+        let mut c = command(&kodact_bin(), &e.cwd, &e.home, &api.url, &["-p", "--output-format", "json", "hi"]);
+        c.env("KODACT_ENTRYPOINT", entry).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+        c
+    };
+    let out = launch("kodact-vscode").output().await.unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let sid = serde_json::from_slice::<Value>(&out.stdout).unwrap()["session_id"].as_str().unwrap().to_string();
+    let file = std::fs::read_dir(e.home.join(".kodact/state/projects"))
+        .unwrap()
+        .flatten()
+        .map(|d| d.path().join(format!("{sid}.jsonl")))
+        .find(|p| p.exists())
+        .expect("transcript");
+    let rows: Vec<Value> =
+        std::fs::read_to_string(&file).unwrap().lines().filter_map(|l| serde_json::from_str(l).ok()).collect();
+    let chained: Vec<&Value> = rows.iter().filter(|r| r["uuid"].is_string()).collect();
+    assert!(!chained.is_empty() && chained.iter().all(|r| r["entrypoint"] == "kodact-vscode"), "{rows:?}");
+    assert!(api.headers()[0].contains("user-agent: kodact/") && api.headers()[0].contains("(kodact-vscode)"));
+
+    let out = launch("Bad Tag\r\nX: 1").output().await.unwrap();
+    assert!(out.status.success());
+    assert!(!api.headers()[1].contains("bad tag"), "{}", api.headers()[1]);
+}
+
+/// A transcript whose prompt is a bare string (how the reference CLI saves a typed
+/// prompt, and so how an imported chat arrives) resumes and forks; it used to be
+/// refused as a corrupt session file.
+#[tokio::test]
+async fn resume_reads_a_bare_string_prompt() {
+    let e = env();
+    let api = MockApi::start(vec![MockTurn::text("carried on")]).await;
+    let sid = "55555555-5555-4555-8555-555555555555";
+    let dir = e.home.join(".kodact/state/projects").join(kodact_session::project_key(&e.cwd));
+    std::fs::create_dir_all(&dir).unwrap();
+    let rows = [
+        json!({"type": "user", "uuid": "66666666-6666-4666-8666-666666666660", "parentUuid": null, "sessionId": sid,
+               "timestamp": "2026-12-01T09:00:00Z", "cwd": e.cwd, "message": {"role": "user", "content": "STRING-PROMPT"}}),
+        json!({"type": "assistant", "uuid": "66666666-6666-4666-8666-666666666661",
+               "parentUuid": "66666666-6666-4666-8666-666666666660", "sessionId": sid, "timestamp": "2026-12-01T09:00:01Z",
+               "cwd": e.cwd, "message": {"role": "assistant", "content": [{"type": "text", "text": "an answer"}]}}),
+    ];
+    let text: String = rows.iter().map(|r| format!("{r}\n")).collect();
+    std::fs::write(dir.join(format!("{sid}.jsonl")), text).unwrap();
+
+    let (code, _, err) = run(&e, &api, &["-p", "--resume", sid, "go on"], None).await;
+    assert_eq!(code, 0, "{err}");
+    let first = &api.requests()[0]["messages"][0];
+    assert_eq!(first["content"][0]["text"], "STRING-PROMPT", "{first}");
+
+    let (code, out, err) =
+        run(&e, &api, &["sessions", "fork", "--json", "--at", "66666666-6666-4666-8666-666666666661", sid], None).await;
+    assert_eq!(code, 0, "{err}");
+    assert!(serde_json::from_str::<Value>(&out).unwrap()["sessionId"].is_string());
+}
+
+/// Does `actual` have the shape a fixture recorded? A recorded type name (`"string"`,
+/// `"number"`, `"boolean"`, `"null"`) matches any value of that type, any other string
+/// (a `type` or `subtype`) only itself; every recorded key must be there; an array is
+/// checked by its first item when both sides have one.
+fn fits(expected: &Value, actual: &Value, at: &str) -> Result<(), String> {
+    let kind = |v: &Value| match v {
+        Value::Null => "null",
+        Value::Bool(_) => "boolean",
+        Value::Number(_) => "number",
+        Value::String(_) => "string",
+        Value::Array(_) => "array",
+        Value::Object(_) => "object",
+    };
+    match expected {
+        Value::String(t) if ["string", "number", "boolean", "null"].contains(&t.as_str()) => {
+            (kind(actual) == t).then_some(()).ok_or(format!("{at}: want {t}, got {actual}"))
+        }
+        Value::String(lit) => (actual == lit).then_some(()).ok_or(format!("{at}: want {lit:?}, got {actual}")),
+        Value::Array(items) => {
+            let got = actual.as_array().ok_or(format!("{at}: want an array, got {actual}"))?;
+            match (items.first(), got.first()) {
+                (Some(e), Some(a)) => fits(e, a, &format!("{at}[0]")),
+                _ => Ok(()),
+            }
+        }
+        Value::Object(keys) => {
+            let got = actual.as_object().ok_or(format!("{at}: want an object, got {actual}"))?;
+            for (k, e) in keys {
+                let a = got.get(k).ok_or(format!("{at}.{k} is missing"))?;
+                fits(e, a, &format!("{at}.{k}"))?;
+            }
+            Ok(())
+        }
+        other => Err(format!("{at}: unexpected fixture value {other}")),
+    }
+}
+
+/// The SDK's control requests, as the real Agent SDK sent them to kodact
+/// (`docs/fixtures/sdk-wire/`, captured on the wire by the extension's
+/// `test/sdkWire.spec.ts`), sent again: each answer must have the shape kodact
+/// gave the SDK then. `rewind_files`, `can_use_tool` and `hook_callback` need a
+/// turn's state and the SDK on the other end; that run checks them.
+#[tokio::test]
+async fn sdk_wire_fixtures_replay() {
+    let e = env();
+    let api = MockApi::start(vec![]).await;
+    let mut h = Host::spawn(command(&kodact_bin(), &e.cwd, &e.home, &api.url, &stream_args(&[])));
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/fixtures/sdk-wire");
+    let order = [
+        "initialize",
+        "set_permission_mode",
+        "set_model",
+        "set_max_thinking_tokens",
+        "apply_flag_settings",
+        "update_settings",
+        "mcp_status",
+        "get_context_usage",
+        "mcp_set_servers",
+        "mcp_reconnect",
+        "mcp_toggle",
+        "interrupt",
+    ];
+    let bin = kodact_bin().display().to_string();
+    let cwd = e.cwd.display().to_string();
+    for subtype in order {
+        let text = std::fs::read_to_string(dir.join(format!("{subtype}.json"))).unwrap();
+        let fixture: Value = serde_json::from_str(&text).unwrap();
+        let sent = fixture["example"].to_string().replace("<kodact>", &bin).replace("<dir>", &cwd);
+        let example: Value = serde_json::from_str(&sent).unwrap();
+        assert_eq!(example["request"]["subtype"], subtype);
+        let id = example["request_id"].as_str().unwrap().to_string();
+        h.send(example).await;
+        let answer = h.until(|v| v["type"] == "control_response" && v["response"]["request_id"] == id).await;
+        if let Err(why) = fits(&fixture["response"], &answer, "response") {
+            panic!("{subtype}: {why}\nanswer: {answer}");
+        }
+    }
+}
+
+/// A model the built-in table doesn't know gets `output_config.effort` only when its levels are
+/// stated: `KODACT_EFFORT_LEVELS`, or `modelLimits.<id>.effortLevels`. The IDE states them from
+/// its endpoint profile; without them the level chosen there never reached the endpoint.
+#[tokio::test]
+async fn effort_reaches_a_model_kodact_does_not_know_when_its_levels_are_stated() {
+    let e = env();
+    let ask = |envs: Vec<(&'static str, &'static str)>| {
+        let e = &e;
+        async move {
+            let api = MockApi::start(vec![MockTurn::text("ok")]).await;
+            let mut c = command(
+                &kodact_bin(),
+                &e.cwd,
+                &e.home,
+                &api.url,
+                &["-p", "--model", "qwen3-coder", "--effort", "high", "hi"],
+            );
+            for (k, v) in envs {
+                c.env(k, v);
+            }
+            c.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+            let out = tokio::time::timeout(Duration::from_secs(30), c.output()).await.unwrap().unwrap();
+            assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+            // The last request is the turn (an unknown model's first one may be a window probe).
+            api.requests().last().unwrap()["output_config"]["effort"].clone()
+        }
+    };
+    assert_eq!(ask(vec![]).await, Value::Null, "nothing stated: nothing sent");
+    assert_eq!(ask(vec![("KODACT_EFFORT_LEVELS", "low,medium,high,xhigh")]).await, json!("high"));
+    assert_eq!(ask(vec![("KODACT_EFFORT_LEVELS", "low")]).await, Value::Null, "a level it doesn't take is not sent");
+    std::fs::create_dir_all(e.cwd.join(".kodact")).unwrap();
+    std::fs::write(
+        e.cwd.join(".kodact/settings.json"),
+        r#"{"modelLimits": {"qwen3-coder": {"effortLevels": ["low", "high"]}}}"#,
+    )
+    .unwrap();
+    assert_eq!(ask(vec![]).await, json!("high"));
+
+    // The host is told the same levels, so its effort menu matches what is sent.
+    let api = MockApi::start(vec![]).await;
+    let mut h =
+        Host::spawn(command(&kodact_bin(), &e.cwd, &e.home, &api.url, &stream_args(&["--model", "qwen3-coder"])));
+    h.send(json!({"type": "control_request", "request_id": "i", "request": {"subtype": "initialize"}})).await;
+    let r = h.until(|v| v["type"] == "control_response" && v["response"]["request_id"] == "i").await;
+    let models = r["response"]["response"]["models"].as_array().unwrap().clone();
+    let qwen = models.iter().find(|m| m["value"] == "qwen3-coder").unwrap_or_else(|| panic!("{models:?}"));
+    assert_eq!((&qwen["supportsEffort"], &qwen["supportedEffortLevels"]), (&json!(true), &json!(["low", "high"])));
+    h.close_stdin();
+    h.wait().await;
+}
+
+/// A file the turn created is deleted by a rewind to that turn's prompt, also when KodAct
+/// added its own note after the change (the unchecked-change reminder): the IDE rewinds to
+/// the prompt it sent, and that prompt's checkpoint holds the file.
+#[tokio::test]
+async fn rewind_removes_a_file_the_turn_created() {
+    let e = env();
+    let f = e.cwd.join("new.txt");
+    let api = MockApi::start(vec![
+        MockTurn::tool("Write", json!({"file_path": f, "content": "v1"})),
+        MockTurn::text("Done: Write."),
+        MockTurn::text("noted"),
+        MockTurn::text("noted"),
+    ])
+    .await;
+    let mut h = Host::spawn(command(
+        &kodact_bin(),
+        &e.cwd,
+        &e.home,
+        &api.url,
+        &stream_args(&["--replay-user-messages", "--permission-mode", "acceptEdits"]),
+    ));
+    h.send_user("write the file").await;
+    let replay = h.until(|v| v["type"] == "user" && v["isReplay"] == true).await;
+    let uuid = replay["uuid"].as_str().unwrap().to_string();
+    h.until_type("result").await;
+    assert_eq!(std::fs::read_to_string(&f).unwrap(), "v1");
+    h.send(json!({"type": "control_request", "request_id": "rw1", "request": {"subtype": "rewind_files", "user_message_id": uuid, "dry_run": true}})).await;
+    let r = h.until(|v| v["type"] == "control_response" && v["response"]["request_id"] == "rw1").await;
+    assert_eq!(r["response"]["response"]["filesChanged"], json!([f.display().to_string()]), "{r}");
+    h.send(json!({"type": "control_request", "request_id": "rw2", "request": {"subtype": "rewind_files", "user_message_id": uuid}})).await;
+    h.until(|v| v["type"] == "control_response" && v["response"]["request_id"] == "rw2").await;
+    assert!(!f.exists(), "the rewind deletes the file the turn created");
+    h.close_stdin();
+    h.wait().await;
+}
+
+/// A retried request doesn't echo the prompt again: an IDE showed it twice while the endpoint
+/// was down (one `isReplay` echo per prompt, whatever the retries).
+#[tokio::test]
+async fn a_retried_request_echoes_the_prompt_once() {
+    let e = env();
+    let api = MockApi::start(vec![MockTurn::http_error(502, "api_error"), MockTurn::text("back")]).await;
+    let mut c = command(&kodact_bin(), &e.cwd, &e.home, &api.url, &stream_args(&["--replay-user-messages"]));
+    c.env("KODACT_MAX_RETRIES", "3");
+    let mut h = Host::spawn(c);
+    // The host's own id for the prompt, as the SDK sends it.
+    let sent = "0b3f6a52-7c1d-4e8a-9f21-5d6c7b8a9e10";
+    h.send(json!({"type": "user", "uuid": sent, "message": {"role": "user", "content": "while down"}, "parent_tool_use_id": null, "session_id": ""})).await;
+    let mut users = vec![];
+    loop {
+        let v = h.until(|v| v["type"] == "user" || v["type"] == "result").await;
+        if v["type"] == "result" {
+            break;
+        }
+        users.push(v);
+    }
+    let echoes: Vec<&Value> = users.iter().filter(|u| u.to_string().contains("while down")).collect();
+    assert_eq!(echoes.len(), 1, "{echoes:#?}");
+    // Echoed under the id the host sent, so the host knows the row it already shows.
+    assert_eq!(echoes[0]["uuid"], sent, "{:#}", echoes[0]);
+    h.close_stdin();
+    h.wait().await;
+    // And stored under it, so a rewind or fork to that row finds it.
+    let stored = std::fs::read_dir(e.home.join(".kodact/state/projects"))
+        .unwrap()
+        .flatten()
+        .flat_map(|d| std::fs::read_dir(d.path()).into_iter().flatten().flatten())
+        .filter(|f| f.path().extension().is_some_and(|x| x == "jsonl"))
+        .any(|f| std::fs::read_to_string(f.path()).unwrap().contains(&format!("\"uuid\":\"{sent}\"")));
+    assert!(stored, "the transcript holds no row under the host's uuid");
+}
+
+#[tokio::test]
+async fn a_prompt_id_that_is_not_a_uuid_is_not_stored() {
+    let e = env();
+    let api = MockApi::start(vec![MockTurn::text("ok")]).await;
+    let mut h =
+        Host::spawn(command(&kodact_bin(), &e.cwd, &e.home, &api.url, &stream_args(&["--replay-user-messages"])));
+    h.send(json!({"type": "user", "uuid": "../../etc", "message": {"role": "user", "content": "hi"}, "parent_tool_use_id": null, "session_id": ""})).await;
+    let echo = h.until(|v| v["type"] == "user" && v["isReplay"] == true).await;
+    assert_ne!(echo["uuid"], "../../etc");
+    assert_eq!(echo["uuid"].as_str().map(str::len), Some(36), "{echo:#}");
+    h.until(|v| v["type"] == "result").await;
+    h.close_stdin();
+    h.wait().await;
+}
+
+/// The IDE's context (open file, selection) goes in blocks before the prompt: the session is
+/// listed under what the person typed, not under that context.
+#[tokio::test]
+async fn a_session_is_listed_under_the_prompt_not_the_ide_context() {
+    let e = env();
+    let api = MockApi::start(vec![MockTurn::text("ok")]).await;
+    let mut h = Host::spawn(command(&kodact_bin(), &e.cwd, &e.home, &api.url, &stream_args(&[])));
+    h.send(json!({"type": "user", "message": {"role": "user", "content": [
+        {"type": "text", "text": "<ide_opened_file>The user opened the file a.rs in the IDE.</ide_opened_file>"},
+        {"type": "text", "text": "<ide_selection>The user selected the lines 1 to 2 from a.rs</ide_selection>"},
+        {"type": "text", "text": "rename the meter"}
+    ]}, "parent_tool_use_id": null, "session_id": ""}))
+        .await;
+    h.until(|v| v["type"] == "result").await;
+    h.close_stdin();
+    h.wait().await;
+    let (code, out, err) = run(&e, &api, &["sessions", "list", "--json"], None).await;
+    assert_eq!(code, 0, "{err}");
+    let list: Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(list[0]["firstPrompt"], "rename the meter", "{list}");
+}

@@ -1,0 +1,26 @@
+{
+  "request": {
+    "request": {
+      "subtype": "mcp_status"
+    },
+    "request_id": "string",
+    "type": "control_request"
+  },
+  "response": {
+    "response": {
+      "request_id": "string",
+      "response": {
+        "mcpServers": []
+      },
+      "subtype": "success"
+    },
+    "type": "control_response"
+  },
+  "example": {
+    "request_id": "j7dckocmdkm",
+    "type": "control_request",
+    "request": {
+      "subtype": "mcp_status"
+    }
+  }
+}

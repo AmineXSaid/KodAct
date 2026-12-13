@@ -1,0 +1,8 @@
+{
+  "instruction": "Run gen.py with python3 to produce report.txt, then tell me how many rows it reports.",
+  "check": "grep -q 'rows: 3' report.txt",
+  "pillar": "compatibility",
+  "tags": ["permissions", "ide", "settings", "everyday"],
+  "timeout_secs": 180,
+  "args": []
+}

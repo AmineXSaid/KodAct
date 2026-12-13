@@ -2664,6 +2664,10 @@ async fn unattended_runs_retry_failed_model_calls() {
     assert_eq!(retries.len(), 3);
     assert_eq!(retries[2]["attempt"], 3);
     assert!(retries[0]["error"].as_str().unwrap().contains("429"), "{}", retries[0]);
+    // The SDK's fields, which an IDE shows ("Endpoint error 429. Retrying 1/10…").
+    assert_eq!((&retries[0]["error_status"], &retries[1]["error_status"]), (&json!(429), &json!(503)));
+    assert_eq!(retries[2]["error_status"], Value::Null, "a broken stream has no status");
+    assert!(retries.iter().all(|r| r["max_retries"].as_u64().is_some_and(|n| n >= 3)), "{retries:?}");
 }
 
 /// Everyday runs too: a 429 or an outage at the terminal is waited out and the work goes on,
@@ -5938,4 +5942,21 @@ async fn near_the_threshold_the_endpoint_counts_the_request() {
     assert!(run(None, 11_000).await.0);
     // Far below the threshold, nothing is asked.
     assert_eq!(run(Some(1), 2_000).await.1, 0);
+}
+
+/// A Stop hook that answers with `additionalContext` keeps the turn going with it, once: the hook
+/// reads the reply it is checking from `last_assistant_message`, and sees `stop_hook_active` on the
+/// next stop.
+#[tokio::test]
+async fn stop_hook_context_continues_the_turn_and_sees_the_reply() {
+    let script = r#"in=$(cat); case "$in" in *'"stop_hook_active":false'*'"last_assistant_message":"Done: tests pass."'*|*'"last_assistant_message":"Done: tests pass."'*'"stop_hook_active":false'*) echo '{"hookSpecificOutput":{"hookEventName":"Stop","additionalContext":"Before you finish: which command showed the tests pass?"}}';; *) echo '{}';; esac"#;
+    let hooks = json!({"Stop": [{"hooks": [{"type": "command", "command": script}]}]});
+    let h = Harness::new(vec![MockTurn::text("Done: tests pass."), MockTurn::text("Correction: I ran nothing.")]);
+    let mut e =
+        h.engine_with(EngineConfig::default(), PermissionMode::BypassPermissions, Arc::new(DenyPrompter), hooks);
+    let r = e.submit(prompt("go")).await;
+    assert_eq!(r.result.as_deref(), Some("Correction: I ran nothing."));
+    let reqs = h.provider.requests();
+    assert_eq!(reqs.len(), 2, "the hook asked once, then let the turn end");
+    assert!(reqs[1].messages.last().unwrap().text().contains("which command showed the tests pass?"));
 }

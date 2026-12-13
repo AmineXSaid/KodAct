@@ -6,7 +6,7 @@ mod transcript;
 
 pub use history::{copy_history, FileHistory, RewindPlan};
 pub use store::{kodact_home, project_key, SessionStore, SessionSummary};
-pub use transcript::{Entry, LoadedSession, Transcript};
+pub use transcript::{append_title, chain_rows, Entry, LoadedSession, Transcript};
 
 #[derive(Debug, thiserror::Error)]
 pub enum SessionError {

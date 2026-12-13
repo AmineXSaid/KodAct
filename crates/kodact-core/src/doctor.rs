@@ -347,10 +347,16 @@ fn mcp_check(settings: &kodact_config::LoadedSettings, cwd: &Path) -> Check {
             }
         }
     }
-    let pending = r.skipped.iter().filter(|s| s.config.is_none()).count();
-    let mut detail = format!("{} server(s)", r.servers.len());
+    let waiting: Vec<&str> = r.skipped.iter().filter(|s| s.config.is_none()).map(|s| s.name.as_str()).collect();
+    let pending = waiting.len();
+    let names: Vec<&str> = r.servers.iter().map(|s| s.name.as_str()).collect();
+    let mut detail = if names.is_empty() {
+        "no servers configured".to_string()
+    } else {
+        format!("{} server(s): {}", names.len(), names.join(", "))
+    };
     if pending > 0 {
-        detail.push_str(&format!(", {pending} in .mcp.json waiting for approval"));
+        detail.push_str(&format!(", {pending} in .mcp.json waiting for approval: {}", waiting.join(", ")));
     }
     for w in r.warnings.iter().chain(&missing) {
         detail.push_str(&format!("; {w}"));

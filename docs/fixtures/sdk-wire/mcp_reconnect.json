@@ -1,0 +1,25 @@
+{
+  "request": {
+    "request": {
+      "serverName": "string",
+      "subtype": "mcp_reconnect"
+    },
+    "request_id": "string",
+    "type": "control_request"
+  },
+  "response": {
+    "response": {
+      "request_id": "string",
+      "subtype": "success"
+    },
+    "type": "control_response"
+  },
+  "example": {
+    "request_id": "2yg4sib9l6g",
+    "type": "control_request",
+    "request": {
+      "subtype": "mcp_reconnect",
+      "serverName": "wire"
+    }
+  }
+}

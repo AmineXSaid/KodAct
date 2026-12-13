@@ -302,6 +302,44 @@ fn default_window() -> Option<u64> {
     std::env::var("KODACT_CONTEXT_WINDOW").ok().and_then(|v| v.trim().replace('_', "").parse().ok())
 }
 
+fn effort_map() -> &'static std::sync::RwLock<std::collections::HashMap<String, &'static [&'static str]>> {
+    static M: std::sync::OnceLock<std::sync::RwLock<std::collections::HashMap<String, &'static [&'static str]>>> =
+        std::sync::OnceLock::new();
+    M.get_or_init(Default::default)
+}
+
+/// `levels` as KodAct's own level names, in KodAct's order; `None` when it names none of them.
+fn effort_subset<'a>(levels: impl IntoIterator<Item = &'a str>) -> Option<&'static [&'static str]> {
+    let wanted: Vec<String> = levels.into_iter().map(|l| l.trim().to_ascii_lowercase()).collect();
+    let subset: Vec<&'static str> = ALL_EFFORT.iter().copied().filter(|l| wanted.iter().any(|w| w == l)).collect();
+    // One small list per configured model, for the life of the process.
+    (!subset.is_empty()).then(|| &*Box::leak(subset.into_boxed_slice()))
+}
+
+/// The effort levels the user states for `id`, a model the built-in table doesn't know:
+/// `modelLimits.<id>.effortLevels`, else `KODACT_EFFORT_LEVELS` (one list for every such
+/// model, as `KODACT_CONTEXT_WINDOW` is one window). Without either, such a model gets no
+/// `output_config.effort`, which an endpoint that doesn't take it could refuse.
+fn stated_effort_levels(id: &str) -> Option<&'static [&'static str]> {
+    if let Some(levels) = effort_map().read().unwrap().get(id) {
+        return Some(levels);
+    }
+    static ENV: std::sync::OnceLock<Option<&'static [&'static str]>> = std::sync::OnceLock::new();
+    *ENV.get_or_init(|| std::env::var("KODACT_EFFORT_LEVELS").ok().and_then(|v| effort_subset(v.split(','))))
+}
+
+/// Set the effort levels the user configured for `id` (`modelLimits.<id>.effortLevels`).
+/// False when the list names none of KodAct's levels.
+pub fn configure_effort_levels<'a>(id: &str, levels: impl IntoIterator<Item = &'a str>) -> bool {
+    match effort_subset(levels) {
+        Some(l) => {
+            effort_map().write().unwrap().insert(id.to_string(), l);
+            true
+        }
+        None => false,
+    }
+}
+
 /// Set limits the user configured for `id` (they win over everything else).
 pub fn configure_limits(id: &str, l: Limits) {
     limit_map().write().unwrap().insert(id.to_string(), (l, LimitsSource::Configured));
@@ -405,6 +443,10 @@ fn info_with_fallback_window(id: &str, fallback: Option<u64>) -> ModelInfo {
     if model_info(id).is_none() {
         if let Some(w) = fallback {
             info.context_window = w;
+        }
+        // The table knows its models' levels; for any other, only what the user states.
+        if let Some(levels) = stated_effort_levels(id) {
+            info.effort_levels = levels;
         }
     }
     if let Some((l, _)) = limit_map().read().unwrap().get(id) {

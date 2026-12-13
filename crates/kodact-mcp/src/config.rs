@@ -209,6 +209,8 @@ pub enum Scope {
     Settings,
     /// `--mcp-config`.
     Flag,
+    /// Set by the host while the session runs (`mcp_set_servers`); never saved.
+    Dynamic,
 }
 
 impl Scope {
@@ -217,6 +219,7 @@ impl Scope {
             Scope::Project => "project",
             Scope::Settings => "settings",
             Scope::Flag => "flag",
+            Scope::Dynamic => "dynamic",
         }
     }
 }
