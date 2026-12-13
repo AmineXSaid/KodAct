@@ -494,6 +494,20 @@ pub fn parse<'a>(text: &'a str, cat: &'a Catalog) -> Invocation<'a> {
     if cat.mcp_prompts().iter().any(|p| p == name) {
         return Invocation::McpPrompt { name, args };
     }
+    // `/greet` for a plugin's `greeter:greet`, when it is the only one of that name: a plugin's
+    // command or skill without its plugin's name, as people type it. Two plugins with a
+    // `greet` stay unknown: the full name says which.
+    if !name.contains(':') {
+        let suffix = format!(":{}", name.to_ascii_lowercase());
+        let commands: Vec<_> = cat.commands.iter().filter(|c| c.name.to_ascii_lowercase().ends_with(&suffix)).collect();
+        let skills: Vec<_> =
+            cat.skills.iter().filter(|s| s.user_invocable && s.name.to_ascii_lowercase().ends_with(&suffix)).collect();
+        match (commands.as_slice(), skills.as_slice()) {
+            ([def], []) => return Invocation::Custom { def, args },
+            ([], [s]) => return Invocation::Skills { chain: vec![*s], args },
+            _ => {}
+        }
+    }
     // "/tmp is full" and "/package.json is stale": a path or a file name, not a command.
     if name.contains('.') || Path::new(&format!("/{name}")).exists() {
         return Invocation::NotACommand;
@@ -786,6 +800,31 @@ mod tests {
         assert_eq!(parse("/nope", &cat), Invocation::Unknown("nope"));
         assert_eq!(parse("/login", &cat), Invocation::Unknown("login"));
         assert!(matches!(parse("/PDF x", &cat), Invocation::Skills { .. }), "names match regardless of case");
+    }
+
+    #[test]
+    fn a_plugin_command_answers_to_its_short_name_when_it_is_the_only_one() {
+        let d = tempfile::tempdir().unwrap();
+        let mut cat = catalog(d.path());
+        let cmd = |n: &str| {
+            kodact_agents::commands::parse_command(
+                n,
+                "---\ndescription: x\n---\nHi $ARGUMENTS",
+                Path::new("x"),
+                "greeter",
+            )
+        };
+        cat.commands.push(cmd("greeter:greet"));
+        assert!(
+            matches!(parse("/greet bob", &cat), Invocation::Custom { def, args: "bob" } if def.name == "greeter:greet")
+        );
+        assert!(matches!(parse("/greeter:greet bob", &cat), Invocation::Custom { .. }), "the full name still works");
+        // A second plugin with a `greet`: the short name says neither.
+        cat.commands.push(cmd("hello:greet"));
+        assert_eq!(parse("/greet bob", &cat), Invocation::Unknown("greet"));
+        // An exact name wins over a plugin's.
+        cat.commands.push(cmd("greet"));
+        assert!(matches!(parse("/greet bob", &cat), Invocation::Custom { def, .. } if def.name == "greet"));
     }
 
     #[test]

@@ -925,7 +925,9 @@ A word that looks like a path (`/usr/bin/env ...`, or any name containing
 
 **Custom commands** are Markdown files in `<config>/commands/`,
 `.agents/commands/` or `.kodact/commands/` (later wins). A file in a
-subdirectory is named `dir:name`, and a plugin's command `plugin:name`.
+subdirectory is named `dir:name`, and a plugin's command `plugin:name`. A plugin's command or skill also answers to its name alone
+(`/greet` for `greeter:greet`) when no other command, skill or plugin has that name;
+with two plugins offering a `greet`, the full name says which.
 
 The optional frontmatter takes `description`, `argument-hint`,
 `allowed-tools` and `model`. For the turn the command starts, as for a

@@ -111,6 +111,12 @@ async fn commands_skills_styles_and_plugins() {
     assert!(first_user_text(&reqs[0]).contains("Say hello to Ada."));
     assert!(reqs[1].to_string().contains("Use pdftotext -layout."), "the skill body comes back as the tool result");
 
+    // Without its plugin's name, as people type it: `/hello` is `/kit:hello`, the only `hello`.
+    let api = MockApi::start(vec![MockTurn::text("ok")]).await;
+    let (code, _, err) = kodact(&e, &api.url, &["-p", "--plugin-dir", &plug, "--", "/hello Bea"]).await;
+    assert_eq!(code, 0, "{err}");
+    assert!(first_user_text(&api.requests()[0]).contains("Say hello to Bea."), "the plugin's command ran");
+
     // Local commands answer without the model; unknown ones fail with exit 1.
     let api = MockApi::start(vec![]).await;
     let (code, out, _) = kodact(&e, &api.url, &["-p", "/help"]).await;
