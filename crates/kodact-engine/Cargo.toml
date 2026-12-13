@@ -32,3 +32,5 @@ tracing.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true
+lopdf.workspace = true
+base64.workspace = true

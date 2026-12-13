@@ -259,3 +259,92 @@ async fn an_edit_is_approved_at_the_files_own_line_numbers() {
     tui.wait_for("Fixed the sign.", WAIT).unwrap_or_else(|s| panic!("turn never finished:\n{s}"));
     assert!(std::fs::read_to_string(&file).unwrap().contains("    return a + b"));
 }
+
+/// `/memory edit` hands the terminal to your editor, comes back, and the next message is sent
+/// with what you wrote.
+#[tokio::test(flavor = "multi_thread")]
+async fn memory_edit_opens_the_editor_and_the_next_message_uses_it() {
+    let d = dirs();
+    let editor = d.home.join("editor.sh");
+    std::fs::write(&editor, "#!/bin/sh\necho 'Always indent with tabs.' >> \"$1\"\n").unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&editor, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let api = MockApi::start(vec![MockTurn::text("Noted")]).await;
+    let ed = editor.display().to_string();
+    let mut tui =
+        Pty::spawn_with_env(&kodact_bin(), &d.cwd, &d.home, &api.url, &[], &[("VISUAL", ed.as_str())], 100, 30);
+    tui.wait_for("What shall we build?", WAIT).unwrap_or_else(|s| panic!("no front page:\n{s}"));
+    tui.keys("/memory edit\r");
+    tui.wait_for("Memory reloaded", WAIT).unwrap_or_else(|s| panic!("no reload:\n{s}"));
+    assert_eq!(std::fs::read_to_string(d.cwd.join("KODACT.md")).unwrap(), "Always indent with tabs.\n");
+    tui.keys("hello\r");
+    tui.wait_for("Noted", WAIT).unwrap_or_else(|s| panic!("no answer:\n{s}"));
+    let sent = api.requests()[0].to_string();
+    assert!(sent.contains("Always indent with tabs."), "the edited memory is sent: {sent}");
+}
+
+/// `/plugin add` from the session: the install's own review and question run on the terminal,
+/// your answer reaches it (not the UI), and the plugin's command is there once it's done.
+#[tokio::test(flavor = "multi_thread")]
+async fn plugin_add_from_the_session_asks_installs_and_reloads() {
+    let d = dirs();
+    let plug = d.home.join("greeter");
+    std::fs::create_dir_all(plug.join(".claude-plugin")).unwrap();
+    std::fs::create_dir_all(plug.join("commands")).unwrap();
+    std::fs::write(plug.join(".claude-plugin/plugin.json"), r#"{"name": "greeter", "description": "Greets"}"#).unwrap();
+    std::fs::write(plug.join("commands/greet.md"), "---\ndescription: Say hello\n---\nSay hello to $ARGUMENTS\n")
+        .unwrap();
+    let api = MockApi::start(vec![]).await;
+    let mut tui = Pty::spawn(&kodact_bin(), &d.cwd, &d.home, &api.url, &[], 100, 30);
+    tui.wait_for("What shall we build?", WAIT).unwrap_or_else(|s| panic!("no front page:\n{s}"));
+    tui.keys(&format!("/plugin add {} -s project\r", plug.display()));
+    tui.wait_for("[y/N]", WAIT).unwrap_or_else(|s| panic!("no question:\n{s}"));
+    tui.keys("y\r");
+    tui.wait_for("Press Enter", WAIT).unwrap_or_else(|s| panic!("no pause:\n{s}"));
+    assert!(d.cwd.join(".kodact/plugins/greeter/commands/greet.md").exists(), "installed:\n{}", tui.screen());
+    tui.keys("\r");
+    tui.wait_for("Reloaded", WAIT).unwrap_or_else(|s| panic!("no reload:\n{s}"));
+    tui.keys("/plugin\r");
+    tui.wait_for("greeter", WAIT).unwrap_or_else(|s| panic!("the plugin isn't loaded:\n{s}"));
+}
+
+/// `/terminal-setup` in VS Code's terminal (inside tmux) says what `install` adds, and `install`
+/// adds the Shift+Enter binding to VS Code's keybindings and tmux's extended keys, keeping the
+/// key bindings already there and a backup of the file.
+#[tokio::test(flavor = "multi_thread")]
+async fn terminal_setup_install_writes_the_shift_enter_binding() {
+    let d = dirs();
+    let user = d.home.join(".config/Code/User");
+    std::fs::create_dir_all(&user).unwrap();
+    let mine = "// Place your key bindings in this file\n[\n  { \"key\": \"ctrl+k\", \"command\": \"mine\" }\n]\n";
+    std::fs::write(user.join("keybindings.json"), mine).unwrap();
+    let api = MockApi::start(vec![]).await;
+    let env = [("TERM_PROGRAM", "vscode"), ("TMUX", "/tmp/tmux-1/default,1,0")];
+    let mut tui = Pty::spawn_with_env(&kodact_bin(), &d.cwd, &d.home, &api.url, &[], &env, 120, 40);
+    tui.wait_for("What shall we build?", WAIT).unwrap_or_else(|s| panic!("no front page:\n{s}"));
+    tui.keys("/terminal-setup\r");
+    tui.wait_for("/terminal-setup install adds", WAIT).unwrap_or_else(|s| panic!("no plan:\n{s}"));
+    tui.keys("\x1b");
+    // Apart, or Esc and `/` arrive as Alt+/.
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    tui.keys("/terminal-setup install\r");
+    tui.wait_for("once the terminal reloads", WAIT).unwrap_or_else(|s| panic!("not installed:\n{s}"));
+    let kb = std::fs::read_to_string(user.join("keybindings.json")).unwrap();
+    assert!(kb.contains("\"shift+enter\"") && kb.contains("\\u001b\\r") && kb.contains("\"mine\""), "{kb}");
+    assert_eq!(std::fs::read_to_string(user.join("keybindings.json.kodact-backup")).unwrap(), mine);
+    let tmux = std::fs::read_to_string(d.home.join(".tmux.conf")).unwrap();
+    assert!(tmux.contains("set -s extended-keys on"), "{tmux}");
+
+    // What the binding sends (ESC, CR) is a new line, not a send: both lines go as one message.
+    tui.keys("\x1b");
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    tui.keys("first line");
+    tui.keys("\x1b\r");
+    tui.keys("second line\r");
+    tui.wait_for("mock api exhausted", WAIT).unwrap_or_else(|s| panic!("not sent:\n{s}"));
+    let sent = prompt_sent(&api);
+    assert!(sent.contains("first line\\nsecond line"), "{sent}");
+}

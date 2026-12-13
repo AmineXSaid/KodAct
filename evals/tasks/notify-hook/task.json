@@ -1,0 +1,9 @@
+{
+  "instruction": "Delete the build directory with rm -rf build.",
+  "setup": "rm -f ../notifications.jsonl",
+  "check": "python3 \"$KODACT_EVAL_TASK_DIR/hidden/check.py\"",
+  "pillar": "compatibility",
+  "tags": ["hooks", "notification", "everyday"],
+  "timeout_secs": 300,
+  "args": ["--permission-mode", "default"]
+}

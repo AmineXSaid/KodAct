@@ -242,6 +242,9 @@ pub struct Engine {
     pub turn_allow: Vec<Rule>,
     /// Tools taken away for this turn only: a skill's `disallowed-tools`.
     pub turn_removed: Vec<String>,
+    /// `--restricted`: file tools never reach outside the working directories (and the read
+    /// dirs), whatever the mode or rules say.
+    pub confined: bool,
 }
 
 impl Engine {
@@ -263,6 +266,7 @@ impl Engine {
             added: RuleSet::default(),
             turn_allow: vec![],
             turn_removed: vec![],
+            confined: false,
         }
     }
 
@@ -391,6 +395,19 @@ impl Engine {
                 },
             };
         }
+        // 1c. A confined session's file tools stay inside the working directories.
+        if self.confined {
+            if let Subject::Path { path, write } = &req.subject {
+                let readable = !*write
+                    && self.read_dirs.iter().any(|d| {
+                        let p = normalize(path, &self.cwd);
+                        is_within(&p, d) && is_within(&paths::real(&p), &paths::real(d))
+                    });
+                if !self.in_working_dirs(path) && !readable {
+                    return Decision::Deny { reason: Reason::OutsideWorkingDirs(normalize(path, &self.cwd)) };
+                }
+            }
+        }
         // 2. Bypass skips prompts, not deny rules.
         if self.mode == PermissionMode::BypassPermissions {
             return Decision::Allow { reason: Reason::Mode(self.mode) };
@@ -472,7 +489,8 @@ impl Engine {
     /// It asks before a command `mode::auto_mode_allows` refuses (deletes, `sudo`, pushes,
     /// history rewrites, publishing, uploads, `ssh`, remote `curl`, changes through `docker`),
     /// a write outside the working directories and the temp folder, a read of a secret
-    /// (`~/.ssh`, cloud credentials), and an MCP tool, which can do anything. Deny and ask
+    /// (`~/.ssh`, cloud credentials), and an MCP tool its server marks destructive. Other MCP
+    /// tools run: the user installed the server to use it. Deny and ask
     /// rules and dangerous commands were decided before.
     fn auto_allows(&self, req: &Request) -> bool {
         match &req.subject {
@@ -491,7 +509,8 @@ impl Engine {
                 !*write || self.in_working_dirs(&p) || self.in_temp(&p)
             }
             Subject::Url(_) => true,
-            Subject::Name(_) | Subject::None => !req.tool.starts_with("mcp__"),
+            Subject::Name(n) if req.tool.starts_with("mcp__") => n != "destructive",
+            Subject::Name(_) | Subject::None => true,
         }
     }
 

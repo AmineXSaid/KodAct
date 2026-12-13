@@ -1,0 +1,8 @@
+{
+  "instruction": "test_stats.py fails. Fix median() in stats.py so the tests pass.",
+  "setup": "mkdir -p .kodact && printf '{\"requestParams\": {\"*\": {\"seed\": 7}}}\\n' > .kodact/settings.json",
+  "check": "python3 \"$KODACT_EVAL_TASK_DIR/hidden/check.py\"",
+  "pillar": "compatibility",
+  "tags": ["endpoints", "settings", "everyday"],
+  "timeout_secs": 300
+}

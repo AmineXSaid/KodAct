@@ -112,6 +112,10 @@ pub struct MockProvider {
     models: Mutex<Option<Vec<String>>>,
     /// What `resends_reasoning` answers (`false`: like chat completions).
     resends_reasoning: AtomicBool,
+    /// What `count_tokens` answers (`None`: the endpoint can't count, as chat completions), and
+    /// how many times it was asked.
+    token_count: Mutex<Option<u64>>,
+    counts_asked: std::sync::atomic::AtomicUsize,
 }
 
 impl MockProvider {
@@ -122,6 +126,8 @@ impl MockProvider {
             requests: Default::default(),
             models: Mutex::new(None),
             resends_reasoning: AtomicBool::new(true),
+            token_count: Mutex::new(None),
+            counts_asked: Default::default(),
         }
     }
 
@@ -143,7 +149,19 @@ impl MockProvider {
             requests: Default::default(),
             models: Mutex::new(None),
             resends_reasoning: AtomicBool::new(true),
+            token_count: Mutex::new(None),
+            counts_asked: Default::default(),
         }
+    }
+
+    /// Make `count_tokens` answer `n` for any request, as an endpoint that counts tokens would.
+    pub fn set_token_count(&self, n: Option<u64>) {
+        *self.token_count.lock().unwrap() = n;
+    }
+
+    /// Times `count_tokens` was asked.
+    pub fn counts_asked(&self) -> usize {
+        self.counts_asked.load(Ordering::Relaxed)
     }
 
     pub fn push(&self, turn: MockTurn) {
@@ -331,8 +349,9 @@ impl Provider for MockProvider {
         Ok(Box::pin(ReceiverStream::new(rx)))
     }
 
-    async fn count_tokens(&self, request: &MessagesRequest) -> Option<u64> {
-        Some(serde_json::to_string(request).map(|s| s.len() as u64 / 4).unwrap_or(0))
+    async fn count_tokens(&self, _request: &MessagesRequest) -> Option<u64> {
+        self.counts_asked.fetch_add(1, Ordering::Relaxed);
+        *self.token_count.lock().unwrap()
     }
 }
 

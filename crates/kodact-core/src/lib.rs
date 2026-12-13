@@ -15,6 +15,7 @@ pub mod rules;
 pub mod schedule;
 pub mod schedule_tools;
 pub mod subtask;
+pub mod suggest;
 pub mod view;
 pub mod web;
 
@@ -75,8 +76,6 @@ pub struct LaunchOptions {
     /// `--thinking disabled` (0) or `--max-thinking-tokens`: the session's thinking budget,
     /// ahead of `KODACT_MAX_THINKING_TOKENS` and `alwaysThinkingEnabled`.
     pub max_thinking_tokens: Option<u32>,
-    /// Hooks the stream-json host registers in `initialize`, shared by every engine.
-    pub host_hooks: kodact_hooks::HostHooks,
     pub permission_mode: Option<String>,
     pub dangerously_skip_permissions: bool,
     pub allow_dangerously_skip_permissions: bool,
@@ -106,6 +105,15 @@ pub struct LaunchOptions {
     pub no_session_persistence: bool,
     /// `--bare` / `--safe-mode`: no hooks, no memory files.
     pub bare: bool,
+    /// `--disable-slash-commands`: no skills and no custom commands (built-in commands stay).
+    pub disable_slash_commands: bool,
+    /// `-n/--name`: the session's name, shown in the session list and the terminal title.
+    pub name: Option<String>,
+    /// `--restricted`: for evaluation harnesses. No tools that run commands or code and no
+    /// WebFetch (unless `--tools` names them), file tools confined to the working directories,
+    /// only managed settings and `--settings`, only `--mcp-config` servers, no skill or command
+    /// shell lines, and no bypassPermissions.
+    pub restricted: bool,
     /// The terminal UI's defaults: the model's reasoning carried (`carryReasoning`) and the
     /// `constraints`, `clock` and `thinkingTimeBox` nudges on, unless the environment or the
     /// settings say otherwise. `-p` and the line REPL keep the measured defaults.
@@ -137,8 +145,33 @@ pub struct LaunchOptions {
     pub store_root: Option<PathBuf>,
 }
 
-/// WebFetch (always) and WebSearch (when the provider can search), backed by a small model.
-fn web_tools(provider: &Arc<dyn Provider>, settings: &LoadedSettings, model: &str) -> Vec<Arc<dyn kodact_tools::Tool>> {
+/// WebFetch (always) and WebSearch, backed by a small model. WebSearch goes through the
+/// provider's web-search server tool on the Messages API, and through a search KodAct runs
+/// itself on an OpenAI-compatible endpoint (`webSearch.provider`: `server`, `brave`, `tavily`,
+/// `searxng`, `duckduckgo` or `off`).
+fn web_tools(
+    provider: &Arc<dyn Provider>,
+    settings: &LoadedSettings,
+    model: &str,
+    warnings: &mut Vec<String>,
+) -> Vec<Arc<dyn kodact_tools::Tool>> {
+    let named = settings.str("/webSearch/provider").map(str::to_ascii_lowercase);
+    let server = match named.as_deref() {
+        Some("server") => true,
+        Some(_) => false,
+        None => provider.name() != "openai",
+    };
+    let searcher = match named.as_deref() {
+        Some("server") | Some("off") => None,
+        _ if server => None,
+        named => match kodact_tools::builtin::Searcher::choose(named, settings.str("/webSearch/url"), env_nonempty) {
+            Ok(s) => Some(s),
+            Err(e) => {
+                warnings.push(format!("WebSearch is off: {e}"));
+                None
+            }
+        },
+    };
     let backend = Arc::new(web::ProviderWeb {
         provider: provider.clone(),
         // An OpenAI-compatible endpoint may not serve the default small model: use the session's.
@@ -147,8 +180,9 @@ fn web_tools(provider: &Arc<dyn Provider>, settings: &LoadedSettings, model: &st
             None if provider.name() == "openai" => model.to_string(),
             None => kodact_api::models::SMALL_FAST_MODEL.to_string(),
         },
-        search: provider.name() != "openai",
+        search: server,
         search_tool: settings.str("/webSearch/toolType").unwrap_or("web_search_20250305").to_string(),
+        searcher,
     });
     let mut out: Vec<Arc<dyn kodact_tools::Tool>> =
         vec![Arc::new(kodact_tools::builtin::WebFetch::new(Some(backend.clone())))];
@@ -176,7 +210,7 @@ fn enter_worktree(cwd: &Path, name: &str, session_id: Option<&str>) -> Result<Wo
         }
         n => n.to_string(),
     };
-    if !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_' || c == '.') || name.starts_with('.') {
+    if !kodact_tools::builtin::valid_worktree_name(&name) {
         return Err(CoreError::Config(format!("--worktree name {name:?}: use letters, digits, '-', '_' and '.'")));
     }
     let path = root.join(".kodact").join("worktrees").join(&name);
@@ -188,11 +222,18 @@ fn enter_worktree(cwd: &Path, name: &str, session_id: Option<&str>) -> Result<Wo
     Ok(Worktree { name, path: kodact_platform::path::canonicalize(&path).unwrap_or(path), main_repo: root })
 }
 
+/// The tools `--restricted` takes away: those that run commands or code, and WebFetch.
+const RESTRICTED_TOOLS: [&str; 4] = ["Bash", "BashOutput", "KillShell", "WebFetch"];
+
 /// Load the session's settings the way [`build_session`] does.
 fn session_settings(opts: &LaunchOptions, cwd: &Path) -> LoadedSettings {
     let mut sopts = SettingsOptions::new(cwd);
     if let Some(s) = &opts.setting_sources {
         sopts.sources = s.clone();
+    }
+    if opts.restricted {
+        // Managed settings always load; of the rest, only what the command line gave.
+        sopts.sources.retain(|s| *s == SettingSource::Flag);
     }
     sopts.flag = opts.settings.clone();
     load_settings(&sopts)
@@ -229,10 +270,21 @@ pub fn resolve_mcp(opts: &LaunchOptions) -> kodact_mcp::Resolved {
     let mut configs: Vec<String> =
         session_plugins(opts, &settings, &cwd, &mut vec![]).iter().filter_map(|p| p.mcp_config()).collect();
     configs.extend(opts.mcp_configs.iter().cloned());
-    kodact_mcp::resolve(&settings, &cwd, &configs, opts.strict_mcp_config || opts.bare)
+    kodact_mcp::resolve(&settings, &cwd, &configs, opts.strict_mcp_config || opts.bare || opts.restricted)
 }
 
 /// `--plugin-dir` plus the `pluginDirs` setting (relative to the project). None in `--bare`.
+/// The sub-agents a session in `cwd` can use (`kodact agents`), as it would load them: built-in,
+/// then user, project and plugin agents, a later one replacing an earlier one of the same name.
+/// Also the warnings for agent files that don't parse.
+pub fn session_agents(cwd: &Path) -> (Vec<kodact_agents::AgentDef>, Vec<String>) {
+    let settings = kodact_config::load_settings(&kodact_config::SettingsOptions::new(cwd));
+    let mut warnings = vec![];
+    let plugins = session_plugins(&LaunchOptions::default(), &settings, cwd, &mut warnings);
+    let agents = kodact_agents::load_agents(cwd, &plugins, &[], &mut warnings);
+    (agents, warnings)
+}
+
 fn session_plugins(
     opts: &LaunchOptions,
     settings: &LoadedSettings,
@@ -733,6 +785,24 @@ fn apply_model_limits(s: &LoadedSettings) -> Vec<String> {
     warnings
 }
 
+/// `requestParams`: `{"<model id, prefix/* or *>": {"reasoning_budget": 16384}}`, fields added to
+/// every request to an OpenAI-compatible endpoint for that model. Returns warnings for entries
+/// that can't be used.
+fn apply_request_params(s: &LoadedSettings) -> Vec<String> {
+    let mut warnings = vec![];
+    let mut entries = vec![];
+    if let Some(m) = s.get("/requestParams").and_then(Value::as_object) {
+        for (pattern, v) in m {
+            match v.as_object() {
+                Some(fields) => entries.push((pattern.clone(), fields.clone())),
+                None => warnings.push(format!("requestParams.{pattern}: set an object of request fields")),
+            }
+        }
+    }
+    warnings.extend(kodact_api::request_params::configure(entries));
+    warnings
+}
+
 /// How [`unknown_model_notice`] starts, so `/doctor` can tell it apart.
 pub const UNKNOWN_MODEL_PREFIX: &str = "KodAct doesn't know the model ";
 
@@ -898,8 +968,15 @@ pub fn build_session(
 
     // Plugins, commands, skills and output styles (M5).
     let plugins = session_plugins(&opts, &settings, &cwd, &mut warnings);
-    let commands = if opts.bare { vec![] } else { kodact_agents::load_commands(&cwd, &plugins, &mut warnings) };
-    let mut skills = if opts.bare { vec![] } else { kodact_agents::load_skills(&cwd, &plugins, &mut warnings) };
+    let no_custom = opts.bare || opts.disable_slash_commands;
+    let mut commands = if no_custom { vec![] } else { kodact_agents::load_commands(&cwd, &plugins, &mut warnings) };
+    if opts.restricted {
+        // A command's ``!`command` `` lines run only with its allowed-tools' leave: none here.
+        for c in &mut commands {
+            c.allowed_tools.clear();
+        }
+    }
+    let mut skills = if no_custom { vec![] } else { kodact_agents::load_skills(&cwd, &plugins, &mut warnings) };
     apply_skill_settings(&mut skills, &settings);
     let styles = kodact_agents::load_styles(&cwd, &plugins, &mut warnings);
     let style_name = settings.str("/outputStyle").unwrap_or("default").to_string();
@@ -955,7 +1032,14 @@ pub fn build_session(
             }
         },
         Resume::Id(id) => {
-            let path = store.find(id)?;
+            // An id, or a session's name (`--name`, `/rename`).
+            let path = if kodact_session::validate_session_id(id).is_ok() {
+                store.find(id)?
+            } else {
+                store.find_named(&cwd, id).map(|s| s.path).ok_or_else(|| {
+                    CoreError::Config(format!("no session named {id:?} here; `kodact --resume` lists them"))
+                })?
+            };
             let loaded = LoadedSession::load(&path, None)?;
             // Its file and tools belong to its own directory; writing it from here
             // would split it into two files with the same id.
@@ -1029,6 +1113,11 @@ pub fn build_session(
         kodact_agents::skills::add_dir_skills(&mut skills, &ordered, &mut warnings);
         apply_skill_settings(&mut skills, &settings);
     }
+    if opts.restricted {
+        for s in &mut skills {
+            s.no_shell = true;
+        }
+    }
     add_dirs.sort();
     add_dirs.dedup();
     if !add_dirs.is_empty() {
@@ -1050,6 +1139,9 @@ pub fn build_session(
     let bypass_disabled =
         settings.managed().and_then(|m| m.pointer("/permissions/disableBypassPermissionsMode")).and_then(Value::as_str)
             == Some("disable");
+    if mode == PermissionMode::BypassPermissions && opts.restricted {
+        return Err(CoreError::Config("--restricted refuses bypassPermissions".into()));
+    }
     if mode == PermissionMode::BypassPermissions && bypass_disabled {
         warnings.push("bypassPermissions is disabled by managed settings; using default mode.".into());
         mode = PermissionMode::Default;
@@ -1064,6 +1156,7 @@ pub fn build_session(
     let (rules, rule_errors): (RuleSet, _) = RuleSet::from_strings(&allow, &ask, &deny);
     warnings.extend(rule_errors.iter().map(|e| e.to_string()));
     let mut permissions = kodact_permissions::Engine::new(mode, rules, &cwd, &add_dirs);
+    permissions.confined = opts.restricted;
     // Output too long for a tool result is saved here, and may be read back without a prompt.
     let spill_dir = kodact_config::cache_dir().join("tool-output").join(&session_id);
     permissions.add_read_dir(&spill_dir);
@@ -1090,14 +1183,31 @@ pub fn build_session(
         memory_tool(&settings, "KODACT_NOTES", "/tools/notes"),
         checkpoints,
     );
-    let web_tools = web_tools(&provider, &settings, &session_model(&opts, &settings));
+    // The task tools in place of TodoWrite: by setting, or when `--tools` names one of them
+    // (a script or host written for the reference CLI's task tools).
+    let named_tasks = opts.tools.as_ref().is_some_and(|l| {
+        l.iter()
+            .flat_map(|s| kodact_permissions::split_rule_list(s))
+            .any(|n| kodact_tools::builtin::TASK_TOOLS.contains(&n.as_str()))
+    });
+    let task_tools = named_tasks || memory_tool(&settings, "KODACT_TASKS", "/tools/tasks");
+    kodact_tools::builtin::set_task_tools(&mut tools, task_tools);
+    let web_tools = web_tools(&provider, &settings, &session_model(&opts, &settings), &mut warnings);
     for t in &web_tools {
         tools.register(t.clone());
     }
     // The Skill tool reaches the session (sub-agents, hooks, files) once it exists.
     let skill_links: Arc<std::sync::OnceLock<kodact_agents::skills::SkillLinks>> = Default::default();
-    if skills.iter().any(|s| s.model_invocable) {
-        tools.register(Arc::new(kodact_agents::SkillTool::with_links(skills.clone(), skill_links.clone())));
+    // Your commands too, as the reference CLI offers them (its SlashCommand tool became Skill):
+    // the model can run `/review` itself when the task calls for it. A skill of the same name wins.
+    let mut model_skills = skills.clone();
+    for c in commands.iter().filter(|c| c.model_invocable && !c.description.is_empty()) {
+        if !model_skills.iter().any(|s| s.name == c.name) {
+            model_skills.push(c.as_skill());
+        }
+    }
+    if model_skills.iter().any(|s| s.model_invocable) {
+        tools.register(Arc::new(kodact_agents::SkillTool::with_links(model_skills, skill_links.clone())));
     }
     // Scheduled prompts (C19), unless KODACT_DISABLE_CRON is set.
     let scheduler = (!schedule::disabled()).then(|| {
@@ -1132,12 +1242,28 @@ pub fn build_session(
     }
     let autonomous = opts.autonomous || settings.bool("/autonomous") == Some(true);
     let mut removed = removed_tools(&opts.disallowed_tools);
+    if opts.restricted {
+        // Kept only when `--tools` names it.
+        let named: Vec<String> =
+            opts.tools.iter().flatten().flat_map(|s| kodact_permissions::split_rule_list(s)).collect();
+        for t in RESTRICTED_TOOLS {
+            if !named.iter().any(|n| n == t) {
+                removed.push(t.to_string());
+            }
+        }
+    }
     if autonomous {
         // Nobody answers questions or approves plans in an unattended run.
         removed.extend(["AskUserQuestion", "EnterPlanMode", "ExitPlanMode"].map(String::from));
         // Nor does anyone come back later: a task scheduled for after the run never runs, and a
         // wake-up waits out the clock (rstan-to-pystan, 2026-11-17: one ScheduleWakeup, then the time limit).
         removed.extend(["CronCreate", "CronList", "CronDelete", "ScheduleWakeup"].map(String::from));
+        // And the work must land in the checkout the run was given, not in a worktree beside it.
+        removed.extend(["EnterWorktree", "ExitWorktree"].map(String::from));
+    }
+    if !kodact_git::is_repo(&cwd) {
+        // Outside a repository they can only refuse: not worth their place in every request.
+        removed.extend(["EnterWorktree", "ExitWorktree"].map(String::from));
     }
     tools.retain(|n| !removed.iter().any(|r| Rule::parse(r).map(|rule| rule.covers_tool(n)).unwrap_or(false)));
 
@@ -1209,7 +1335,6 @@ pub fn build_session(
     );
     hooks.disabled = opts.bare || settings.bool("/disableAllHooks") == Some(true);
     hooks.shell = Some(shell.clone());
-    hooks.host = opts.host_hooks.clone();
     if let Some(agent) = &main_agent {
         if let Some(allowed) = &agent.tools {
             tools.retain(|n| allowed.iter().any(|a| a == n));
@@ -1225,6 +1350,7 @@ pub fn build_session(
         None => settings.get("/autoCompactWindow").and_then(Value::as_u64),
     };
     warnings.extend(apply_model_limits(&settings));
+    warnings.extend(apply_request_params(&settings));
     // Limits this endpoint stated by refusing a request in an earlier session: the endpoint's own
     // word, below modelLimits. Only for the endpoint KodAct itself connects to.
     if opts.provider.is_none() {
@@ -1270,6 +1396,7 @@ pub fn build_session(
         autonomous,
         short: short_prompt(&settings),
         todo_tracking: nudge_config.todo_tracking,
+        task_tools,
         env: env_info,
     };
     let sp_opts = prompt.options();
@@ -1401,6 +1528,9 @@ pub fn build_session(
         system,
     };
     let mut engine = Engine::new(cfg, parts)?;
+    if let Some(name) = opts.name.as_deref().map(str::trim).filter(|n| !n.is_empty()) {
+        engine.transcript().set_title(name);
+    }
     let _ = agent_rt.parent.set(kodact_agents::ParentLink {
         handle: engine.handle(),
         prompter: engine.prompter(),

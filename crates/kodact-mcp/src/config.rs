@@ -33,9 +33,24 @@ pub const DISABLED: &str = "disabled";
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum ServerConfig {
-    Stdio { command: String, args: Vec<String>, env: BTreeMap<String, String> },
-    Http { url: String, headers: BTreeMap<String, String> },
-    Sse { url: String, headers: BTreeMap<String, String> },
+    Stdio {
+        command: String,
+        args: Vec<String>,
+        env: BTreeMap<String, String>,
+    },
+    Http {
+        url: String,
+        headers: BTreeMap<String, String>,
+    },
+    Sse {
+        url: String,
+        headers: BTreeMap<String, String>,
+    },
+    /// A server running inside the SDK host (`{"type": "sdk", "name": ...}`): its messages go
+    /// through the host as `mcp_message` control requests.
+    Sdk {
+        name: String,
+    },
 }
 
 impl ServerConfig {
@@ -44,6 +59,7 @@ impl ServerConfig {
             ServerConfig::Stdio { .. } => "stdio",
             ServerConfig::Http { .. } => "http",
             ServerConfig::Sse { .. } => "sse",
+            ServerConfig::Sdk { .. } => "sdk",
         }
     }
 
@@ -64,6 +80,7 @@ impl ServerConfig {
                 }
                 v
             }
+            ServerConfig::Sdk { name } => json!({"type": "sdk", "name": name}),
         }
     }
 
@@ -80,6 +97,7 @@ impl ServerConfig {
             }
             ServerConfig::Http { url, .. } => format!("{url} (http)"),
             ServerConfig::Sse { url, .. } => format!("{url} (sse)"),
+            ServerConfig::Sdk { name } => format!("{name} (in the SDK host)"),
         }
     }
 
@@ -97,6 +115,7 @@ impl ServerConfig {
             },
             ServerConfig::Http { url, headers } => ServerConfig::Http { url: x(url)?, headers: map(headers)? },
             ServerConfig::Sse { url, headers } => ServerConfig::Sse { url: x(url)?, headers: map(headers)? },
+            ServerConfig::Sdk { name } => ServerConfig::Sdk { name: name.clone() },
         })
     }
 }
@@ -136,6 +155,10 @@ fn string_map(v: Option<&Value>) -> BTreeMap<String, String> {
 pub fn parse_server(v: &Value) -> Result<ServerConfig, String> {
     let kind = v.get("type").and_then(Value::as_str);
     let url = v.get("url").and_then(Value::as_str);
+    if kind == Some("sdk") {
+        let name = v.get("name").and_then(Value::as_str).ok_or("\"name\" is required")?;
+        return Ok(ServerConfig::Sdk { name: name.into() });
+    }
     match (kind, url) {
         (Some("http") | Some("streamable-http") | Some("streamableHttp"), Some(u)) | (None, Some(u)) => {
             Ok(ServerConfig::Http { url: u.into(), headers: string_map(v.get("headers")) })
@@ -151,7 +174,7 @@ pub fn parse_server(v: &Value) -> Result<ServerConfig, String> {
                 .unwrap_or_default();
             Ok(ServerConfig::Stdio { command: command.into(), args, env: string_map(v.get("env")) })
         }
-        (Some(other), _) => Err(format!("unknown transport type {other:?} (expected stdio, http or sse)")),
+        (Some(other), _) => Err(format!("unknown transport type {other:?} (expected stdio, http, sse or sdk)")),
     }
 }
 

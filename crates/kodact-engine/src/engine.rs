@@ -404,12 +404,17 @@ pub struct EngineConfig {
     pub nudges: crate::nudges::NudgeConfig,
 }
 
+/// How long the compaction check waits for the endpoint to count a request's tokens.
+const COUNT_WAIT: Duration = Duration::from_secs(5);
+
 /// The output cap after a `max_tokens` stop (capped by the model).
 pub const ESCALATED_OUTPUT_TOKENS: u32 = 64_000;
 /// Times one turn may continue a reply cut off by `max_tokens`.
 const MAX_CONTINUATIONS: u32 = 3;
 /// Reasoning-only cut-offs in a row, with no tool call between them, that get [`ACT_PROMPT`]. A
 /// tool call resets the count; past it the model is not making progress and the turn may end.
+/// Times a `--json-schema` reply that doesn't fit is sent back before the run fails.
+const MAX_SCHEMA_RETRIES: u32 = 2;
 const MAX_REASONING_CUTOFFS: u32 = 3;
 const CONTINUE_PROMPT: &str = "<system-reminder>\nYour reply was cut off by the output token limit. Continue \
                                exactly where it stopped: no apology, no recap, and do not repeat what you already \
@@ -541,6 +546,8 @@ pub struct Runtime {
 /// A cloneable handle for controlling a running engine (interrupt, mode, model).
 #[derive(Clone)]
 pub struct EngineHandle {
+    /// Where notices go (a command running beside the turn tells the person something now).
+    sink: Arc<dyn EventSink>,
     /// The session's provider, to tell whether a model shorthand can be served.
     provider: Arc<dyn Provider>,
     /// The models the session's endpoints list, once the listing came (`set_known_models`).
@@ -626,6 +633,11 @@ impl Drop for AgentRegistration {
 }
 
 impl EngineHandle {
+    /// Show the person a notice now.
+    pub fn notice(&self, level: NoticeLevel, text: impl Into<String>) {
+        self.sink.emit(EngineEvent::Notice { level, text: text.into() });
+    }
+
     /// Register a running Task agent under its Task call's `tool_use_id`. The returned
     /// token fires when the user stops it; the entry goes when the registration drops.
     pub fn register_agent(&self, id: &str) -> AgentRegistration {
@@ -961,6 +973,8 @@ pub struct Engine {
     handle: EngineHandle,
     system: Vec<SystemBlock>,
     session_started: bool,
+    /// Where EnterWorktree / ExitWorktree asked the session to move (the driver moves it).
+    pending_move: Option<std::path::PathBuf>,
     /// Memory and environment context, re-attached after compaction.
     session_context: Option<String>,
     /// The person's requests from the parts of the conversation compaction replaced, oldest
@@ -1146,6 +1160,7 @@ impl Engine {
             turn_running: Default::default(),
             turn_restore: Default::default(),
             skills_loaded: Default::default(),
+            sink: parts.sink.clone(),
         };
         let mut tools = parts.tools;
         if cfg.autonomous && !cfg.is_subagent {
@@ -1171,7 +1186,16 @@ impl Engine {
             tools,
             tool_ctx,
             permissions,
-            hooks: parts.hooks,
+            hooks: {
+                // Hook activity reaches hosts as `hook_started` / `hook_response` system lines
+                // (shown with --include-hook-events).
+                let sink = parts.sink.clone();
+                let mut hooks = parts.hooks;
+                hooks.observer = kodact_hooks::ObserverSlot(Some(Arc::new(move |subtype: &str, data: Value| {
+                    sink.emit(EngineEvent::System { subtype: subtype.into(), data })
+                })));
+                hooks
+            },
             prompter: parts.prompter,
             prompt_lock,
             sink: parts.sink,
@@ -1189,6 +1213,7 @@ impl Engine {
             handle,
             system: parts.system,
             session_started: false,
+            pending_move: None,
             session_context,
             verify: Default::default(),
             guard: Default::default(),
@@ -1315,7 +1340,7 @@ impl Engine {
     fn deliver_steers(&mut self) {
         for steer in self.handle.take_steers() {
             let mut blocks = steer.content.clone().into_blocks();
-            blocks.insert(0, ContentBlock::text(STEER_REMINDER));
+            blocks.insert(0, ContentBlock::text(self.plan_words(STEER_REMINDER)));
             let msg = Message::user(blocks);
             self.push_user(msg, false, None, false);
             // The host's own id and words, so it can tell which of its messages landed.
@@ -1327,6 +1352,11 @@ impl Engine {
     }
 
     /// Tell the model something with the next prompt (a system reminder).
+    /// The directory EnterWorktree or ExitWorktree asked the session to move to, taken once.
+    pub fn take_pending_move(&mut self) -> Option<std::path::PathBuf> {
+        self.pending_move.take()
+    }
+
     pub fn remind(&mut self, text: impl Into<String>) {
         self.reminders.push(text.into());
     }
@@ -1374,15 +1404,16 @@ impl Engine {
     }
 
     /// The reply cap before any raise for the turn. The user's (`KODACT_MAX_OUTPUT_TOKENS`) when
-    /// set; otherwise the model's own reply limit where the user (`modelLimits`) or its endpoint
-    /// (its model list, LiteLLM's `/model/info`, a refusal) stated one; otherwise the default.
-    /// The default is a guess for a model nothing says anything about, and the table's models
-    /// keep it, as the reference CLI does. A stated limit is the model's word: below the default
-    /// every request would be refused, above it a reply was cut off for nothing.
+    /// set; otherwise the model's own reply limit: the one the user (`modelLimits`) or its
+    /// endpoint (its model list, LiteLLM's `/model/info`, a refusal) stated, else the built-in
+    /// table's, else a quarter of its window ([`kodact_api::models::guessed_max_output`]). Never
+    /// a fixed figure: a fixed 32,000 cut a large model's replies (and its reasoning) short for
+    /// nothing. A cap is a ceiling, and each request is fitted to the room its window has left.
     fn base_output_cap(&self, model: &str) -> u32 {
-        match kodact_api::models::stated_max_output(model) {
-            Some(n) if self.cfg.escalate_output => n,
-            _ => self.cfg.max_output_tokens,
+        if self.cfg.escalate_output {
+            kodact_api::models::model_info_or_default(model).max_output
+        } else {
+            self.cfg.max_output_tokens
         }
     }
 
@@ -1414,6 +1445,11 @@ impl Engine {
 
     pub fn history(&self) -> &Arc<FileHistory> {
         &self.shared.history
+    }
+
+    /// Tell Notification hooks the session waits for the person's next prompt.
+    pub fn notify_idle(&self) {
+        crate::exec::notify(&self.shared, "idle_prompt", "KodAct is waiting for your input".into());
     }
 
     pub fn hooks(&self) -> &HookRunner {
@@ -1601,10 +1637,10 @@ impl Engine {
                 )
             })
             .collect();
-        Some(format!(
+        Some(self.plan_words(&format!(
             "Your task list (TodoWrite) at the time of compaction. Keep it up to date as you continue:\n{}",
             lines.join("\n")
-        ))
+        )))
     }
 
     pub fn emit(&self, ev: EngineEvent) {
@@ -1778,6 +1814,16 @@ impl Engine {
     /// Tell the host about something (`system/<subtype>`) without recording it.
     pub fn announce(&self, subtype: &str, data: Value) {
         self.emit(EngineEvent::System { subtype: subtype.into(), data });
+    }
+
+    /// KodAct's notes about the task list, naming the task tools when they are offered in place of
+    /// TodoWrite (`tools.tasks`).
+    fn plan_words(&self, text: &str) -> String {
+        if self.shared.tools.get("TaskCreate").is_some() {
+            crate::prompts::for_task_tools(text)
+        } else {
+            text.to_string()
+        }
     }
 
     /// TodoWrite items not marked completed, as "[status] content".
@@ -2186,6 +2232,7 @@ impl Engine {
             }
         }
         let threshold = kodact_compact::autocompact_threshold(window, max_out);
+        let used = self.counted_near(model, used, threshold).await;
         if used > self.last_checked && self.last_checked > 0 {
             self.largest_step = self.largest_step.max(used - self.last_checked);
         }
@@ -2208,6 +2255,32 @@ impl Engine {
                 self.system_event("summary_ahead_dropped", json!({"reason": "replaced_by_a_newer_one"}));
             }
             self.maybe_start_held(model, used, threshold);
+        }
+    }
+
+    /// The conversation's size, counted by the endpoint when the estimate comes near the
+    /// compaction threshold. The size is the last request's reported usage plus an estimate of
+    /// what came since (about four bytes a token), which is off for code, JSON, non-Latin text
+    /// and images: too high, it compacts while there was room and the details are lost; too low,
+    /// the request is refused as too long first. Near the threshold (four fifths of it and up)
+    /// with something estimated in it, the endpoint counts the next request exactly where it
+    /// can (the Messages API, Gemini); the count also becomes the size later steps build on.
+    /// An endpoint that can't count (chat completions) keeps the estimate, with no extra call.
+    async fn counted_near(&mut self, model: &str, used: u64, threshold: u64) -> u64 {
+        let estimated = self.state.counted < self.state.messages.len() || self.state.context_tokens == 0;
+        if !self.cfg.auto_compact || !estimated || used < threshold / 5 * 4 || self.state.messages.is_empty() {
+            return used;
+        }
+        let request = self.build_request(model);
+        let provider = kodact_api::serving(&self.shared.provider, model);
+        match tokio::time::timeout(COUNT_WAIT, provider.count_tokens(&request)).await {
+            Ok(Some(n)) if n > 0 => {
+                self.system_event("context_counted", json!({"estimated": used, "counted": n}));
+                self.state.context_tokens = n;
+                self.state.counted = self.state.messages.len();
+                n
+            }
+            _ => used,
         }
     }
 
@@ -2939,17 +3012,15 @@ impl Engine {
             ids.sort();
             self.shared.transcript.append_system("microcompact", json!({"toolUseIds": ids}));
         }
-        let todos = self
-            .state
-            .messages
-            .iter()
-            .rev()
-            .flat_map(|m| m.tool_uses().collect::<Vec<_>>())
-            .find_map(|(_, name, input)| {
+        let todos = self.state.messages.iter().rev().flat_map(|m| m.tool_uses().collect::<Vec<_>>()).find_map(
+            |(_, name, input)| {
                 (name == "TodoWrite").then(|| input.get("todos").and_then(Value::as_array).cloned()).flatten()
-            })
-            .unwrap_or_default();
-        *self.shared.tool_ctx.todos.lock().unwrap() = todos;
+            },
+        );
+        // The task tools' calls don't hold the whole list: it stays as it is.
+        if todos.is_some() || self.shared.tools.get("TaskCreate").is_none() {
+            *self.shared.tool_ctx.todos.lock().unwrap() = todos.unwrap_or_default();
+        }
     }
 
     /// `/rewind` with code: restore files to how they were before the prompt at `index`.
@@ -3412,6 +3483,8 @@ impl Engine {
         let mut fallback: Option<String> = None;
         let mut fallbacks = self.cfg.fallback_models.clone().into_iter();
         let mut stop_hook_active = false;
+        // `--json-schema` replies sent back for not fitting the schema, this turn.
+        let mut schema_retries = 0u32;
         // Compactions for length this turn, and the conversation's length right after the last.
         let mut length_compactions = 0u32;
         let mut compacted_len: Option<usize> = None;
@@ -3786,7 +3859,8 @@ impl Engine {
             } else {
                 time_boxes = 0;
             }
-            let wrote_todos = tool_uses.iter().any(|(_, name, _)| name == "TodoWrite");
+            let wrote_todos =
+                tool_uses.iter().any(|(_, name, _)| matches!(name.as_str(), "TodoWrite" | "TaskCreate" | "TaskUpdate"));
             self.push_assistant(msg);
             self.count_todo_reply(wrote_todos);
             self.publish_turn(started, &turn);
@@ -3990,6 +4064,12 @@ impl Engine {
                     if let Some(s) = r.stop {
                         turn.stop = Some(s);
                     }
+                    // EnterWorktree / ExitWorktree: the session moves once this step's results are in.
+                    if let Some(to) = r.output.structured.as_ref().and_then(|s| s["moveTo"].as_str()) {
+                        if !r.output.is_error && !self.cfg.is_subagent {
+                            self.pending_move = Some(std::path::PathBuf::from(to));
+                        }
+                    }
                     if let Some(sub) = r.output.structured.as_ref().and_then(|s| s.get("subagentUsage")) {
                         self.record_subagent_usage(sub);
                     }
@@ -4063,6 +4143,9 @@ impl Engine {
                 if !self.cfg.is_subagent {
                     self.deliver_steers();
                 }
+                if self.pending_move.is_some() && turn.stop.is_none() {
+                    return self.finish(started, turn, ResultSubtype::Success, last_text, Some("moved".into()), None);
+                }
                 if let Some(reason) = turn.stop.clone() {
                     self.notice(NoticeLevel::Info, format!("Stopped by hook: {reason}"));
                     return self.finish(
@@ -4122,7 +4205,7 @@ impl Engine {
                     if !open.is_empty() && todo_reminders < FINISH_REMINDERS {
                         todo_reminders += 1;
                         self.system_event("todo_reminder", json!({"open": open}));
-                        notes.push(todo_reminder(&open));
+                        notes.push(self.plan_words(&todo_reminder(&open)));
                     }
                 }
             }
@@ -4140,7 +4223,7 @@ impl Engine {
                 if !open.is_empty() {
                     todo_reminders += 1;
                     self.system_event("todo_reminder", json!({"open": open, "one_shot": true}));
-                    notes.push(one_shot_todo_reminder(&open));
+                    notes.push(self.plan_words(&one_shot_todo_reminder(&open)));
                 }
             }
 
@@ -4280,6 +4363,48 @@ impl Engine {
                 }
             }
 
+            // `--json-schema`: a final reply that isn't JSON, or doesn't fit the schema, goes back to
+            // the model with what's wrong (some endpoints ignore the schema the request carries).
+            if let (Some(schema), false) = (self.cfg.json_schema.clone(), refused) {
+                let text = last_text.clone().unwrap_or_default();
+                let issues = match crate::schema_check::reply_json(&text) {
+                    None => vec!["the reply is not JSON".to_string()],
+                    Some(v) => crate::schema_check::problems(&schema, &v),
+                };
+                if !issues.is_empty() {
+                    if schema_retries >= MAX_SCHEMA_RETRIES {
+                        let msg = format!(
+                            "The final reply still doesn't match --json-schema after {MAX_SCHEMA_RETRIES} retries: {}",
+                            issues.join("; ")
+                        );
+                        self.notice(NoticeLevel::Error, msg.clone());
+                        turn.errors.push(msg);
+                        return self.finish(
+                            started,
+                            turn,
+                            ResultSubtype::ErrorMaxStructuredOutputRetries,
+                            last_text,
+                            Some("end_turn".into()),
+                            None,
+                        );
+                    }
+                    schema_retries += 1;
+                    self.system_event("schema_retry", json!({"attempt": schema_retries, "problems": issues}));
+                    self.push_user(
+                        Message::user_text(format!(
+                            "<system-reminder>\nYour final answer must be only a JSON value that matches the \
+                             requested schema, with no other text. What's wrong with the last one:\n- {}\nReply \
+                             again with the corrected JSON only.\n</system-reminder>",
+                            issues.join("\n- ")
+                        )),
+                        true,
+                        None,
+                        true,
+                    );
+                    continue;
+                }
+            }
+
             // Stop / SubagentStop hook (contract C11: exit 2 makes the model keep going).
             let stop_event = if self.cfg.is_subagent { HookEvent::SubagentStop } else { HookEvent::Stop };
             // `last_assistant_message`: the reply the turn would end on, so a hook can check what it
@@ -4388,7 +4513,7 @@ impl Engine {
         self.cfg.nudges.todo_tracking
             && self.cfg.reminders
             && !self.cfg.is_subagent
-            && self.offered_tools().iter().any(|t| t.name == "TodoWrite")
+            && self.offered_tools().iter().any(|t| t.name == "TodoWrite" || t.name == "TaskCreate")
     }
 
     /// The task list as it stands, one `- [status] task` line each.
@@ -4419,7 +4544,7 @@ impl Engine {
         self.todo_steps.1 = 0;
         let since = self.todo_steps.0;
         self.system_event("nudge", json!({"kind": crate::nudges::Nudge::TodoTracking.as_str(), "replies": since}));
-        Some(todo_reminder_body(since, &self.todo_lines()))
+        Some(self.plan_words(&todo_reminder_body(since, &self.todo_lines())))
     }
 
     /// The task-list note that goes with a prompt (`nudges.todoTracking`): as a conversation
@@ -4432,7 +4557,7 @@ impl Engine {
         let started = self.state.messages.iter().any(|m| m.role == kodact_types::Role::Assistant);
         if !started && self.todo_lines().is_empty() {
             self.system_event("nudge", json!({"kind": crate::nudges::Nudge::TodoTracking.as_str(), "empty": true}));
-            return Some(TODO_EMPTY_NOTE.to_string());
+            return Some(self.plan_words(TODO_EMPTY_NOTE));
         }
         self.todo_reminder_due()
     }
@@ -5738,7 +5863,7 @@ impl Engine {
             }
         }
         let structured_output = if self.cfg.json_schema.is_some() && subtype == ResultSubtype::Success {
-            result.as_deref().and_then(|r| serde_json::from_str::<Value>(r.trim()).ok())
+            result.as_deref().and_then(crate::schema_check::reply_json)
         } else {
             None
         };

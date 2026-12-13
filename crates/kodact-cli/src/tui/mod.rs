@@ -34,6 +34,7 @@ pub mod session;
 pub mod setup;
 pub mod shellbox;
 pub mod sidebar;
+pub mod terminal_setup;
 pub mod text;
 
 use std::io::Write;
@@ -836,6 +837,13 @@ fn osc52(text: &str) -> String {
 }
 
 /// Put the terminal back as it was: keyboard flags, paste, raw mode, cursor.
+/// The terminal's window or tab title: the session's name, after "KodAct".
+fn set_terminal_title(name: &str) {
+    let clean: String = name.chars().filter(|c| !c.is_control()).collect();
+    let title = if clean.trim().is_empty() { "KodAct".to_string() } else { format!("KodAct · {}", clean.trim()) };
+    let _ = crossterm::execute!(std::io::stdout(), crossterm::terminal::SetTitle(title));
+}
+
 fn restore() {
     let mut out = std::io::stdout();
     let _ = out.write_all(b"\x1b[>4;0m");
@@ -1220,6 +1228,50 @@ pub async fn run(prompt: Option<String>, o: Opts) -> Result<i32, Fail> {
             }
             app.dirty = true;
         }
+        if let Some(path) = app.pending_edit.take() {
+            // The editor gets the terminal: the UI steps aside, then comes back whole. The key
+            // reader stops first, or it would take keys meant for the editor.
+            drop(events);
+            restore();
+            let edited = kodact_core::commands::run_editor(&path);
+            std::mem::forget(setup(full).map_err(|e| Fail::config(format!("cannot set up the terminal: {e}")))?);
+            events = EventStream::new();
+            match &mut screen {
+                Display::Inline(s) => s.clear().map_err(io_fail)?,
+                Display::Full(f) => f.clear().map_err(io_fail)?,
+            }
+            match edited {
+                Ok(()) => send("/memory reload".into(), &to_session),
+                Err(e) => app.on_event(UiEvent::Action { text: e, is_error: true }),
+            }
+            app.dirty = true;
+        }
+        if let Some(cli) = app.pending_plugin.take() {
+            // As for the editor: the command's questions and the pause get the keys, not the UI.
+            drop(events);
+            restore();
+            println!();
+            let ran = kodact_core::commands::run_kodact(&cli);
+            if full {
+                // The full-screen UI would hide what the command printed: keep it up until Enter.
+                print!("\nPress Enter to go back to the session. ");
+                let _ = std::io::Write::flush(&mut std::io::stdout());
+                let _ = std::io::stdin().read_line(&mut String::new());
+            }
+            std::mem::forget(setup(full).map_err(|e| Fail::config(format!("cannot set up the terminal: {e}")))?);
+            events = EventStream::new();
+            match &mut screen {
+                Display::Inline(s) => s.clear().map_err(io_fail)?,
+                Display::Full(f) => f.clear().map_err(io_fail)?,
+            }
+            let listing = cli.get(1).map(String::as_str) == Some("list");
+            match ran {
+                Ok(()) if !listing => send("/reload-plugins".into(), &to_session),
+                Ok(()) => {}
+                Err(e) => app.on_event(UiEvent::Action { text: e, is_error: true }),
+            }
+            app.dirty = true;
+        }
         if let Some(text) = app.clipboard.take() {
             let mut out = std::io::stdout();
             let _ = out.write_all(osc52(&text).as_bytes());
@@ -1480,6 +1532,9 @@ pub async fn run(prompt: Option<String>, o: Opts) -> Result<i32, Fail> {
                     // Take what else is ready, so a burst of deltas is one frame.
                     while let Ok(ev) = ui_rx.try_recv() {
                         app.on_event(ev);
+                    }
+                    if let Some(name) = app.pending_title.take() {
+                        set_terminal_title(&name);
                     }
                 }
                 None => break,

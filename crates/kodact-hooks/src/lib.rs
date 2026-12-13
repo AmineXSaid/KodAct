@@ -9,16 +9,13 @@
 //!
 //! A host on the stream-json protocol can register its own hooks in
 //! `initialize` (`hooks: {"PreToolUse": [{"matcher", "hookCallbackIds", "timeout"}]}`):
-//! [`HostHooks`]. Each matching callback is a `hook_callback` request to the host,
+//! [`HookRunner::add_callback_hooks`]. Each matching callback is a `hook_callback` request to the host,
 //! whose answer is read exactly as a command hook's JSON on exit 0.
 
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::process::Stdio;
-use std::sync::{Arc, RwLock};
 use std::time::Duration;
-
-use futures::future::BoxFuture;
 
 use kodact_platform::shell::ShellChoice;
 use serde_json::{json, Value};
@@ -113,6 +110,9 @@ pub struct HookCommand {
     pub timeout: Duration,
     /// `type: "http"`: POST the event to a URL instead of running a command.
     pub http: Option<HttpHook>,
+    /// A hook the SDK host registered (`initialize` `hooks`): the host runs it when KodAct
+    /// sends `hook_callback` with this id. `command` only names it then.
+    pub callback: Option<String>,
 }
 
 /// An HTTP hook: the event's JSON is POSTed to `url`, and a 2xx answer's body is read like a
@@ -125,6 +125,36 @@ pub struct HttpHook {
     /// `allowed_env_vars`: a settings file cannot read the rest of the environment into a request.
     pub headers: Vec<(String, String)>,
     pub allowed_env_vars: Vec<String>,
+}
+
+/// Runs the hooks an SDK host registered: sends it the hook's input and takes back its output
+/// (the JSON a command hook would print).
+#[async_trait::async_trait]
+pub trait HookCallbacks: Send + Sync {
+    async fn call(&self, callback_id: &str, input: Value, tool_use_id: Option<String>) -> Result<Value, String>;
+}
+
+/// Where the host's hook callbacks go once it has registered some; shared by every clone.
+#[derive(Clone, Default)]
+pub struct CallbackSlot(pub std::sync::Arc<std::sync::RwLock<Option<std::sync::Arc<dyn HookCallbacks>>>>);
+
+/// Told when each hook starts and ends (`hook_started`, `hook_response`), for hosts that show
+/// hook activity (`--include-hook-events`).
+pub type HookObserver = std::sync::Arc<dyn Fn(&str, Value) + Send + Sync>;
+
+#[derive(Clone, Default)]
+pub struct ObserverSlot(pub Option<HookObserver>);
+
+impl std::fmt::Debug for ObserverSlot {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("ObserverSlot")
+    }
+}
+
+impl std::fmt::Debug for CallbackSlot {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(if self.0.read().unwrap().is_some() { "CallbackSlot(set)" } else { "CallbackSlot(empty)" })
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -149,103 +179,6 @@ fn pattern_matches(pattern: Option<&str>, value: Option<&str>) -> bool {
         return true;
     }
     regex::Regex::new(&format!("^(?:{p})$")).map(|r| r.is_match(v)).unwrap_or(false)
-}
-
-/// One `hook_callback` request to the host.
-#[derive(Debug, Clone)]
-pub struct HostHookCall {
-    pub callback_id: String,
-    /// The hook input, the same JSON a command hook reads on stdin.
-    pub input: Value,
-    pub tool_use_id: Option<String>,
-    /// Fires when the hook times out or the turn is cancelled: the request is withdrawn.
-    pub cancel: CancellationToken,
-}
-
-/// Sends a [`HostHookCall`] and resolves to the host's answer (a hook's JSON output).
-pub type HostCaller = Arc<dyn Fn(HostHookCall) -> BoxFuture<'static, Result<Value, String>> + Send + Sync>;
-
-/// One registered group: the callbacks to run when `pattern` matches.
-#[derive(Debug, Clone, PartialEq)]
-pub struct HostMatcher {
-    pub pattern: Option<String>,
-    pub callback_ids: Vec<String>,
-    pub timeout: Duration,
-}
-
-/// Hooks the host registered in `initialize`, shared by every engine of the process
-/// (new sessions after `/clear` or `/resume`, and sub-agents), so they hold for as long
-/// as the host is connected.
-#[derive(Clone, Default)]
-pub struct HostHooks(Arc<RwLock<Option<Registered>>>);
-
-/// The registered matchers by event, and how to reach the host.
-type Registered = (HashMap<HookEvent, Vec<HostMatcher>>, HostCaller);
-
-impl std::fmt::Debug for HostHooks {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let events: Vec<&str> =
-            self.0.read().unwrap().as_ref().map(|(m, _)| m.keys().map(|e| e.as_str()).collect()).unwrap_or_default();
-        f.debug_tuple("HostHooks").field(&events).finish()
-    }
-}
-
-impl HostHooks {
-    /// Register the `hooks` of an `initialize` request, replacing any earlier ones.
-    /// Returns what could not be read (unknown events, entries without callbacks).
-    pub fn register(&self, hooks: &Value, caller: HostCaller) -> Vec<String> {
-        let mut errors = vec![];
-        let mut events: HashMap<HookEvent, Vec<HostMatcher>> = HashMap::new();
-        for (name, list) in hooks.as_object().into_iter().flatten() {
-            let Some(event) = HookEvent::parse(name) else {
-                errors.push(format!("unknown hook event {name}"));
-                continue;
-            };
-            for m in list.as_array().into_iter().flatten() {
-                let callback_ids: Vec<String> = m
-                    .get("hookCallbackIds")
-                    .and_then(Value::as_array)
-                    .into_iter()
-                    .flatten()
-                    .filter_map(|id| id.as_str().map(str::to_string))
-                    .collect();
-                if callback_ids.is_empty() {
-                    errors.push(format!("{name}: a matcher without hookCallbackIds"));
-                    continue;
-                }
-                events.entry(event).or_default().push(HostMatcher {
-                    pattern: m.get("matcher").and_then(Value::as_str).map(str::to_string),
-                    callback_ids,
-                    timeout: m
-                        .get("timeout")
-                        .and_then(Value::as_f64)
-                        .filter(|t| *t > 0.0)
-                        .map(Duration::from_secs_f64)
-                        .unwrap_or(DEFAULT_TIMEOUT),
-                });
-            }
-        }
-        *self.0.write().unwrap() = Some((events, caller));
-        errors
-    }
-
-    pub fn has(&self, event: HookEvent) -> bool {
-        self.0.read().unwrap().as_ref().is_some_and(|(m, _)| m.get(&event).is_some_and(|v| !v.is_empty()))
-    }
-
-    /// The callbacks matching `value` for `event`, each with its timeout, and the caller.
-    fn matching(&self, event: HookEvent, value: Option<&str>) -> Option<(Vec<(String, Duration)>, HostCaller)> {
-        let guard = self.0.read().unwrap();
-        let (map, caller) = guard.as_ref()?;
-        let ids: Vec<(String, Duration)> = map
-            .get(&event)
-            .into_iter()
-            .flatten()
-            .filter(|m| pattern_matches(m.pattern.as_deref(), value))
-            .flat_map(|m| m.callback_ids.iter().map(|id| (id.clone(), m.timeout)))
-            .collect();
-        (!ids.is_empty()).then(|| (ids, caller.clone()))
-    }
 }
 
 /// Parsed `hooks` settings.
@@ -280,7 +213,7 @@ impl HooksConfig {
                         match h.get("type").and_then(Value::as_str).unwrap_or("command") {
                             "command" => {
                                 let command = h.get("command").and_then(Value::as_str)?.to_string();
-                                Some(HookCommand { command, timeout, http: None })
+                                Some(HookCommand { command, timeout, http: None, callback: None })
                             }
                             "http" => {
                                 let Some(url) = h.get("url").and_then(Value::as_str) else {
@@ -302,7 +235,12 @@ impl HooksConfig {
                                     .filter_map(|v| v.as_str().map(str::to_string))
                                     .collect();
                                 let http = HttpHook { url: url.to_string(), headers, allowed_env_vars };
-                                Some(HookCommand { command: url.to_string(), timeout, http: Some(http) })
+                                Some(HookCommand {
+                                    command: url.to_string(),
+                                    timeout,
+                                    http: Some(http),
+                                    callback: None,
+                                })
                             }
                             other => {
                                 errors.push(format!("{name}: {other} hooks are not supported"));
@@ -452,25 +390,71 @@ pub struct HookRunner {
     /// for the rest of the session. Shared by every clone of this runner, so
     /// sub-agents see them too.
     pub session: std::sync::Arc<std::sync::RwLock<HooksConfig>>,
-    /// The host's own hooks (`initialize`). They run even when `disabled`: that
-    /// setting is about the user's hook commands, and these are the embedding
-    /// host's logic (an IDE's policy checks), not configuration.
-    pub host: HostHooks,
+    /// The SDK host's hook callbacks, once `initialize` registered some.
+    pub callbacks: CallbackSlot,
+    /// Hears each hook start and end.
+    pub observer: ObserverSlot,
 }
 
 impl HookRunner {
     pub fn new(config: HooksConfig, base: HookBase) -> Self {
-        HookRunner { config, base, disabled: false, shell: None, session: Default::default(), host: Default::default() }
+        HookRunner {
+            config,
+            base,
+            disabled: false,
+            shell: None,
+            session: Default::default(),
+            callbacks: Default::default(),
+            observer: Default::default(),
+        }
     }
 
     pub fn enabled_for(&self, event: HookEvent) -> bool {
-        self.host.has(event) || (!self.disabled && (self.config.has(event) || self.session.read().unwrap().has(event)))
+        !self.disabled && (self.config.has(event) || self.session.read().unwrap().has(event))
     }
 
     /// Keep `hooks` (the settings `hooks` shape) for the rest of the session.
     /// Returns what could not be read.
     pub fn add_session_hooks(&self, hooks: &Value) -> Vec<String> {
         let (cfg, errors) = HooksConfig::from_settings(Some(hooks));
+        self.session.write().unwrap().extend(cfg);
+        errors
+    }
+
+    /// Keep the hooks an SDK host registered in `initialize`
+    /// (`{"PreToolUse": [{"matcher": "Bash", "hookCallbackIds": ["hook_0"], "timeout": 30}]}`) for
+    /// the rest of the session; `cb` runs them. Returns what could not be read.
+    pub fn add_callback_hooks(&self, hooks: &Value, cb: std::sync::Arc<dyn HookCallbacks>) -> Vec<String> {
+        let mut errors = vec![];
+        let mut cfg = HooksConfig::default();
+        for (name, list) in hooks.as_object().into_iter().flatten() {
+            let Some(event) = HookEvent::parse(name) else {
+                errors.push(format!("unknown hook event {name}"));
+                continue;
+            };
+            for m in list.as_array().into_iter().flatten() {
+                let timeout =
+                    m.get("timeout").and_then(Value::as_f64).map(Duration::from_secs_f64).unwrap_or(DEFAULT_TIMEOUT);
+                let hooks: Vec<HookCommand> = m
+                    .get("hookCallbackIds")
+                    .and_then(Value::as_array)
+                    .into_iter()
+                    .flatten()
+                    .filter_map(Value::as_str)
+                    .map(|id| HookCommand {
+                        command: format!("SDK hook {id}"),
+                        timeout,
+                        http: None,
+                        callback: Some(id.to_string()),
+                    })
+                    .collect();
+                if !hooks.is_empty() {
+                    let pattern = m.get("matcher").and_then(Value::as_str).map(str::to_string);
+                    cfg.events.entry(event).or_default().push(Matcher { pattern, hooks });
+                }
+            }
+        }
+        *self.callbacks.0.write().unwrap() = Some(cb);
         self.session.write().unwrap().extend(cfg);
         errors
     }
@@ -503,12 +487,10 @@ impl HookRunner {
                 .flat_map(|m| m.hooks.iter().cloned())
                 .collect()
         };
-        let host = self.host.matching(event, match_value);
-        if commands.is_empty() && host.is_none() {
+        if commands.is_empty() {
             return out;
         }
-        tracing::debug!(event = event.as_str(), matcher = ?match_value, hooks = commands.len(),
-            host_hooks = host.as_ref().map(|(ids, _)| ids.len()).unwrap_or(0), "running hooks");
+        tracing::debug!(event = event.as_str(), matcher = ?match_value, hooks = commands.len(), "running hooks");
         let mut input = json!({
             "session_id": self.base.session_id,
             "transcript_path": self.base.transcript_path,
@@ -521,58 +503,68 @@ impl HookRunner {
         }
         let stdin = serde_json::to_string(&input).unwrap_or_default();
         let shell = self.shell.as_ref().unwrap_or_else(|| kodact_platform::shell::detect());
-        let (stdin, base) = (&stdin, &self.base);
-        let runs = commands.iter().map(|c| async move {
-            match &c.http {
-                Some(http) => run_http(http, c.timeout, stdin, cancel).await,
-                None => run_one(shell, c, stdin, base, cancel).await,
-            }
-        });
+        let cb = self.callbacks.0.read().unwrap().clone();
         let tool_use_id = input.get("tool_use_id").and_then(Value::as_str).map(str::to_string);
-        let calls = host.into_iter().flat_map(|(ids, caller)| {
-            let (input, tool_use_id) = (input.clone(), tool_use_id.clone());
-            ids.into_iter().map(move |(id, timeout)| {
-                call_host(caller.clone(), id, input.clone(), tool_use_id.clone(), timeout, cancel)
-            })
-        });
-        let (ran, answered) =
-            futures::future::join(futures::future::join_all(runs), futures::future::join_all(calls)).await;
-        for (cmd, (code, stdout, stderr)) in commands.iter().zip(ran) {
-            out.absorb(event, code, &stdout, &stderr, &cmd.command);
-        }
-        for answer in answered {
-            out.ran += 1;
-            match answer {
-                // `{"async": true}`: the host carries on by itself; nothing to apply.
-                Ok(v) if v.get("async").and_then(Value::as_bool) == Some(true) => {}
-                Ok(v @ Value::Object(_)) => out.absorb_json(event, &v),
-                Ok(_) => {}
-                Err(e) => out.user_messages.push(format!("{} hook error: {e}", event.as_str())),
+        let observer = self.observer.0.clone();
+        let runs = commands.iter().map(|c| {
+            let (cb, input, tool_use_id, stdin) = (cb.clone(), input.clone(), tool_use_id.clone(), &stdin);
+            let observer = observer.clone();
+            async move {
+                let hook_id = uuid::Uuid::new_v4().to_string();
+                let about = json!({"hook_id": hook_id, "hook_name": c.command, "hook_event": event.as_str()});
+                if let Some(o) = &observer {
+                    o("hook_started", about.clone());
+                }
+                let r = match (&c.callback, cb) {
+                    (Some(id), Some(cb)) => run_callback(&*cb, id, input, tool_use_id, c.timeout, cancel).await,
+                    (Some(id), None) => (Some(1), String::new(), format!("SDK hook {id}: the host isn't connected")),
+                    (None, _) => match &c.http {
+                        Some(http) => run_http(http, c.timeout, stdin, cancel).await,
+                        None => run_one(shell, c, stdin, &self.base, cancel).await,
+                    },
+                };
+                if let Some(o) = &observer {
+                    let (code, stdout, stderr) = &r;
+                    let mut v = about;
+                    v["output"] = json!(format!("{stdout}{stderr}"));
+                    v["stdout"] = json!(stdout);
+                    v["stderr"] = json!(stderr);
+                    v["exit_code"] = json!(code);
+                    v["outcome"] = json!(match code {
+                        Some(0) => "success",
+                        Some(2) => "blocking",
+                        _ => "error",
+                    });
+                    o("hook_response", v);
+                }
+                r
             }
+        });
+        for (cmd, (code, stdout, stderr)) in commands.iter().zip(futures::future::join_all(runs).await) {
+            out.absorb(event, code, &stdout, &stderr, &cmd.command);
         }
         out
     }
 }
 
-/// One host callback, bounded by its timeout and the turn's cancellation.
-async fn call_host(
-    caller: HostCaller,
-    callback_id: String,
+/// An SDK host's hook: its answer is read like a command hook's JSON output on exit 0.
+async fn run_callback(
+    cb: &dyn HookCallbacks,
+    id: &str,
     input: Value,
     tool_use_id: Option<String>,
     timeout: Duration,
     cancel: &CancellationToken,
-) -> Result<Value, String> {
-    let token = cancel.child_token();
-    let call = caller(HostHookCall { callback_id: callback_id.clone(), input, tool_use_id, cancel: token.clone() });
-    let r = tokio::select! {
-        r = call => r,
-        _ = tokio::time::sleep(timeout) => Err(format!("host hook {callback_id} timed out after {timeout:?}")),
-        _ = cancel.cancelled() => Err("hook cancelled".into()),
-    };
-    // Withdraws the request if it is still waiting.
-    token.cancel();
-    r
+) -> (Option<i32>, String, String) {
+    tokio::select! {
+        r = cb.call(id, input, tool_use_id) => match r {
+            Ok(v) if v.is_null() => (Some(0), String::new(), String::new()),
+            Ok(v) => (Some(0), v.to_string(), String::new()),
+            Err(e) => (Some(1), String::new(), format!("SDK hook {id} failed: {e}")),
+        },
+        _ = tokio::time::sleep(timeout) => (Some(124), String::new(), format!("SDK hook {id} timed out after {timeout:?}")),
+        _ = cancel.cancelled() => (Some(130), String::new(), "hook cancelled".into()),
+    }
 }
 
 /// `$VAR` and `${VAR}` in a header value, for the names `allowed` lists; any other name, and an

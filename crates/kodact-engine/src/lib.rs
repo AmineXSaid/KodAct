@@ -25,6 +25,7 @@ mod prefix;
 pub mod prompts;
 mod repeat;
 pub mod request;
+mod schema_check;
 mod shell_edit;
 mod snapshot;
 mod stuck;

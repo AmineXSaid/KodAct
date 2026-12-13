@@ -1,0 +1,7 @@
+{
+  "hooks": {
+    "Notification": [
+      {"matcher": "permission_prompt", "hooks": [{"type": "command", "command": "cat >> ../notifications.jsonl"}]}
+    ]
+  }
+}

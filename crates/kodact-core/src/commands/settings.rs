@@ -349,7 +349,16 @@ const KEYS: &[Key] = &[
         live: false,
         help: "Model for background work (titles, web summaries, checks)",
     },
+    Key {
+        name: "webSearch.provider",
+        kind: Kind::Enum(SEARCH_ENGINES),
+        scope: Scope::User,
+        live: false,
+        help: "Where WebSearch goes (default: the server tool, or on an OpenAI-compatible endpoint the first engine with a key)",
+    },
 ];
+
+const SEARCH_ENGINES: &[&str] = &["server", "tavily", "brave", "searxng", "duckduckgo", "off"];
 
 fn config_help() -> String {
     let mut s = String::from(

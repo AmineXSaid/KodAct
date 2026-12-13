@@ -64,6 +64,12 @@ pub struct Opts {
     /// Include hook lifecycle events in the output stream
     #[arg(long = "include-hook-events")]
     pub include_hook_events: bool,
+    /// After each turn, a `prompt_suggestion` line with a predicted next prompt (needs -p, stream-json and --verbose; one more short model call a turn)
+    #[arg(long = "prompt-suggestions")]
+    pub prompt_suggestions: bool,
+    /// Include sub-agents' text and thinking in the output stream (tool calls and results always are)
+    #[arg(long = "forward-subagent-text")]
+    pub forward_subagent_text: bool,
     /// More diagnostics on stderr (never on stdout)
     #[arg(long)]
     pub verbose: bool,
@@ -194,7 +200,7 @@ pub struct Opts {
     /// Do not save the session to disk (print mode)
     #[arg(long = "no-session-persistence")]
     pub no_session_persistence: bool,
-    /// Display name for the session
+    /// Name the session: shown in the session list and the terminal title; `--resume <name>` finds it
     #[arg(short = 'n', long = "name")]
     pub name: Option<String>,
 
@@ -229,6 +235,12 @@ pub struct Opts {
     /// Minimal mode: no hooks or memory files
     #[arg(long)]
     pub bare: bool,
+    /// For evaluation harnesses: no tools that run commands or code (Bash, BashOutput, KillShell) and no WebFetch unless --tools names them; file tools only inside the working directories; only managed settings and --settings; no bypassPermissions
+    #[arg(long)]
+    pub restricted: bool,
+    /// No skills and no custom slash commands this session (built-in commands stay)
+    #[arg(long = "disable-slash-commands")]
+    pub disable_slash_commands: bool,
     /// Attach an image file to the prompt (repeatable, up to 4 images, max 5 MB each)
     #[arg(long = "image", value_name = "PATH")]
     pub images: Vec<PathBuf>,
@@ -274,6 +286,12 @@ pub enum Command {
     Skill {
         #[command(subcommand)]
         action: SkillAction,
+    },
+    /// List the sub-agents a session here can use: built-in, yours, the project's and plugins'
+    Agents {
+        /// Print them as JSON
+        #[arg(long)]
+        json: bool,
     },
     /// Install plugins (or a marketplace's plugins) from a git repository or a folder
     Plugin {
@@ -374,6 +392,21 @@ pub enum McpAction {
         #[arg(short, long)]
         yes: bool,
     },
+    /// Sign in to a remote (http) server that uses OAuth: opens the browser, then saves the tokens
+    Login {
+        name: String,
+        /// A client id the server's owner gave you (default: KodAct registers itself)
+        #[arg(long)]
+        client_id: Option<String>,
+        /// The localhost port for the sign-in callback (default: any free port)
+        #[arg(long, default_value_t = 0)]
+        callback_port: u16,
+        /// Print the sign-in URL instead of opening a browser
+        #[arg(long)]
+        no_browser: bool,
+    },
+    /// Forget the tokens `kodact mcp login` saved for a server
+    Logout { name: String },
     /// Trust servers from this project's .mcp.json (saved in local settings)
     Approve {
         /// The server to trust
@@ -531,6 +564,28 @@ pub enum ConfigAction {
         key: String,
         /// Value (JSON literal such as true, 42, ["Read"], or a plain string)
         value: String,
+        /// Which settings file to write: user, project, or local
+        #[arg(long, value_enum, default_value_t = ConfigScope::User)]
+        scope: ConfigScope,
+    },
+    /// Add values to a list setting (permissions.allow, say), skipping ones already there
+    Add {
+        /// Dotted key or JSON pointer of the list
+        key: String,
+        /// Values to add
+        #[arg(required = true)]
+        values: Vec<String>,
+        /// Which settings file to write: user, project, or local
+        #[arg(long, value_enum, default_value_t = ConfigScope::User)]
+        scope: ConfigScope,
+    },
+    /// Remove values from a list setting
+    Remove {
+        /// Dotted key or JSON pointer of the list
+        key: String,
+        /// Values to remove
+        #[arg(required = true)]
+        values: Vec<String>,
         /// Which settings file to write: user, project, or local
         #[arg(long, value_enum, default_value_t = ConfigScope::User)]
         scope: ConfigScope,

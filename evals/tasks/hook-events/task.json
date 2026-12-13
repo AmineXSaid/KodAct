@@ -1,0 +1,8 @@
+{
+  "instruction": "Write the word done to a file named status.txt.",
+  "check": "python3 \"$KODACT_EVAL_TASK_DIR/hidden/check.py\"",
+  "pillar": "compatibility",
+  "tags": ["hooks", "stream-json", "everyday"],
+  "timeout_secs": 300,
+  "args": ["--permission-mode", "acceptEdits", "--include-hook-events"]
+}

@@ -315,6 +315,15 @@ async fn run_one(
                         // they are now in. One it allows runs without the answer (Auto lets a
                         // routine command through), one it denies (Plan, dontAsk) is not run, and
                         // the prompt is withdrawn either way. A hook's own decision stands.
+                        notify(
+                            shared,
+                            if tool.needs_user() { "question" } else { "permission_prompt" },
+                            if tool.needs_user() {
+                                "KodAct has a question for you".to_string()
+                            } else {
+                                format!("KodAct needs your permission to use {name}")
+                            },
+                        );
                         let ask = shared.prompter.ask(prompt);
                         tokio::pin!(ask);
                         let mut recheck = tokio::time::interval(MODE_RECHECK);
@@ -458,6 +467,12 @@ async fn run_one(
             }
         }
     }
+    // The task tools change the list one task at a time: the transcript keeps the whole list
+    // after each change, so a resumed session has it (TodoWrite's calls already hold it).
+    if !output.is_error && matches!(name, "TaskCreate" | "TaskUpdate") {
+        let todos = shared.tool_ctx.todos.lock().unwrap().clone();
+        shared.transcript.append_system("todos", serde_json::json!({"todos": todos}));
+    }
     // 7. Output that carries instructions for an agent is marked as data (OWASP LLM01).
     if !output.is_error && !matches!(name, "Write" | "Edit" | "MultiEdit" | "NotebookEdit" | "TodoWrite") {
         if let Some(why) = kodact_tools::injection::suspicious(&output.text_content()) {
@@ -541,4 +556,26 @@ pub(crate) fn apply_permission_update(shared: &Shared, upd: &Value) {
             f(upd);
         }
     }
+}
+
+/// The Notification hook: KodAct waits on the person (`permission_prompt`, `question`,
+/// `idle_prompt`). Its hooks run beside the wait, never holding it up; the matcher matches the kind.
+pub(crate) fn notify(shared: &Shared, kind: &str, message: String) {
+    if !shared.hooks.enabled_for(HookEvent::Notification) {
+        return;
+    }
+    let hooks = shared.hooks.clone();
+    let mode = shared.permissions.read().unwrap().mode.as_str();
+    let kind = kind.to_string();
+    tokio::spawn(async move {
+        hooks
+            .run(
+                HookEvent::Notification,
+                Some(&kind),
+                mode,
+                json!({"message": message, "notification_type": kind}),
+                &CancellationToken::new(),
+            )
+            .await;
+    });
 }

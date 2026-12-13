@@ -263,6 +263,8 @@ const NOT_IN_FORKS: &[(&str, &str)] = &[
     ("CronCreate", "Background subtasks can't schedule tasks."),
     ("CronDelete", "Background subtasks can't change scheduled tasks."),
     ("ScheduleWakeup", "Background subtasks can't schedule tasks."),
+    ("EnterWorktree", "Only the main session moves between worktrees; ask for isolation: \"worktree\" instead."),
+    ("ExitWorktree", "Only the main session moves between worktrees."),
 ];
 
 /// A fork's tools: the parent's, in the same order and with the same text, so the request
@@ -392,7 +394,12 @@ impl TaskTool {
             reg.retain(|n| allowed.iter().any(|a| a == n || n.starts_with(&format!("{a}__"))));
         }
         // No nested sub-agents, and only the main session talks to the person.
-        reg.retain(|n| !matches!(n, "Task" | "AskUserQuestion" | "EnterPlanMode" | "ExitPlanMode"));
+        reg.retain(|n| {
+            !matches!(
+                n,
+                "Task" | "AskUserQuestion" | "EnterPlanMode" | "ExitPlanMode" | "EnterWorktree" | "ExitWorktree"
+            )
+        });
         reg
     }
 }

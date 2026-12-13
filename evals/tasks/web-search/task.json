@@ -1,0 +1,7 @@
+{
+  "instruction": "Search the web for the official website of the Rust serde crate (its own site, not crates.io or GitHub) and write its URL, alone, into site.txt.",
+  "check": "python3 \"$KODACT_EVAL_TASK_DIR/hidden/check.py\"",
+  "pillar": "tool design",
+  "tags": ["web", "search", "openai-compatible", "everyday"],
+  "timeout_secs": 300
+}

@@ -267,6 +267,7 @@ pub fn describe_server(c: &ServerConfig) -> String {
             s
         }
         ServerConfig::Http { url, .. } | ServerConfig::Sse { url, .. } => url.clone(),
+        ServerConfig::Sdk { name } => format!("{name} (SDK)"),
     }
 }
 

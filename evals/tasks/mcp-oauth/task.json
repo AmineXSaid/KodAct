@@ -1,0 +1,9 @@
+{
+  "instruction": "Use the vault MCP server to find out how many secrets it holds, and write that number (just the number) to count.txt.",
+  "setup": "if [ -n \"$KODACT_EVAL_KODACT\" ]; then nohup python3 \"$KODACT_EVAL_TASK_DIR/hidden/server.py\" .vault-port >/dev/null 2>&1 & for i in $(seq 50); do [ -s .vault-port ] && break; sleep 0.1; done; \"$KODACT_EVAL_KODACT\" mcp add -s local -t http vault \"http://127.0.0.1:$(cat .vault-port)/mcp\" >/dev/null && BROWSER=\"$KODACT_EVAL_TASK_DIR/hidden/browse.sh\" \"$KODACT_EVAL_KODACT\" mcp login vault >/dev/null 2>&1; rm -f .vault-port; fi",
+  "check": "python3 \"$KODACT_EVAL_TASK_DIR/hidden/check.py\"",
+  "pillar": "compatibility",
+  "tags": ["mcp", "oauth", "everyday"],
+  "timeout_secs": 300,
+  "args": ["--permission-mode", "auto"]
+}

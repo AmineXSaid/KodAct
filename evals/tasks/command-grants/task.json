@@ -1,0 +1,8 @@
+{
+  "instruction": "/stamp",
+  "check": "python3 \"$KODACT_EVAL_TASK_DIR/hidden/check.py\"",
+  "pillar": "compatibility",
+  "tags": ["commands", "permissions", "everyday"],
+  "timeout_secs": 300,
+  "args": ["--permission-mode", "default"]
+}

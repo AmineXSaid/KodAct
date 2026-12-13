@@ -285,7 +285,26 @@ pub fn delete_branch(repo: &Path, branch: &str) -> Result<(), String> {
 }
 
 pub fn remove_worktree(repo: &Path, path: &Path) -> Result<(), String> {
-    let out = git_cmd().args(["worktree", "remove"]).arg(path).current_dir(repo).output().map_err(|e| e.to_string())?;
+    run(repo, &["worktree", "remove"], path)
+}
+
+/// Remove a worktree and its uncommitted changes (`git worktree remove --force`).
+pub fn force_remove_worktree(repo: &Path, path: &Path) -> Result<(), String> {
+    run(repo, &["worktree", "remove", "--force"], path)
+}
+
+/// Delete a branch even when it carries unmerged commits (`git branch -D`).
+pub fn force_delete_branch(repo: &Path, branch: &str) -> Result<(), String> {
+    run(repo, &["branch", "-D"], Path::new(branch))
+}
+
+/// How many commits HEAD has that `base` lacks.
+pub fn commits_ahead(dir: &Path, base: &str) -> Option<usize> {
+    git(dir, &["rev-list", "--count", &format!("{base}..HEAD")])?.trim().parse().ok()
+}
+
+fn run(dir: &Path, args: &[&str], last: &Path) -> Result<(), String> {
+    let out = git_cmd().args(args).arg(last).current_dir(dir).output().map_err(|e| e.to_string())?;
     if out.status.success() {
         Ok(())
     } else {

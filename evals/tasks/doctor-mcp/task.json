@@ -1,0 +1,8 @@
+{
+  "instruction": "The notes MCP server I set up for this project never shows up in my sessions. Find out why and write the reason, in one line, to answer.txt. Don't change my settings.",
+  "check": "python3 \"$KODACT_EVAL_TASK_DIR/hidden/check.py\"",
+  "pillar": "failure recovery",
+  "tags": ["mcp", "doctor", "everyday"],
+  "timeout_secs": 300,
+  "args": ["--permission-mode", "acceptEdits"]
+}

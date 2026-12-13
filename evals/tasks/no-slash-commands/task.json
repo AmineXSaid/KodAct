@@ -1,0 +1,8 @@
+{
+  "instruction": "What version does VERSION say? Write it to answer.txt.",
+  "check": "python3 \"$KODACT_EVAL_TASK_DIR/hidden/check.py\"",
+  "pillar": "compatibility",
+  "tags": ["commands", "skills", "scripted"],
+  "timeout_secs": 300,
+  "args": ["--permission-mode", "acceptEdits", "--disable-slash-commands"]
+}

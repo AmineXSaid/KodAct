@@ -63,7 +63,7 @@ model, context used, cost). Design and key table: `docs/TUI.md`.
 | Esc | Interrupt the turn; close the menu; cancel a dialog. Twice on an empty prompt: `/rewind` |
 | Ctrl+C | Clear the input; interrupt the turn; twice on an empty prompt: exit |
 | Ctrl+D | Exit (empty prompt) |
-| Shift+Tab | Cycle the permission mode: manual (`default`), auto, plan, dangerous (`bypassPermissions`). Auto does the job and asks only before damage (deletes, `sudo`, history rewrites, writes outside the project and the temp folder, reading credentials) or something leaving the machine (push, publish, uploads, `ssh`, remote `curl`, changes through `docker`/`kubectl`, MCP tools). Plan reads anything without asking (the project, the rest of the machine, the web through WebFetch, WebSearch or a `curl`/`wget` that only prints) and changes nothing; reading credentials still asks. `acceptEdits` is no longer in the cycle; `--permission-mode acceptEdits`, a host or a setting can still start a session in it |
+| Shift+Tab | Cycle the permission mode: manual (`default`), auto, plan, dangerous (`bypassPermissions`). Auto does the job and asks only before damage (deletes, `sudo`, history rewrites, writes outside the project and the temp folder, reading credentials) or something leaving the machine (push, publish, uploads, `ssh`, remote `curl`, changes through `docker`/`kubectl`). MCP tools run in Auto, except one its server marks destructive (`destructiveHint`), which asks. Plan reads anything without asking (the project, the rest of the machine, the web through WebFetch, WebSearch or a `curl`/`wget` that only prints) and changes nothing; reading credentials still asks. `acceptEdits` is no longer in the cycle; `--permission-mode acceptEdits`, a host or a setting can still start a session in it |
 | Up / Down | Move between lines; earlier prompts from the first or last line; move in menus and dialogs |
 | Tab | Complete the highlighted command or `@` path |
 | Ctrl+R | Search earlier prompts; Ctrl+R again for older ones, Esc to cancel |
@@ -116,6 +116,11 @@ working unless they are bound to something else or to `"none"`. A bad entry
 
 When you leave, KodAct prints `Resume this conversation with: kodact --resume <id>`.
 
+`-n/--name <name>` names the session (as `/rename` does later): the name shows
+in the session list and the terminal title (`KodAct · <name>`), and
+`kodact --resume <name>` finds the newest session of that name in this project,
+ignoring case. A name no session has is an error, not a new session.
+
 **The line REPL** (`--no-tui`, or `KODACT_TUI=0`, or when stdout isn't a
 terminal) reads one line at a time and prints the conversation on stdout;
 warnings go to stderr. Ctrl-C interrupts the current turn without killing
@@ -160,6 +165,21 @@ the files as they are then). Other slash commands and `!shell` lines aren't scan
   - `stream-json`: NDJSON. A `system/init` line, then `assistant`, `user` and
     `system` lines (plus `stream_event` lines with
     `--include-partial-messages`), and a `result` line after each turn.
+    A sub-agent's messages carry its Task call's id in `parent_tool_use_id`:
+    its tool calls and results always, its text and thinking only with
+    `--forward-subagent-text` (or `KODACT_FORWARD_SUBAGENT_TEXT=1`). Each
+    hook's `system/hook_started` and `system/hook_response` come with
+    `--include-hook-events`.
+    With `--prompt-suggestions` (and `--verbose`), each turn is followed by
+    `{"type":"prompt_suggestion","suggestion":"run the tests",...}`: one
+    short extra model call, with no tools, predicts the next prompt for a host
+    to offer. None comes when the model sees no likely next step; its tokens
+    aren't counted in the turn's `result`.
+- **Structured output:** `--json-schema '<schema>'` asks for the final answer as
+  JSON fitting the schema; it comes back in `structured_output`. A reply that
+  isn't JSON (one fenced JSON block counts) or doesn't fit is sent back to the
+  model with what's wrong, at most twice; then the run ends
+  `error_max_structured_output_retries`.
 - **Permissions:** tool calls that need approval are denied, and the model is
   told how to allow them (contract C1). They are listed in
   `result.permission_denials`. To allow them, use `--allowedTools`,
@@ -193,15 +213,34 @@ the files as they are then). Other slash commands and `!shell` lines aren't scan
 - **Worktree:** `-w/--worktree [name]` runs the session in
   `.kodact/worktrees/<name>`, on a new branch `kodact/<name>` (the name is
   generated when left out). The worktree is kept afterwards, and the main
-  checkout is untouched.
+  checkout is untouched. Mid-session, the model can do the same with the
+  `EnterWorktree` tool (when asked to work in a worktree): the session moves
+  there when that step ends and the task goes on in the same prompt.
+  `ExitWorktree` moves it back, keeping the worktree (`action: "keep"`) or
+  removing it and its branch (`"remove"`, which refuses while they hold
+  uncommitted changes or unmerged commits unless `discard_changes` is true).
+  They are offered only inside a git repository, and not to sub-agents,
+  background subtasks or `--autonomous` runs.
 - **Web:**
   - `WebFetch` answers its `prompt` from the page with the small model
-    (`smallFastModel` setting), so whole pages stay out of the context.
+    (`smallFastModel` setting), so whole pages stay out of the context. The
+    small model reads the first 100,000 characters; for a longer page the
+    answer says so and where the whole page is saved, to Grep for what it
+    lacks.
     Without a `prompt` it returns the page itself (cut when long, and saved in
     full to a file), for exact text such as code or flags. A failed fetch
     quotes the start of the error page; a URL without a scheme is taken as
     https (http for localhost or a loopback address).
-  - `WebSearch` uses the provider's web-search server tool.
+  - `WebSearch` uses the provider's web-search server tool on the Messages API.
+    On an OpenAI-compatible endpoint, which has none, KodAct runs the search
+    itself and gives the model the results as a list (title, URL, snippet),
+    with no model call in between. It uses Tavily when `KODACT_TAVILY_API_KEY`
+    is set, else Brave with `KODACT_BRAVE_API_KEY`, else a SearXNG instance at
+    `webSearch.url`, else DuckDuckGo, which needs no key but may refuse
+    automated queries (the error then says what to set). The setting
+    `webSearch.provider` (`server`, `tavily`, `brave`, `searxng`,
+    `duckduckgo`, `off`) picks one on any endpoint. `allowed_domains` and
+    `blocked_domains` hold for every engine.
   - Both need permission. Allow sites with rules like
     `WebFetch(domain:docs.rs)`.
 
@@ -221,7 +260,20 @@ the files as they are then). Other slash commands and `!shell` lines aren't scan
     error `No running agent <id>`. `set_permission_mode` to
     `bypassPermissions` needs `--allow-dangerously-skip-permissions` (or a
     launch in that mode) and is refused when managed settings disable it;
-  - `control_response` answers to KodAct's `can_use_tool` requests.
+  - `control_response` answers to KodAct's `can_use_tool`, `hook_callback`
+    and `mcp_message` requests.
+- **Hooks in the host:** `initialize` may carry `hooks`, shaped
+  `{"PreToolUse": [{"matcher": "Bash", "hookCallbackIds": ["hook_0"],
+  "timeout": 30}]}`. When one matches, KodAct sends `hook_callback`
+  (`callback_id`, the hook's `input`, `tool_use_id`) and reads the answer as
+  a command hook's JSON output (`decision`, `hookSpecificOutput`,
+  `continue`...). They run beside the settings' hooks and last the session,
+  across `/clear` and `/resume`.
+- **MCP servers in the host:** `--mcp-config` entries
+  `{"type": "sdk", "name": "calc"}` run inside the host. KodAct sends each
+  JSON-RPC message as `mcp_message` (`server_name`, `message`); the answer
+  is `{"mcp_response": <the server's reply>}`. They connect once the host is
+  reading, and the first prompt waits for them (a minute at most).
 - **Output:** NDJSON on stdout, as in print mode, plus `control_request` and
   `control_response` lines.
 - **Permission prompts** go to the host when
@@ -247,7 +299,14 @@ Checks the local setup:
   masked to its last four characters; a key set for the other provider is
   named as the likely mistake;
 - git, and the shell commands will run in;
-- the sandbox, and the config and state directories.
+- the sandbox, and the config directory;
+- `state dir`: fails when it can't be written, since sessions, history and
+  checkpoints are saved there;
+- `mcp`: the servers a session here would start, `.mcp.json` servers waiting
+  for approval, and fails on a stdio server whose program isn't installed (no
+  server is started);
+- `memory`: the memory files a session here loads and roughly how many tokens
+  they add to every request.
 
 Prints one line per check to stdout. Exits `0` when everything passes and `3`
 when anything fails. Without `--probe` it makes no network calls and runs no
@@ -350,6 +409,25 @@ Each request goes to, in this order:
   KodAct stops sending it to that model. A
   gateway may also take it and ignore it: compare a reply's output tokens or
   time with and without `--effort low` to see whether yours honors it.
+- `requestParams` adds a server's own request fields, the ones KodAct doesn't
+  know, to every request for a model to an OpenAI-compatible endpoint:
+  NVIDIA's `reasoning_budget` (a hard cap on reasoning tokens), vLLM's
+  `chat_template_kwargs`, `top_p`, `repetition_penalty`…
+  ```json
+  {"requestParams": {
+    "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning": {"reasoning_budget": 16384},
+    "nvidia/*": {"top_p": 0.95},
+    "*": {"seed": 7}
+  }}
+  ```
+  Keys are a model id, a prefix pattern (`nvidia/*`) or `*`. Every match
+  applies, the most specific last, so it wins. The fields go on over what
+  KodAct set (`temperature`, `reasoning_effort`, `max_tokens`); an object merges
+  field by field; `null` removes a field KodAct sends. `model`, `messages`,
+  `tools`, `stream` and `stream_options` can't be set (a warning says so). A
+  field the endpoint refuses is taken out of the retry like any refused
+  field. A budget set too low cuts the reasoning short and can make the answer
+  wrong.
 - The OpenAI-compatible endpoint may need no key (a local server): KodAct
   starts without one, silently for `localhost` and private addresses, with a
   warning otherwise. The Messages API always needs one.
@@ -371,7 +449,7 @@ Each request goes to, in this order:
 - A key helper must print the key and nothing else on one line; any failure
   (exit status, stderr, empty or extra output) is reported and stops startup.
 
-### `kodact config list [--origin] | get <key> | paths`
+### `kodact config list [--origin] | get <key> | set | add | remove | paths`
 
 - **`list`:** the merged settings as JSON, with secrets redacted.
 - **`list --origin`:** for each top-level key, its value, its source layer and
@@ -379,10 +457,42 @@ Each request goes to, in this order:
 - **`get <key>`:** takes a dotted key (`permissions.defaultMode`) or a JSON
   pointer. It prints strings raw and other values as JSON, and exits `1` when
   the key isn't set.
+- **`set <key> <value> [--scope user|project|local]`:** writes one setting.
+  The value is read as JSON when it parses (`true`, `42`, `["Read"]`), else as
+  a string.
+- **`add <key> <value>... [--scope ...]`:** appends to a list setting
+  (`permissions.allow`, say), skipping values already there.
+- **`remove <key> <value>... [--scope ...]`:** takes values out of a list
+  setting. Exits `3` when none of them were there, or when the key isn't a
+  list.
 - **`paths`:** the config, state and cache directories, and the settings files
   that were read.
 
-Read-only. The output goes to stdout.
+`set`, `add` and `remove` write only the file of the scope given (`user` by
+default) and keep its other keys. The output goes to stdout.
+
+### `--restricted`: for evaluation harnesses
+
+A run that can't step outside its folder or run code:
+- Bash, BashOutput, KillShell and WebFetch are not offered, unless `--tools`
+  names them;
+- file tools never reach outside the working directories (the folder and
+  `--add-dir`), whatever the permission mode or rules say;
+- only managed settings and `--settings` are read, so the repository's own
+  settings (its hooks, rules and permission mode) don't apply, and only
+  `--mcp-config` servers start;
+- skills' and commands' ``!`command` `` lines don't run;
+- bypassPermissions (`--permission-mode` or `--dangerously-skip-permissions`)
+  is refused with exit `2`.
+
+### `kodact agents [--json]`
+
+Lists the sub-agents a session in this folder can use, grouped as project
+agents (`.kodact/agents`, `.claude/agents` and plugins), yours and built-in,
+with each one's model when it sets one and the first line of its description.
+An agent of the same name in a later group replaces the earlier one, as in a
+session. A file that doesn't parse is named on stderr. `--json` prints name,
+description, source, model and tools for each.
 
 ### `kodact mcp ...`: MCP servers
 
@@ -393,6 +503,8 @@ Read-only. The output goes to stdout.
 | `kodact mcp remove [-s scope] <name>` | Removes it (from every scope when none is given). Exits 1 if it was not found |
 | `kodact mcp list` | Starts each server and reports `connected, N tools`, `failed: <why>` or `needs approval`. Exits 1 if any failed |
 | `kodact mcp get <name>` | Config (secret values hidden), status, server info and tools |
+| `kodact mcp login <name> [--client-id ID] [--callback-port N] [--no-browser]` | Signs in to an http server that uses OAuth. KodAct finds the authorization server from the server's 401, registers itself unless `--client-id` is given, and opens the browser (`$BROWSER` first). `--no-browser` prints the URL instead. The code comes back on a 127.0.0.1 callback (PKCE). Tokens are saved in `<config>/mcp-oauth.json` (mode 0600), sent on every request, and refreshed when they expire or the server refuses them. A configured `Authorization` header wins. While no sign-in is saved, the server's status says to run this. In a session, `/mcp login <name>` does the same: the URL shows at once, and the server reconnects with its tools once you've signed in |
+| `kodact mcp logout <name>` | Forgets the tokens saved for a server; `/mcp logout <name>` does the same in a session |
 | `kodact mcp approve <name>` / `--all` | Trusts servers from this project's `.mcp.json` (local settings) |
 | `kodact mcp serve` | KodAct's built-in tools as an MCP server on stdio |
 | `kodact mcp search <words>` | Searches the MCP registry (`KODACT_MCP_REGISTRY_URL`, else registry.modelcontextprotocol.io): each server's name, version, description and how it runs (hosted, npm, PyPI, container) |
@@ -573,6 +685,15 @@ which file layers load.
 **Invalid files** are skipped with a warning on stderr; `kodact doctor` reports
 them.
 
+**When auto-compact runs:** at the threshold `/autocompact` shows, measured
+on the conversation's size: the last request's reported usage, plus an
+estimate (about four bytes a token) of what came since. From four fifths of
+the threshold up, with something estimated in it, KodAct asks the endpoint
+to count the next request exactly where it can (the Messages API's
+`count_tokens`, Gemini's `countTokens`; `system/context_counted`), and that
+count decides. Chat-completions endpoints have no such call and keep the
+estimate.
+
 **Models KodAct doesn't know** (a gateway's or a local server's): KodAct needs
 the context window to compact in time, and prices to show costs.
 - `modelLimits`: `{"<model id>": {"contextWindow": 131072, "maxOutputTokens": 8192, "effortLevels": ["low", "medium", "high"]}}`.
@@ -617,20 +738,27 @@ the context window to compact in time, and prices to show costs.
 - The reply limit is learned the same way. A limit stated for the model
   (`modelLimits`' `maxOutputTokens`, the model list's `max_output_tokens`,
   `max_completion_tokens` or OpenRouter's `top_provider.max_completion_tokens`,
-  LiteLLM's `/model/info`) is the cap of every request, below 32,000 or above
-  it. When the endpoint refuses a request for asking too much and states its
+  LiteLLM's `/model/info`) is the cap of every request. When the endpoint refuses a request for asking too much and states its
   limit (OpenAI's "supports at most N completion tokens", the Messages API's
   "maximum allowed number of output tokens", DeepSeek's "valid range of
-  max_tokens is [1, N]", Groq's "must be less than or equal to N"), KodAct
+  max_tokens is [1, N]", Groq's "must be less than or equal to N", NVIDIA's
+  "max tokens must not exceed N"), KodAct
   uses that limit from then on and sends the request again
   (`system/output_limit_learned`). `KODACT_MAX_OUTPUT_TOKENS` still wins over
   all of these. A server that bounds replies only by the window (vLLM) states
-  no reply limit: there the cap stays 32,000 unless `modelLimits` gives one.
+  no reply limit: there the cap stays a quarter of the window unless
+  `modelLimits` gives one.
+- Without a stated limit, the cap is the model's own: the built-in table's
+  for a model KodAct knows (128,000 for the largest), else a quarter of its
+  window. Never a fixed figure. A cap is a ceiling (a model that answers in
+  200 tokens uses 200), and each request is fitted to the room its window has
+  left. A reply limit stated while the window is only guessed lifts the guess
+  to at least that limit.
 - `modelPricing`: `{"<model id>": {"input": 0.3, "output": 1.2}}`, USD per
   million tokens.
 - Without these, KodAct assumes 1,000,000 tokens of context (so a large model is
   never held to a small guess; a smaller model's first refusal gives its real
-  window) and 32,000 of output,
+  window) and a quarter of the window (250,000) of output,
   says so once at startup, shows the cost as `cost ?` (or `$1.20+` when only
   part of it is known) and marks `/usage`'s context figure as a guess.
 
@@ -693,6 +821,8 @@ them all. The built-ins so far:
 | `/clear [name]` (`/reset`, `/new`) | Starts a new conversation (a new session id); the old one stays resumable, under `name` if given |
 | `/doctor` (`/checkup`) | `kodact doctor` plus this session's MCP, model and warnings |
 | `/skills`, `/agents`, `/memory`, `/hooks`, `/plugin` | What is loaded, and from where |
+| `/memory edit [user\|project\|local\|n]`, `/memory reload` | Opens a memory file in `$VISUAL` or `$EDITOR` (else `vi`, Notepad on Windows), creating it if needed: by default the project's file in use, else `KODACT.md` here. The terminal UI steps aside while the editor runs; the file as saved reaches the model with the next message. `reload` reads the files again after you edit them elsewhere. Needs a terminal |
+| `/plugin add <source> [-s user\|project]`, `/plugin update [name]`, `/plugin remove <name>`, `/plugin installed` | Runs `kodact plugin add`/`update`/`remove`/`list` from the session: the review and the question appear on the terminal (the UI steps aside, then waits for Enter), and the session reloads its plugins when it succeeds, so the new commands, skills, agents and hooks are there at once. `install` and `uninstall` are aliases |
 | `/hooks add <Event> <matcher> <command> [--scope local\|project\|user] [--timeout <s>]` | Adds a command hook to that scope's settings file (default `local`, `.kodact/settings.local.json`) and reloads the session so it applies at once. `''` or `*` as the matcher matches everything; the words after the matcher are the command |
 | `/agents create <name> --description <text> [--prompt <text>] [--tools a,b] [--model <model\|inherit>] [--scope project\|user]` | Writes `<name>.md` (project: `.kodact/agents/`, user: the config directory's `agents/`) and reloads, so the Task tool offers it at once. No tools picked means all tools; no instructions means instructions from the description. Names are lowercase letters, digits and dashes; an existing file is never overwritten |
 | `/hooks remove <Event> <n>` | Removes hook `n` of that event, as `/hooks` numbers it (each line shows its source: user, project, local, flag, managed or plugin). Only user, project and local hooks can be removed |
@@ -710,7 +840,7 @@ them all. The built-ins so far:
 | `/permissions` (`/allowed-tools`) | Lists rules (with the layer each comes from) and working directories; `add <allow\|ask\|deny> <rule> [--scope local\|project\|user\|session]`, `remove <rule>` |
 | `/add-dir <path> [--save]` | Adds a working directory; `--save` keeps it in local settings |
 | `/rename [name]` | Names the session; without a name, a small model suggests one |
-| `/export [file]` | The conversation as plain text, to a file or stdout |
+| `/export [file]` | The conversation as plain text, to a file. With no file, the terminal UI copies it to the clipboard (OSC 52); the line REPL and `-p` print it |
 | `/diff` | Uncommitted changes (`git diff HEAD` and untracked files), or outside git the files KodAct changed; then the files each prompt changed |
 | `/context [all]` | Estimated tokens for the system prompt, tools, skills, memory and messages against the window, with suggestions |
 | `/rewind [<n> <action> [instructions]]` (`/checkpoint`, `/undo`) | Lists your prompts; then goes back to before prompt `n`. Actions: `both` (code and conversation, the default), `conversation`, `code`, `summarize-from`, `summarize-to` |
@@ -736,7 +866,7 @@ them all. The built-ins so far:
 | `/copy [n]` | Terminal UI only: the latest answer (or the nth latest) to the clipboard through the terminal (OSC 52; inside tmux, `set -g set-clipboard on`) |
 | `/keybindings` | Terminal UI only: the keyboard shortcuts (also `?` on an empty prompt) |
 | `/statusline [command\|off]` | Terminal UI only: shows the first output line of `command` on the right of the status line. It runs after each turn (at most 3 s) with the session as JSON on stdin: `session_id`, `cwd`, `model.id`, `model.display_name`, `workspace.current_dir`, `cost.total_cost_usd`, `context.used_percentage`, `permission_mode`, `version`. Saved as `statusLine` in user settings; off while `disableAllHooks` is set |
-| `/terminal-setup` | Terminal UI only: whether Shift+Enter works here, and how to get it (or use Alt+Enter, Ctrl+J or `\` Enter) |
+| `/terminal-setup [install]` | Terminal UI only: whether Shift+Enter works here, and how to get it (or use Alt+Enter, Ctrl+J or `\` Enter). `install` sets it up where KodAct can edit the config safely: in VS Code's terminal (and Cursor, Windsurf, VSCodium) a Shift+Enter key binding in the user `keybindings.json`, in Alacritty one in `alacritty.toml`, and inside tmux `extended-keys` in `~/.tmux.conf`. It keeps what is in the file (comments too), copies the old file to `<file>.kodact-backup`, and changes nothing that is already set. `/terminal-setup` lists the files first. WezTerm, kitty, Ghostty and iTerm2 are explained, not edited |
 | `/exit` (`/quit`) | Ends the session |
 | `/<custom> [args]` | A custom command from `commands/*.md` |
 | `/<skill> [args]` | Loads a skill; `/a /b text` chains up to six |
@@ -797,8 +927,11 @@ A word that looks like a path (`/usr/bin/env ...`, or any name containing
 `.agents/commands/` or `.kodact/commands/` (later wins). A file in a
 subdirectory is named `dir:name`, and a plugin's command `plugin:name`.
 
-The optional frontmatter takes `description`, `argument-hint` and
-`allowed-tools`. In the body:
+The optional frontmatter takes `description`, `argument-hint`,
+`allowed-tools` and `model`. For the turn the command starts, as for a
+skill, `allowed-tools` lets those tools run without asking and `model` serves
+the turn (a model the endpoint can't serve is said in the command's text, and
+the session's model stays); both end with the turn. In the body:
 - `$ARGUMENTS` and `$1`..`$9` are replaced by the arguments;
 - ``!`cmd` `` runs `cmd` and inserts its output, only when `allowed-tools`
   permits it (e.g. `Bash(git status:*)`);
@@ -822,6 +955,12 @@ A skill of yours with the same name replaces one, and so does
 `description`. The model sees only names and descriptions, and loads a body
 with the `Skill` tool when the task matches. You can load one with
 `/<name>`.
+
+**Commands** (`commands/<name>.md`) are offered to the model the same way:
+those with a description are listed in the `Skill` tool, so the model can run
+`/changelog` itself when the task calls for it, with its arguments.
+`disable-model-invocation: true` in a command's frontmatter keeps it for you
+alone.
 
 **Output styles:** set `outputStyle` to `default`, `explanatory`, `learning`,
 or a custom style from `output-styles/*.md`.
@@ -870,6 +1009,13 @@ package manager; `go build ./...` and `go test ./...`; pytest or unittest;
 `make check` and `make test`; `./build.sh`, `./test.sh` and others. They're
 listed in the system prompt's environment section.
 
+The environment section also gives the model's context window and reply
+limit as KodAct holds them (from the built-in table, `modelLimits` or the
+endpoint; a guessed window is said to be a guess), so the model plans with
+them instead of inventing one. It doesn't say which model is running: the
+model would only repeat a name, or guess when it doesn't know it.
+`{{model}}` and `{{model_name}}` still work in a `KODACT_PROMPTS_DIR` prompt.
+
 | Setting | Default | Meaning |
 | --- | --- | --- |
 | `reminders` | `true` | KodAct's own reminders to the model: the verification reminder, the loop guard, the act, attempt, next-step and todo reminders, the budget and time wrap-up, and the warning about background commands. Off, the model works on its own between tool results, and only what you and the CLI did is told to it (plan mode, a mode switch, attached files, a subtask's result). `false` (or `KODACT_REMINDERS=0`) turns them all off. The ones due as a turn would end (no attempt yet, a step announced and not made, open todos, the constraint report, an unsaved result, a passing version, unchecked changes) go together in one message: one model call, not one each. |
@@ -888,6 +1034,7 @@ listed in the system prompt's environment section.
 | `compaction.background` | `false` | `true` writes the compaction summary ahead, in the background, once the conversation is within a lead of the compaction threshold (a fifth of the threshold, or twice the largest step the conversation has grown by in one request, at most half), and holds it until compaction is due. The summary request reuses the request the model just answered, so the provider reads it from its cache, and nobody waits for a summary at the limit. When compaction is due, the held summary replaces what it covers and the messages since are kept word for word, without their reasoning. A summary that falls more than two fifths of the window behind is replaced by a newer one; one for a conversation that was rewritten since (a rewind, `/compact`, `/clear`) or for another model is not used. Not with a `PreCompact` hook. `KODACT_BACKGROUND_SUMMARY=1` or `0` overrides the setting for A/B runs. Off until measured |
 | `prompt.short` | `false` | `true` uses the shorter built-in system prompt (about 2,300 characters against 6,200): facts about the harness, rules about your own work, and the rules eval tasks show models need, each with its reason. The environment, unattended, output-style and appended sections are added as with the full one; `--system-prompt` and `KODACT_PROMPTS_DIR` still replace it. `KODACT_SHORT_PROMPT=1` or `0` overrides the setting for A/B runs. Off until measured on a small and a large model |
 | `nudges.shellEdit`, `.constraints`, `.namedChecks`, `.passingSnapshots`, `.limitVerdicts`, `.staleDeliverables`, `.adaptiveEffort`, `.thinkingTimeBox`, `.todoTracking`, `.clock`, `.unpinnedInstalls` | `false` | The nudges (below), each on its own |
+| `tools.tasks` | `false` | `true` (or `KODACT_TASKS=1`, or `--tools` naming one of them) offers TaskCreate, TaskUpdate, TaskList and TaskGet in place of TodoWrite: the same task list one task at a time, with owners and tasks that wait for others, for skills, agents and hosts written for those tools. The list is kept in the transcript after each change, so `-c` brings it back |
 | `tools.notes`, `tools.checkpoint` | `false` | `true` (or `KODACT_NOTES=1`, `KODACT_CHECKPOINTS=1`) offers the Notes tool (notes given back after compaction and kept next to the transcript) and the Checkpoint tool (save and restore the project's files). Off by default: together they add about 1,900 characters to every request, and in the first 79 measured runs models called Notes never and Checkpoint twice. `nudges.passingSnapshots` brings Checkpoint with it |
 | `edit.lineRanges` | `false` | `true` (or `KODACT_EDIT_LINES=1`) lets Edit name the lines to replace (`start_line`, `end_line`, `anchor`) instead of retyping them as `old_string`. The anchor is the text of the first line: an edit whose line numbers moved since the file was read is refused with the lines as they are now |
 | `carryReasoning` | `false` (`true` in the terminal UI) | `true` (or `KODACT_CARRY_REASONING=1`; `0`, `false`, `no` or `off` turn it off): where the endpoint drops the model's reasoning between requests (chat completions, for every model but Gemini's), the reasoning of every reply still in the conversation goes back with each request, as `reasoning_content`. DeepSeek's thinking mode asks for exactly that when tools are used ("the `reasoning_content` of all previous turns should be passed back to the API"), and answers 400 without it. The reasoning counts toward the context like the rest of the conversation, and compaction summarizes it away with the rest: each reply's reasoning is added to every later request until then (with a prompt cache, read from the cache after the first). KodAct's own reminders that come with tool results then go in the last tool result, not in a user message, where a chat template that keeps reasoning only after the last user message (DeepSeek-V3.2's, Qwen3's) would drop it. Sub-agents follow the session. An endpoint that refuses the field (a 400 or 422 naming `reasoning_content`, not one asking for it) gets the request again without it, and requests to that model go without it for the rest of the session, with a warning. `scripts/probe-reasoning.py MODEL` tells whether an endpoint refuses the field, requires it, drops it or passes it to the model. Off until measured (eval task `layer-order`) |

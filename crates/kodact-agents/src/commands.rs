@@ -33,6 +33,29 @@ pub struct CommandDef {
     pub path: PathBuf,
     /// `user`, `project`, or the plugin's name.
     pub source: String,
+    /// `disable-model-invocation: true` keeps it out of the Skill tool (you type `/name`; the model can't).
+    pub model_invocable: bool,
+}
+
+impl CommandDef {
+    /// The command as the Skill tool offers it to the model: its text, arguments and allowed
+    /// tools, the same as when you type `/name`.
+    pub fn as_skill(&self) -> crate::SkillDef {
+        crate::SkillDef {
+            name: self.name.clone(),
+            description: self.description.clone(),
+            dir: self.path.parent().map(Path::to_path_buf).unwrap_or_default(),
+            body: self.body.clone(),
+            model_invocable: self.model_invocable,
+            // Already in the `/` menu as a command.
+            user_invocable: false,
+            source: self.source.clone(),
+            argument_hint: self.argument_hint.clone(),
+            allowed_tools: self.allowed_tools.clone(),
+            model: self.model.clone(),
+            ..Default::default()
+        }
+    }
 }
 
 fn md_files(dir: &Path, out: &mut Vec<PathBuf>) {
@@ -67,6 +90,7 @@ pub fn parse_command(name: &str, text: &str, path: &Path, source: &str) -> Comma
         body,
         path: path.to_path_buf(),
         source: source.to_string(),
+        model_invocable: !fm.flag("disable-model-invocation").unwrap_or(false),
     }
 }
 
@@ -238,6 +262,7 @@ mod tests {
             body: body.into(),
             path: PathBuf::new(),
             source: "project".into(),
+            model_invocable: true,
         }
     }
 

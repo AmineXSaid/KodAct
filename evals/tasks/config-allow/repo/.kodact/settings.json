@@ -1,0 +1,4 @@
+{
+  "model": "team-default",
+  "permissions": {"allow": ["Read", "Bash(make test)"]}
+}

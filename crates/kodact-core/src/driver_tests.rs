@@ -147,7 +147,24 @@ async fn model_effort_and_fast_reach_the_request() {
     let out = local(d, "/model haiku").await;
     assert!(out.contains("Model: claude-haiku-4-5 ·"), "{out}");
     assert!(out.contains("Effort low isn't available") && out.contains("Fast mode isn't available"), "{out}");
-    assert!(d.engine.system()[0].text.contains("Haiku 4.5"), "the environment names the new model");
+    let haiku = kodact_api::models::model_info_or_default("claude-haiku-4-5");
+    let limits = format!(
+        "reply limit: {}",
+        haiku
+            .max_output
+            .to_string()
+            .as_bytes()
+            .rchunks(3)
+            .rev()
+            .map(|c| std::str::from_utf8(c).unwrap())
+            .collect::<Vec<_>>()
+            .join(",")
+    );
+    let system = &d.engine.system()[0].text;
+    assert!(
+        system.contains(&limits) && !system.contains("Haiku"),
+        "the environment gives the new model's limits, not its name: {system}"
+    );
     assert_eq!(d.info.init.model, "claude-haiku-4-5");
     t.p.push(MockTurn::text("b"));
     run(d, "again").await;
@@ -2155,6 +2172,39 @@ async fn a_typed_skill_holds_its_frontmatter_for_its_turn_only() {
     assert!(t.d.engine.handle().skills_context().unwrap().contains("Ship v2"), "kept for compaction");
 }
 
+/// A custom command's `allowed-tools` and `model` hold for the turn it starts, as a skill's do,
+/// and end with it.
+#[tokio::test]
+async fn a_typed_command_holds_its_frontmatter_for_its_turn_only() {
+    let mut t = driver_with(|_, o| {
+        o.setting_sources = Some(vec![SettingSource::Project, SettingSource::Local]);
+    });
+    let dir = t.proj.join(".claude/commands");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("release.md"),
+        "---\ndescription: Cut a release\nallowed-tools: Bash(touch *)\nmodel: sonnet\n---\nRelease $ARGUMENTS.",
+    )
+    .unwrap();
+    t.d.engine.handle().set_known_models(vec![kodact_api::resolve_model("sonnet")]);
+    local(&mut t.d, "/reload-skills").await;
+    t.p.push(MockTurn::tool("Bash", serde_json::json!({"command": "touch released.txt"})));
+    t.p.push(MockTurn::text("Released."));
+    let r = run(&mut t.d, "/release v2").await;
+    assert!(!r.is_error, "{:?}", r.result);
+    let reqs = t.p.requests();
+    assert!(texts(&reqs[0]).contains("Release v2."), "{}", texts(&reqs[0]));
+    assert_eq!(reqs[0].model, kodact_api::resolve_model("sonnet"), "the command's model serves its turn");
+    assert!(t.proj.join("released.txt").exists(), "the grant let touch run: {}", texts(&reqs[1]));
+
+    t.p.push(MockTurn::tool("Bash", serde_json::json!({"command": "touch again.txt"})));
+    t.p.push(MockTurn::text("ok"));
+    run(&mut t.d, "and again").await;
+    let reqs = t.p.requests();
+    assert_eq!(reqs[2].model, "claude-opus-5-5", "the session's model is back");
+    assert!(!t.proj.join("again.txt").exists(), "the grant ended with its turn: {}", texts(&reqs[3]));
+}
+
 #[tokio::test]
 async fn the_model_loads_a_skill_and_its_grants_hold_for_the_rest_of_the_turn() {
     let mut t = driver();
@@ -2363,4 +2413,86 @@ async fn a_skills_claude_shorthand_no_endpoint_serves_keeps_the_model() {
     assert_eq!(first.model, before, "a gateway without Claude models would refuse the id");
     assert!(texts(first).contains("names a Claude model none of your endpoints serves"), "{}", texts(first));
     assert_eq!(first.output_config.as_ref().unwrap()["effort"], "low", "the effort still holds");
+}
+
+fn git(dir: &Path, args: &[&str]) {
+    let ok = std::process::Command::new("git").args(args).current_dir(dir).status().unwrap().success();
+    assert!(ok, "git {args:?}");
+}
+
+/// EnterWorktree moves the session into a new worktree and the task goes on there in the same
+/// input; ExitWorktree brings it back, and `remove` refuses to drop work unless told to.
+#[tokio::test]
+async fn worktree_tools_move_the_session_and_back() {
+    let mut t = driver_with(|_, o| {
+        for args in [
+            &["init", "-q", "-b", "main"][..],
+            &["config", "user.email", "t@t"],
+            &["config", "user.name", "t"],
+            &["commit", "-q", "--allow-empty", "-m", "first"],
+        ] {
+            git(&o.cwd, args);
+        }
+        o.allowed_tools = vec!["EnterWorktree".into(), "ExitWorktree".into()];
+    });
+    let wt = t.proj.join(".kodact/worktrees/feat");
+    t.p.push(MockTurn::tool("EnterWorktree", serde_json::json!({"name": "feat"})));
+    t.p.push(MockTurn::text("working in the worktree"));
+    let results = run_all(&mut t.d, "work on feat in a worktree").await;
+    assert_eq!(results.len(), 2, "the task goes on after the move: {results:?}");
+    assert_eq!(results[0].stop_reason.as_deref(), Some("moved"));
+    assert_eq!(results[1].result.as_deref(), Some("working in the worktree"));
+    let wt = wt.canonicalize().unwrap();
+    assert_eq!(t.d.info.cwd, wt);
+    assert_eq!(t.d.engine.tool_ctx().project_dir, wt);
+    assert_eq!(kodact_git::current_branch(&wt).as_deref(), Some("kodact/feat"));
+    let req = serde_json::to_string(&t.p.requests().last().unwrap().messages).unwrap();
+    assert!(req.contains("work on feat in a worktree") && req.contains("now works in"), "{req}");
+
+    // Uncommitted work: remove refuses, and the session stays.
+    std::fs::write(wt.join("new.txt"), "x").unwrap();
+    t.p.push(MockTurn::tool("ExitWorktree", serde_json::json!({"action": "remove"})));
+    t.p.push(MockTurn::text("kept it"));
+    run(&mut t.d, "done, remove it").await;
+    assert_eq!(t.d.info.cwd, wt);
+    let req = serde_json::to_string(&t.p.requests().last().unwrap().messages).unwrap();
+    assert!(req.contains("uncommitted changes"), "{req}");
+
+    t.p.push(MockTurn::tool("ExitWorktree", serde_json::json!({"action": "remove", "discard_changes": true})));
+    t.p.push(MockTurn::text("back"));
+    let results = run_all(&mut t.d, "discard it").await;
+    assert_eq!(results.last().unwrap().result.as_deref(), Some("back"));
+    assert_eq!(t.d.info.cwd, t.proj);
+    assert!(!wt.exists(), "the worktree is removed");
+    assert_eq!(kodact_git::current_branch(&t.proj).as_deref(), Some("main"));
+}
+
+/// Your custom commands are offered to the model through the Skill tool (the reference CLI's
+/// SlashCommand), arguments included; `disable-model-invocation` keeps one for you alone.
+#[tokio::test]
+async fn the_model_runs_custom_commands_through_skill() {
+    let t = driver_with(|_, o| {
+        let dir = o.cwd.join(".kodact/commands");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("changelog.md"),
+            "---\ndescription: Add a changelog entry\n---\nAdd a line to CHANGELOG.md for: $ARGUMENTS",
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("release.md"),
+            "---\ndescription: Cut a release\ndisable-model-invocation: true\n---\nTag it.",
+        )
+        .unwrap();
+    });
+    let mut t = t;
+    t.p.push(MockTurn::tool("Skill", serde_json::json!({"skill": "changelog", "args": "fixed the login"})));
+    t.p.push(MockTurn::text("added"));
+    run(&mut t.d, "note the login fix").await;
+    let first = &t.p.requests()[0];
+    let skill = first.tools.iter().find(|x| x.name == "Skill").expect("the Skill tool is offered");
+    assert!(skill.description.contains("changelog: Add a changelog entry"), "{}", skill.description);
+    assert!(!skill.description.contains("release"), "disable-model-invocation keeps it out");
+    let sent = serde_json::to_string(&t.p.requests()[1].messages).unwrap();
+    assert!(sent.contains("Add a line to CHANGELOG.md for: fixed the login"), "{sent}");
 }

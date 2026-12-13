@@ -19,6 +19,26 @@ pub struct ConnectOptions {
     pub timeout: Duration,
     /// For each request after that (`MCP_TOOL_TIMEOUT`, default 10 min).
     pub request_timeout: Duration,
+    /// Where OAuth tokens are read and refreshed (default: `mcp-oauth.json` in the config directory).
+    pub oauth_store: Option<PathBuf>,
+    /// Carries `type: "sdk"` servers' messages to the host, once it can answer.
+    pub sdk: SdkSlot,
+}
+
+/// Carries an SDK server's JSON-RPC messages to the host that runs it and returns its reply.
+#[async_trait::async_trait]
+pub trait SdkBridge: Send + Sync {
+    async fn send(&self, server: &str, message: Value) -> Result<Value, String>;
+}
+
+/// Where the host's bridge goes once its input is read (shared by every clone of the options).
+#[derive(Clone, Default)]
+pub struct SdkSlot(pub std::sync::Arc<std::sync::RwLock<Option<std::sync::Arc<dyn SdkBridge>>>>);
+
+impl std::fmt::Debug for SdkSlot {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(if self.0.read().unwrap().is_some() { "SdkSlot(set)" } else { "SdkSlot(empty)" })
+    }
 }
 
 impl ConnectOptions {
@@ -34,6 +54,8 @@ impl ConnectOptions {
             cwd: cwd.to_path_buf(),
             timeout: ms("MCP_TIMEOUT", 30_000),
             request_timeout: ms("MCP_TOOL_TIMEOUT", 600_000),
+            oauth_store: None,
+            sdk: SdkSlot::default(),
         }
     }
 }
@@ -46,6 +68,9 @@ pub struct ToolInfo {
     pub input_schema: Value,
     /// `annotations.readOnlyHint`: used only to run calls in parallel, never to skip a prompt.
     pub read_only_hint: bool,
+    /// The server says the tool can destroy something (`annotations.destructiveHint: true`, and
+    /// not read-only). Only an explicit mark counts: Auto runs every other MCP tool.
+    pub destructive_hint: bool,
 }
 
 pub struct McpClient {
@@ -65,9 +90,20 @@ impl McpClient {
             ServerConfig::Stdio { command, args, env } => {
                 Box::new(StdioTransport::spawn(command, args, env, &opts.cwd, roots)?)
             }
-            ServerConfig::Http { url, headers } => Box::new(HttpTransport::new(url, headers, roots)),
+            ServerConfig::Http { url, headers } => Box::new(
+                HttpTransport::new(url, headers, roots)
+                    .with_oauth(name, crate::oauth::store_at(opts.oauth_store.as_deref())),
+            ),
             ServerConfig::Sse { url, headers } => {
                 Box::new(SseTransport::connect(url, headers, roots, opts.timeout).await?)
+            }
+            ServerConfig::Sdk { name } => {
+                let Some(bridge) = opts.sdk.0.read().unwrap().clone() else {
+                    return Err(McpError::Transport(
+                        "an SDK server runs in the host: it connects once the host is reading (stream-json)".into(),
+                    ));
+                };
+                Box::new(crate::transport::SdkTransport::new(name, bridge, roots))
             }
         };
         let init = transport
@@ -150,6 +186,8 @@ impl McpClient {
                         .filter(Value::is_object)
                         .unwrap_or_else(|| json!({"type": "object", "properties": {}})),
                     read_only_hint: t.pointer("/annotations/readOnlyHint").and_then(Value::as_bool).unwrap_or(false),
+                    destructive_hint: t.pointer("/annotations/destructiveHint").and_then(Value::as_bool) == Some(true)
+                        && t.pointer("/annotations/readOnlyHint").and_then(Value::as_bool) != Some(true),
                 })
             })
             .collect())

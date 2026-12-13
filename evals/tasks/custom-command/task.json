@@ -1,0 +1,8 @@
+{
+  "instruction": "I fixed the login timeout bug. Add the changelog entry for it, the way this project does them.",
+  "check": "python3 \"$KODACT_EVAL_TASK_DIR/hidden/check.py\"",
+  "pillar": "compatibility",
+  "tags": ["commands", "skills", "everyday"],
+  "timeout_secs": 300,
+  "args": ["--permission-mode", "acceptEdits"]
+}

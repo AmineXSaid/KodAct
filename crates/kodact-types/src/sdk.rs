@@ -26,8 +26,12 @@ pub enum SdkMessage {
     Result(Box<ResultMessage>),
     ControlRequest(ControlRequest),
     ControlResponse(ControlResponse),
-    ControlCancelRequest { request_id: String },
+    ControlCancelRequest {
+        request_id: String,
+    },
     ToolProgress(ToolProgress),
+    /// `--prompt-suggestions`: a predicted next prompt, after a turn.
+    PromptSuggestion(PromptSuggestion),
     KeepAlive,
 }
 
@@ -136,6 +140,14 @@ pub struct ToolProgress {
     pub tool_name: String,
     pub parent_tool_use_id: Option<String>,
     pub elapsed_time_seconds: f64,
+    pub session_id: String,
+    pub uuid: String,
+}
+
+/// `{"type":"prompt_suggestion","suggestion":...}`: what the person will likely type next.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PromptSuggestion {
+    pub suggestion: String,
     pub session_id: String,
     pub uuid: String,
 }

@@ -29,6 +29,8 @@ pub struct PromptSpec {
     pub short: bool,
     /// `nudges.todoTracking`: the task-list section and TodoWrite's long description.
     pub todo_tracking: bool,
+    /// `tools.tasks`: the task tools in place of TodoWrite.
+    pub task_tools: bool,
     pub env: EnvInfo,
 }
 
@@ -45,6 +47,7 @@ impl PromptSpec {
             autonomous: self.autonomous,
             short: self.short,
             todo_tracking: self.todo_tracking,
+            task_tools: self.task_tools,
         }
     }
 

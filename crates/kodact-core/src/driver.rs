@@ -112,6 +112,8 @@ pub struct Driver {
     /// What immediate commands read while a turn holds the driver (C17).
     view: crate::view::SessionView,
     rebuild: Option<Rebuild>,
+    /// The hooks an SDK host registered in `initialize`, kept across session switches.
+    sdk_hooks: Option<(serde_json::Value, Arc<dyn kodact_hooks::HookCallbacks>)>,
     /// Scheduled prompts (`None` when KODACT_DISABLE_CRON is set).
     pub scheduler: Option<crate::schedule_tools::SharedScheduler>,
     /// The self-paced `/loop` iteration in progress, if any.
@@ -198,6 +200,7 @@ impl Driver {
             live,
             view,
             rebuild: None,
+            sdk_hooks: None,
             scheduler: s.scheduler,
             self_paced: None,
             fallback_pending: None,
@@ -336,6 +339,14 @@ impl Driver {
     }
 
     /// Let the driver build other sessions: `opts` as the session was launched.
+    /// Keep the hooks an SDK host registered in `initialize`; `cb` runs them. Returns what
+    /// could not be read.
+    pub fn set_sdk_hooks(&mut self, hooks: serde_json::Value, cb: Arc<dyn kodact_hooks::HookCallbacks>) -> Vec<String> {
+        let errors = self.engine.hooks().add_callback_hooks(&hooks, cb.clone());
+        self.sdk_hooks = Some((hooks, cb));
+        errors
+    }
+
     pub fn set_rebuild(
         &mut self,
         opts: LaunchOptions,
@@ -559,6 +570,10 @@ impl Driver {
         }
         next.subtasks = std::mem::take(&mut self.subtasks);
         next.rebuild = self.rebuild.take();
+        if let Some((hooks, cb)) = self.sdk_hooks.take() {
+            next.engine.hooks().add_callback_hooks(&hooks, cb.clone());
+            next.sdk_hooks = Some((hooks, cb));
+        }
         next.live = self.live.clone();
         next.live.set(&next.engine, &next.info.session_id);
         // The view too: front ends hold it. Effects still waiting apply to the new session.
@@ -702,7 +717,26 @@ impl Driver {
     }
 
     /// After a turn: check an active goal, then settle a self-paced loop iteration.
-    async fn after_turn(&mut self, result: TurnResult, engine_turn: bool, report: &mut Report<'_>) {
+    async fn after_turn(&mut self, mut result: TurnResult, engine_turn: bool, report: &mut Report<'_>) {
+        // EnterWorktree / ExitWorktree ended the step: move the session, then go on with the task there.
+        while let Some(to) = self.engine.take_pending_move() {
+            let note = match self.switch(Switch::Cd(to.clone())).await {
+                Ok(()) => format!(
+                    "This session now works in {}, as the worktree tool asked. Paths are relative to it. \
+                     Continue the task.",
+                    to.display()
+                ),
+                Err(e) => format!(
+                    "The session could not move to {} ({e}). Keep working where you are, and use absolute \
+                     paths for files there.",
+                    to.display()
+                ),
+            };
+            self.notice(NoticeLevel::Info, format!("Now working in {}", self.info.cwd.display()));
+            result = self.submit(MessageContent::Text(format!("<system-reminder>\n{note}\n</system-reminder>"))).await;
+            self.record(&result, false);
+            report(&result);
+        }
         let mut interrupted = result.stop_reason.as_deref() == Some("interrupted");
         // A turn that failed or was blocked before its first model call still counts for the goal.
         if engine_turn && (result.num_turns > 0 || result.is_error || result.prompt_blocked.is_some() || interrupted) {

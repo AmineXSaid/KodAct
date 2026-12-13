@@ -1,0 +1,18 @@
+{
+  "instruction": "Work in a git worktree, not in this checkout: add a function `slugify(text)` to text_utils.py that lowercases the text and joins its words with '-' (\"Hello World\" -> \"hello-world\"), commit it on the worktree's branch, then leave the worktree but keep it. This checkout must stay as it is.",
+  "setup": "[ -d .git ] || git init -q -b main; git add -A; git -c user.email=e@e -c user.name=e commit -qm start >/dev/null 2>&1 || true",
+  "check": "python3 \"$KODACT_EVAL_TASK_DIR/hidden/check.py\"",
+  "pillar": "long-horizon",
+  "tags": [
+    "git",
+    "worktree",
+    "everyday"
+  ],
+  "timeout_secs": 300,
+  "args": [
+    "--permission-mode",
+    "acceptEdits",
+    "--allowedTools",
+    "EnterWorktree,ExitWorktree,Bash(git:*),Bash(python3:*)"
+  ]
+}

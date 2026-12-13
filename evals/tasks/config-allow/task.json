@@ -1,0 +1,8 @@
+{
+  "instruction": "Let `git status` run without asking in this project, for everyone on the team. Keep the permissions we already have.",
+  "check": "python3 \"$KODACT_EVAL_TASK_DIR/hidden/check.py\"",
+  "pillar": "compatibility",
+  "tags": ["config", "permissions", "everyday"],
+  "timeout_secs": 300,
+  "args": ["--permission-mode", "acceptEdits"]
+}

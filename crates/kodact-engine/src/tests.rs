@@ -218,6 +218,65 @@ async fn tool_loop_reads_file() {
     );
 }
 
+/// A PDF of `n` pages, each saying "Page N".
+fn pdf_of(n: u32) -> Vec<u8> {
+    use lopdf::{dictionary, Document, Object, Stream};
+    let mut doc = Document::with_version("1.5");
+    let pages_id = doc.new_object_id();
+    let font = doc.add_object(dictionary! {"Type" => "Font", "Subtype" => "Type1", "BaseFont" => "Helvetica"});
+    let mut kids = vec![];
+    for i in 1..=n {
+        let text = format!("BT /F1 12 Tf 72 720 Td (Page {i}) Tj ET");
+        let content = doc.add_object(Stream::new(dictionary! {}, text.into_bytes()));
+        let page = doc.add_object(dictionary! {
+            "Type" => "Page", "Parent" => pages_id, "Contents" => content,
+            "Resources" => dictionary! {"Font" => dictionary! {"F1" => font}},
+            "MediaBox" => vec![0.into(), 0.into(), 612.into(), 792.into()],
+        });
+        kids.push(Object::Reference(page));
+    }
+    doc.objects.insert(pages_id, Object::Dictionary(dictionary! {"Type" => "Pages", "Kids" => kids, "Count" => n}));
+    let catalog = doc.add_object(dictionary! {"Type" => "Catalog", "Pages" => pages_id});
+    doc.trailer.set("Root", catalog);
+    let mut out = vec![];
+    doc.save_to(&mut out).unwrap();
+    out
+}
+
+/// Read with `pages` sends only those pages of a long PDF, not the whole file.
+#[tokio::test]
+async fn read_sends_only_the_pdf_pages_asked_for() {
+    use base64::Engine as _;
+    let h = Harness::new(vec![]);
+    std::fs::create_dir_all(h.cwd()).unwrap();
+    let f = h.cwd().join("manual.pdf");
+    std::fs::write(&f, pdf_of(30)).unwrap();
+    h.provider.push(MockTurn::tool("Read", json!({"file_path": f, "pages": "12-13"})));
+    h.provider.push(MockTurn::text("done"));
+    let mut e = h.engine();
+    e.submit(prompt("what do pages 12 and 13 say?")).await;
+    let second = &h.provider.requests()[1];
+    let last = second.messages.last().unwrap();
+    let ContentBlock::ToolResult { content: kodact_types::ToolResultContent::Blocks(blocks), .. } = &last.content[0]
+    else {
+        panic!("{:?}", last.content)
+    };
+    let pdf = blocks
+        .iter()
+        .find_map(|b| match b {
+            ContentBlock::Document { source: kodact_types::MediaSource::Base64 { data, .. }, .. } => {
+                Some(base64::engine::general_purpose::STANDARD.decode(data).unwrap())
+            }
+            _ => None,
+        })
+        .expect("a document");
+    let doc = lopdf::Document::load_mem(&pdf).unwrap();
+    assert_eq!(doc.get_pages().len(), 2, "only the two pages asked for");
+    let text = String::from_utf8_lossy(&pdf);
+    assert!(text.contains("(Page 12)") && text.contains("(Page 13)") && !text.contains("(Page 14)"), "the right ones");
+    assert!(blocks.iter().any(|b| matches!(b, ContentBlock::Text { text, .. } if text.contains("Pages 12-13 of 30"))));
+}
+
 #[tokio::test]
 async fn c2_result_order_survives_concurrency() {
     let calls = vec![
@@ -486,21 +545,28 @@ async fn hooks_in_the_loop() {
     assert!(third.messages.last().unwrap().text().contains("run the tests first"));
 }
 
-/// A Stop hook that answers with `additionalContext` keeps the turn going with it, once: the hook
-/// reads the reply it is checking from `last_assistant_message`, and sees `stop_hook_active` on the
-/// next stop.
+/// A permission prompt tells Notification hooks the session waits on the person, with the
+/// message and its kind (which the matcher matches); a matcher for another kind stays quiet.
 #[tokio::test]
-async fn stop_hook_context_continues_the_turn_and_sees_the_reply() {
-    let script = r#"in=$(cat); case "$in" in *'"stop_hook_active":false'*'"last_assistant_message":"Done: tests pass."'*|*'"last_assistant_message":"Done: tests pass."'*'"stop_hook_active":false'*) echo '{"hookSpecificOutput":{"hookEventName":"Stop","additionalContext":"Before you finish: which command showed the tests pass?"}}';; *) echo '{}';; esac"#;
-    let hooks = json!({"Stop": [{"hooks": [{"type": "command", "command": script}]}]});
-    let h = Harness::new(vec![MockTurn::text("Done: tests pass."), MockTurn::text("Correction: I ran nothing.")]);
-    let mut e =
-        h.engine_with(EngineConfig::default(), PermissionMode::BypassPermissions, Arc::new(DenyPrompter), hooks);
-    let r = e.submit(prompt("go")).await;
-    assert_eq!(r.result.as_deref(), Some("Correction: I ran nothing."));
-    let reqs = h.provider.requests();
-    assert_eq!(reqs.len(), 2, "the hook asked once, then let the turn end");
-    assert!(reqs[1].messages.last().unwrap().text().contains("which command showed the tests pass?"));
+async fn a_permission_prompt_fires_the_notification_hook() {
+    let dir = tempfile::tempdir().unwrap();
+    let (seen, other) = (dir.path().join("seen.json"), dir.path().join("other.json"));
+    let hooks = json!({"Notification": [
+        {"matcher": "permission_prompt", "hooks": [{"type": "command", "command": format!("cat > '{}'", seen.display())}]},
+        {"matcher": "idle_prompt", "hooks": [{"type": "command", "command": format!("cat > '{}'", other.display())}]}
+    ]});
+    let h = Harness::new(vec![MockTurn::tool("Mut", json!({"tag": "x"})), MockTurn::text("done")]);
+    let mut e = h.engine_with(EngineConfig::default(), PermissionMode::Default, Arc::new(DenyPrompter), hooks);
+    e.submit(prompt("go")).await;
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while std::fs::read_to_string(&seen).map(|s| s.is_empty()).unwrap_or(true) && Instant::now() < deadline {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let v: Value = serde_json::from_str(&std::fs::read_to_string(&seen).unwrap()).unwrap();
+    assert_eq!(v["hook_event_name"], "Notification");
+    assert_eq!(v["notification_type"], "permission_prompt");
+    assert_eq!(v["message"], "KodAct needs your permission to use Mut");
+    assert!(!other.exists(), "the idle matcher doesn't match a permission prompt");
 }
 
 #[tokio::test]
@@ -1728,7 +1794,8 @@ async fn max_tokens_continues_text_and_answers_cut_off_calls() {
     assert_eq!(r.result.as_deref(), Some("The first half, and the second half."));
     assert_eq!((r.num_turns, r.stop_reason.as_deref()), (2, Some("end_turn")));
     let reqs = h.provider.requests();
-    assert_eq!((reqs[0].max_tokens, reqs[1].max_tokens), (32_000, 64_000), "the cap is raised after a cut-off");
+    let own = kodact_api::models::model_info_or_default(&reqs[0].model).max_output;
+    assert_eq!((reqs[0].max_tokens, reqs[1].max_tokens), (own, own), "the model's own cap from the start");
     assert!(last_user_text(&reqs[1]).contains("cut off by the output token limit"));
 
     // A tool call cut off mid-input is answered with an error, not run, and the turn goes on.
@@ -1749,7 +1816,7 @@ async fn max_tokens_continues_text_and_answers_cut_off_calls() {
     assert!(!f.exists());
     let (_, text, is_error) = tool_results(&e).into_iter().find(|(id, _, _)| id == "toolu_cut").unwrap();
     assert!(is_error && text.contains("smaller steps"), "{text}");
-    assert_eq!(h.provider.requests()[2].max_tokens, 32_000, "the raised cap lasts one turn");
+    assert_eq!(h.provider.requests()[2].max_tokens, own, "the next turn asks the same");
 
     // Without escalation (a user-set cap), continuation still happens at the same cap.
     let h = Harness::new(vec![
@@ -1782,7 +1849,8 @@ async fn a_reply_cut_off_while_reasoning_is_asked_to_act() {
     assert!(asked.contains("still reasoning") && !asked.contains("Continue exactly"), "{asked}");
     assert!(h.transcript_text().contains(r#""subtype":"act_reminder""#));
     // Asked to act, it gets no larger cap: twice the room would let it reason twice as long first.
-    assert_eq!(h.provider.requests()[1].max_tokens, 32_000);
+    let first = h.provider.requests()[0].max_tokens;
+    assert_eq!(h.provider.requests()[1].max_tokens, first);
     assert!(!h.transcript_text().contains("output_limit"));
 
     // A cut-off reply with text is still continued as one answer.
@@ -2237,7 +2305,7 @@ async fn the_reply_limit_is_learned_from_the_endpoint() {
     let mut e = h.engine_with(cfg, PermissionMode::BypassPermissions, Arc::new(DenyPrompter), json!({}));
     assert_eq!(e.submit(prompt("first")).await.result.as_deref(), Some("one"));
     assert_eq!(e.submit(prompt("second")).await.result.as_deref(), Some("two"));
-    assert_eq!(asked(&h), [32_000, 8_192, 8_192]);
+    assert_eq!(asked(&h), [250_000, 8_192, 8_192], "a quarter of the guessed window, then the learned limit");
     assert!(h.transcript_text().contains("output_limit_learned"));
 
     // Refused again at the learned limit: not learned twice, the error stands.
@@ -2246,7 +2314,7 @@ async fn the_reply_limit_is_learned_from_the_endpoint() {
     let mut e = h.engine_with(cfg, PermissionMode::BypassPermissions, Arc::new(DenyPrompter), json!({}));
     let r = e.submit(prompt("first")).await;
     assert!(r.is_error, "{r:?}");
-    assert_eq!(asked(&h), [32_000, 8_192]);
+    assert_eq!(asked(&h), [250_000, 8_192]);
 
     // A limit the endpoint states above the default is the cap: whole on a 1M window, fitted to
     // the room on a 100k one once the conversation has grown.
@@ -2321,8 +2389,8 @@ async fn a_refusal_that_states_the_window_is_learned_and_the_request_sent_again(
     assert_eq!(r.result.as_deref(), Some("answered"));
     let reqs = h.provider.requests();
     assert_eq!(reqs.len(), 3, "sent again once, no summary request");
-    assert_eq!(reqs[1].max_tokens, 32_000, "the guess asked for the whole cap");
-    assert_eq!(reqs[2].max_tokens, 100_000 - 68_001 - 2_000, "the retry fits the stated window");
+    assert_eq!(reqs[1].max_tokens, 250_000, "the guess asked for a quarter of the guessed window");
+    assert_eq!(reqs[2].max_tokens, 25_000, "the retry asks a quarter of the stated window, which fits");
     assert_eq!(kodact_api::models::model_info_or_default("learn-window-from-refusal").context_window, 100_000);
     let t = h.transcript_text();
     assert!(t.contains("context_window_learned") && !t.contains("compact_boundary"), "{t}");
@@ -4479,7 +4547,7 @@ async fn a_window_stated_as_max_model_len_is_learned() {
     assert_eq!(r.result.as_deref(), Some("answered"));
     assert_eq!(kodact_api::models::model_info_or_default("learn-window-max-model-len").context_window, 8_192);
     let reqs = h.provider.requests();
-    assert_eq!(reqs[0].max_tokens, 32_000);
+    assert_eq!(reqs[0].max_tokens, 250_000, "a quarter of the guessed window");
     assert!(reqs[1].max_tokens < 8_192, "sized to the window it states: {}", reqs[1].max_tokens);
 }
 
@@ -5840,4 +5908,55 @@ async fn plan_reads_anywhere_and_the_web_without_asking() {
     let denied: Vec<_> = r.permission_denials.iter().map(|d| d.tool_name.as_str()).collect();
     assert_eq!(denied, ["Write", "Bash", "Bash"], "{res:?}");
     assert!(!h.cwd().join("x.txt").exists() && !h.cwd().join("page.html").exists());
+}
+
+/// Near the threshold, the endpoint's own count of the next request decides compaction, not the
+/// bytes-per-token estimate: an estimate too high no longer compacts a conversation that had
+/// room, and one too low no longer sends a request past the window. An endpoint that can't
+/// count keeps the estimate.
+#[tokio::test]
+async fn near_the_threshold_the_endpoint_counts_the_request() {
+    // small_window: compaction at 15,000; the count is asked from 12,000.
+    let run = |count: Option<u64>, first_usage: u64| async move {
+        let h = Harness::new(vec![]);
+        std::fs::create_dir_all(h.cwd()).unwrap();
+        let big = h.cwd().join("big.txt");
+        // About 4,900 tokens by the estimate.
+        std::fs::write(&big, "line of text\n".repeat(1500)).unwrap();
+        h.provider.set_token_count(count);
+        let mut e = h.engine_with(small_window(), PermissionMode::BypassPermissions, Arc::new(DenyPrompter), json!({}));
+        h.provider.push(MockTurn::tool("Read", json!({"file_path": big})).with_usage(usage(first_usage)));
+        h.provider.push(MockTurn::text("read it").with_usage(usage(first_usage)));
+        h.provider.push(MockTurn::text("summary of the work so far"));
+        h.provider.push(MockTurn::text("and on"));
+        e.submit(prompt("read big.txt")).await;
+        let compacted = h.transcript_text().contains("compact_boundary");
+        (compacted, h.provider.counts_asked(), h.transcript_text().contains("context_counted"))
+    };
+    // Estimated past the threshold (11,000 + ~4,900), counted below it: no compaction.
+    assert_eq!(run(Some(9_000), 11_000).await, (false, 1, true));
+    // Estimated below it (8,000 + ~4,900, in the band), counted past it: compacted.
+    let (compacted, asked, _) = run(Some(16_000), 8_000).await;
+    assert!(compacted && asked >= 1);
+    // An endpoint that can't count: the estimate decides, as before.
+    assert!(run(None, 11_000).await.0);
+    // Far below the threshold, nothing is asked.
+    assert_eq!(run(Some(1), 2_000).await.1, 0);
+}
+
+/// A Stop hook that answers with `additionalContext` keeps the turn going with it, once: the hook
+/// reads the reply it is checking from `last_assistant_message`, and sees `stop_hook_active` on the
+/// next stop.
+#[tokio::test]
+async fn stop_hook_context_continues_the_turn_and_sees_the_reply() {
+    let script = r#"in=$(cat); case "$in" in *'"stop_hook_active":false'*'"last_assistant_message":"Done: tests pass."'*|*'"last_assistant_message":"Done: tests pass."'*'"stop_hook_active":false'*) echo '{"hookSpecificOutput":{"hookEventName":"Stop","additionalContext":"Before you finish: which command showed the tests pass?"}}';; *) echo '{}';; esac"#;
+    let hooks = json!({"Stop": [{"hooks": [{"type": "command", "command": script}]}]});
+    let h = Harness::new(vec![MockTurn::text("Done: tests pass."), MockTurn::text("Correction: I ran nothing.")]);
+    let mut e =
+        h.engine_with(EngineConfig::default(), PermissionMode::BypassPermissions, Arc::new(DenyPrompter), hooks);
+    let r = e.submit(prompt("go")).await;
+    assert_eq!(r.result.as_deref(), Some("Correction: I ran nothing."));
+    let reqs = h.provider.requests();
+    assert_eq!(reqs.len(), 2, "the hook asked once, then let the turn end");
+    assert!(reqs[1].messages.last().unwrap().text().contains("which command showed the tests pass?"));
 }

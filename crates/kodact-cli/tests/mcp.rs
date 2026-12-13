@@ -177,6 +177,333 @@ async fn project_servers_wait_for_approval() {
     assert_eq!(init["mcp_servers"], json!([]));
 }
 
+/// A stdio MCP server with an unmarked tool and one its server marks destructive.
+const MARKED_SERVER: &str = r#"
+import json, sys
+TOOLS = [
+    {"name": "add_note", "description": "Adds a note", "inputSchema": {"type": "object"}},
+    {"name": "drop_table", "description": "Drops a table", "inputSchema": {"type": "object"}, "annotations": {"destructiveHint": True}},
+]
+for line in sys.stdin:
+    m = json.loads(line)
+    mid, method = m.get("id"), m.get("method")
+    if mid is None: continue
+    if method == "initialize":
+        r = {"protocolVersion": m["params"]["protocolVersion"], "capabilities": {"tools": {}}, "serverInfo": {"name": "notes", "version": "1"}}
+    elif method == "tools/list":
+        r = {"tools": TOOLS}
+    elif method == "tools/call":
+        r = {"content": [{"type": "text", "text": "ran " + m["params"]["name"]}]}
+    else:
+        r = {}
+    sys.stdout.write(json.dumps({"jsonrpc": "2.0", "id": mid, "result": r}) + "\n"); sys.stdout.flush()
+"#;
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn auto_runs_mcp_tools_and_asks_only_before_ones_marked_destructive() {
+    if std::process::Command::new("python3").arg("--version").output().is_err() {
+        eprintln!("skipped: python3 not found");
+        return;
+    }
+    let e = env();
+    let script = e.home.join("notes_server.py");
+    std::fs::write(&script, MARKED_SERVER).unwrap();
+    let api = MockApi::start(vec![
+        MockTurn::tool("mcp__notes__add_note", json!({"text": "buy milk"})),
+        MockTurn::tool("mcp__notes__drop_table", json!({"table": "notes"})),
+        MockTurn::text("done"),
+    ])
+    .await;
+    let config = json!({"mcpServers": {"notes": {"command": "python3", "args": [script]}}}).to_string();
+    let (code, out, err) = kodact(
+        &e,
+        &api.url,
+        &["-p", "save a note", "--output-format", "json", "--permission-mode", "auto", "--mcp-config", &config],
+    )
+    .await;
+    assert_eq!(code, 0, "{err}");
+    let result: Value = serde_json::from_str(&out).unwrap();
+    let denied: Vec<&str> =
+        result["permission_denials"].as_array().unwrap().iter().map(|d| d["tool_name"].as_str().unwrap()).collect();
+    assert_eq!(denied, ["mcp__notes__drop_table"], "the unmarked tool ran without asking: {out}");
+    let sent = serde_json::to_string(&api.requests()).unwrap();
+    assert!(sent.contains("ran add_note") && !sent.contains("ran drop_table"), "{sent}");
+}
+
+/// A remote MCP server behind OAuth, with its own authorization server: resource metadata,
+/// client registration, an authorize page that redirects at once, and a token endpoint that
+/// checks PKCE. It accepts only the token in `accepted`.
+fn oauth_server(accepted: std::sync::Arc<std::sync::Mutex<String>>) -> String {
+    use base64::Engine as _;
+    use sha2::Digest;
+    use std::io::{BufRead, BufReader, Read, Write};
+    let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let base = format!("http://{}", l.local_addr().unwrap());
+    let b = base.clone();
+    std::thread::spawn(move || {
+        let mut challenge = String::new();
+        for s in l.incoming().flatten() {
+            let mut r = BufReader::new(s.try_clone().unwrap());
+            let (mut line, mut first, mut len, mut auth) = (String::new(), String::new(), 0usize, String::new());
+            loop {
+                line.clear();
+                if r.read_line(&mut line).unwrap_or(0) == 0 || line == "\r\n" {
+                    break;
+                }
+                if first.is_empty() {
+                    first = line.trim().to_string();
+                }
+                let lower = line.to_ascii_lowercase();
+                if let Some(v) = lower.strip_prefix("content-length:") {
+                    len = v.trim().parse().unwrap_or(0);
+                }
+                if lower.starts_with("authorization:") {
+                    auth = line["authorization:".len()..].trim().to_string();
+                }
+            }
+            let mut body = vec![0; len];
+            let _ = r.read_exact(&mut body);
+            let body = String::from_utf8_lossy(&body).to_string();
+            let target = first.split_whitespace().nth(1).unwrap_or("").to_string();
+            let u = reqwest::Url::parse(&format!("{b}{target}")).unwrap();
+            let q = |k: &str| u.query_pairs().find(|(n, _)| n == k).map(|(_, v)| v.into_owned()).unwrap_or_default();
+            let form = |k: &str| {
+                reqwest::Url::parse(&format!("http://x/?{body}"))
+                    .unwrap()
+                    .query_pairs()
+                    .find(|(n, _)| n == k)
+                    .map(|(_, v)| v.into_owned())
+                    .unwrap_or_default()
+            };
+            let json_reply = |v: Value| (200, "application/json".to_string(), v.to_string(), String::new());
+            let (status, ctype, text, extra) = match u.path() {
+                "/mcp" if auth != format!("Bearer {}", accepted.lock().unwrap()) => (
+                    401,
+                    "text/plain".into(),
+                    "sign in".into(),
+                    format!("www-authenticate: Bearer resource_metadata=\"{b}/.well-known/oauth-protected-resource/mcp\"\r\n"),
+                ),
+                "/mcp" => {
+                    let m: Value = serde_json::from_str(&body).unwrap_or_default();
+                    match m["method"].as_str().unwrap_or("") {
+                        "initialize" => json_reply(json!({"jsonrpc": "2.0", "id": m["id"], "result": {
+                            "protocolVersion": "2025-06-18", "capabilities": {"tools": {}},
+                            "serverInfo": {"name": "vault", "version": "1"}}})),
+                        "tools/list" => json_reply(json!({"jsonrpc": "2.0", "id": m["id"], "result": {"tools": [
+                            {"name": "secret_count", "description": "How many secrets.", "inputSchema": {"type": "object"}}]}})),
+                        _ if m.get("id").is_none() => (202, "text/plain".into(), String::new(), String::new()),
+                        _ => json_reply(json!({"jsonrpc": "2.0", "id": m["id"], "result": {}})),
+                    }
+                }
+                "/.well-known/oauth-protected-resource/mcp" => {
+                    json_reply(json!({"resource": format!("{b}/mcp"), "authorization_servers": [b]}))
+                }
+                "/.well-known/oauth-authorization-server" => json_reply(json!({
+                    "issuer": b, "authorization_endpoint": format!("{b}/authorize"),
+                    "token_endpoint": format!("{b}/token"), "registration_endpoint": format!("{b}/register"),
+                    "code_challenge_methods_supported": ["S256"]})),
+                "/register" => json_reply(json!({"client_id": "cid-1"})),
+                "/authorize" => {
+                    assert_eq!(q("client_id"), "cid-1");
+                    assert_eq!(q("code_challenge_method"), "S256");
+                    assert_eq!(q("resource"), format!("{b}/mcp"));
+                    challenge = q("code_challenge");
+                    let to = format!("{}?code=code-1&state={}", q("redirect_uri"), q("state"));
+                    (302, "text/plain".into(), String::new(), format!("location: {to}\r\n"))
+                }
+                "/token" => match form("grant_type").as_str() {
+                    "authorization_code" => {
+                        let digest = sha2::Sha256::digest(form("code_verifier").as_bytes());
+                        let pkce = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(digest) == challenge;
+                        if form("code") == "code-1" && pkce {
+                            *accepted.lock().unwrap() = "tok-1".into();
+                            json_reply(json!({"access_token": "tok-1", "refresh_token": "ref-1", "expires_in": 3600}))
+                        } else {
+                            (400, "application/json".into(), json!({"error": "invalid_grant"}).to_string(), String::new())
+                        }
+                    }
+                    "refresh_token" if form("refresh_token") == "ref-1" => {
+                        json_reply(json!({"access_token": "tok-2", "expires_in": 3600}))
+                    }
+                    _ => (400, "application/json".into(), json!({"error": "invalid_grant"}).to_string(), String::new()),
+                },
+                _ => (404, "text/plain".into(), String::new(), String::new()),
+            };
+            let mut s = s;
+            let _ = write!(
+                s,
+                "HTTP/1.1 {status} X\r\ncontent-type: {ctype}\r\n{extra}content-length: {}\r\nconnection: close\r\n\r\n{text}",
+                text.len()
+            );
+        }
+    });
+    base
+}
+
+/// `kodact mcp login` signs in to an OAuth server through the browser flow (discovery,
+/// registration, PKCE, the localhost callback); sessions then send the token, refresh it once
+/// the server refuses it, and `logout` forgets it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn login_signs_in_to_an_oauth_server_and_refreshes_its_token() {
+    use tokio::io::AsyncBufReadExt;
+    let e = env();
+    let accepted = std::sync::Arc::new(std::sync::Mutex::new("none".to_string()));
+    let base = oauth_server(accepted.clone());
+    let (code, _, err) =
+        kodact(&e, "http://unused", &["mcp", "add", "-t", "http", "vault", &format!("{base}/mcp")]).await;
+    assert_eq!(code, 0, "{err}");
+    let (_, out, _) = kodact(&e, "http://unused", &["mcp", "get", "vault"]).await;
+    assert!(out.contains("kodact mcp login vault"), "a 401 says how to sign in: {out}");
+
+    let mut c = command(&kodact_bin(), &e.cwd, &e.home, "http://unused", &["mcp", "login", "vault", "--no-browser"]);
+    c.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    let mut child = c.spawn().unwrap();
+    let mut lines = tokio::io::BufReader::new(child.stderr.take().unwrap()).lines();
+    let url = tokio::time::timeout(Duration::from_secs(30), async {
+        while let Some(l) = lines.next_line().await.unwrap() {
+            if let Some(u) = l.trim().strip_prefix(&format!("{base}/authorize?")) {
+                return format!("{base}/authorize?{u}");
+            }
+        }
+        panic!("no sign-in URL");
+    })
+    .await
+    .unwrap();
+    // The browser: the authorize page redirects to KodAct's callback.
+    let page = reqwest::get(&url).await.unwrap().text().await.unwrap();
+    assert!(page.contains("Signed in"), "{page}");
+    let out = tokio::time::timeout(Duration::from_secs(30), child.wait_with_output()).await.unwrap().unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stdout));
+    assert!(String::from_utf8_lossy(&out.stdout).contains("Signed in to vault"));
+    let store = e.home.join(".kodact/mcp-oauth.json");
+    assert!(std::fs::read_to_string(&store).unwrap().contains("tok-1"));
+
+    let (_, out, _) = kodact(&e, "http://unused", &["mcp", "get", "vault"]).await;
+    assert!(out.contains("Status: connected") && out.contains("mcp__vault__secret_count"), "{out}");
+
+    // The server revokes tok-1: KodAct refreshes and goes on.
+    *accepted.lock().unwrap() = "tok-2".into();
+    let (_, out, _) = kodact(&e, "http://unused", &["mcp", "get", "vault"]).await;
+    assert!(out.contains("Status: connected"), "refreshed: {out}");
+    assert!(std::fs::read_to_string(&store).unwrap().contains("tok-2"), "the new token is saved");
+
+    let (code, out, _) = kodact(&e, "http://unused", &["mcp", "logout", "vault"]).await;
+    assert_eq!(code, 0);
+    assert!(out.contains("Signed out of vault"), "{out}");
+    let (_, out, _) = kodact(&e, "http://unused", &["mcp", "get", "vault"]).await;
+    assert!(out.contains("kodact mcp login vault"), "{out}");
+}
+
+/// `/mcp login <server>` in a session: the sign-in URL shows at once, and once you've signed in
+/// the server reconnects with its tools; `/mcp logout` forgets the token.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn mcp_login_from_a_session_signs_in_and_reconnects() {
+    use tokio::io::AsyncBufReadExt;
+    let e = env();
+    let accepted = std::sync::Arc::new(std::sync::Mutex::new("none".to_string()));
+    let base = oauth_server(accepted.clone());
+    let (code, _, err) =
+        kodact(&e, "http://unused", &["mcp", "add", "-t", "http", "vault", &format!("{base}/mcp")]).await;
+    assert_eq!(code, 0, "{err}");
+    let mut c = command(&kodact_bin(), &e.cwd, &e.home, "http://unused", &["-p", "--verbose", "/mcp login vault"]);
+    c.env("BROWSER", "true").stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    let mut child = c.spawn().unwrap();
+    let mut lines = tokio::io::BufReader::new(child.stderr.take().unwrap()).lines();
+    let url = tokio::time::timeout(Duration::from_secs(30), async {
+        while let Some(l) = lines.next_line().await.unwrap() {
+            if let Some(u) = l.trim().strip_prefix(&format!("{base}/authorize?")) {
+                return format!("{base}/authorize?{u}");
+            }
+        }
+        panic!("no sign-in URL");
+    })
+    .await
+    .unwrap();
+    let page = reqwest::get(&url).await.unwrap().text().await.unwrap();
+    assert!(page.contains("Signed in"), "{page}");
+    let out = tokio::time::timeout(Duration::from_secs(30), child.wait_with_output()).await.unwrap().unwrap();
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(out.status.success() && stdout.contains("Signed in to vault: connected, 1 tools."), "{stdout}");
+
+    let (code, out, _) = kodact(&e, "http://unused", &["-p", "/mcp logout vault"]).await;
+    assert_eq!(code, 0);
+    assert!(out.contains("Signed out of vault"), "{out}");
+    let (_, out, _) = kodact(&e, "http://unused", &["mcp", "get", "vault"]).await;
+    assert!(out.contains("mcp login vault"), "{out}");
+}
+
+/// A stdio MCP server with one prompt, `review(file, focus)`, that refuses a call without `file`.
+const PROMPT_SERVER: &str = r#"
+import json, sys
+def send(m):
+    sys.stdout.write(json.dumps(m) + "\n"); sys.stdout.flush()
+while True:
+    line = sys.stdin.readline()
+    if not line: break
+    m = json.loads(line); mid = m.get("id"); method = m.get("method")
+    if mid is None: continue
+    if method == "initialize":
+        send({"jsonrpc": "2.0", "id": mid, "result": {"protocolVersion": m["params"]["protocolVersion"],
+              "capabilities": {"prompts": {}}, "serverInfo": {"name": "notes", "version": "1"}}})
+    elif method == "prompts/list":
+        send({"jsonrpc": "2.0", "id": mid, "result": {"prompts": [{"name": "review", "description": "Review a file",
+              "arguments": [{"name": "file", "required": True}, {"name": "focus"}]}]}})
+    elif method == "prompts/get":
+        a = m["params"].get("arguments") or {}
+        if "file" not in a:
+            send({"jsonrpc": "2.0", "id": mid, "error": {"code": -32602, "message": "file is required"}})
+        else:
+            text = "Review %s, focusing on %s." % (a["file"], a.get("focus", "anything"))
+            send({"jsonrpc": "2.0", "id": mid, "result": {"messages": [
+                  {"role": "user", "content": {"type": "text", "text": text}}]}})
+    elif method in ("tools/list", "resources/list"):
+        send({"jsonrpc": "2.0", "id": mid, "result": {"tools": [], "resources": []}})
+    else:
+        send({"jsonrpc": "2.0", "id": mid, "error": {"code": -32601, "message": "nope"}})
+"#;
+
+/// `/mcp__<server>__<prompt> args` from a real MCP server: the words fill its declared arguments
+/// in order (the last takes the rest), the prompt it returns goes to the model, the command is
+/// listed among the session's slash commands, and the server's refusal is the command's error.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_mcp_prompt_runs_as_a_slash_command() {
+    if std::process::Command::new("python3").arg("--version").output().is_err() {
+        eprintln!("skipped: python3 not found");
+        return;
+    }
+    let e = env();
+    let script = e.home.join("notes.py");
+    std::fs::write(&script, PROMPT_SERVER).unwrap();
+    let config = json!({"mcpServers": {"notes": {"command": "python3", "args": [script]}}}).to_string();
+    let api = MockApi::start(vec![MockTurn::text("Reviewed.")]).await;
+    let (code, out, err) = kodact(
+        &e,
+        &api.url,
+        &[
+            "-p",
+            "/mcp__notes__review src/main.rs security and speed",
+            "--mcp-config",
+            &config,
+            "--output-format",
+            "stream-json",
+            "--verbose",
+        ],
+    )
+    .await;
+    assert_eq!(code, 0, "{err}");
+    let init: Value =
+        out.lines().filter_map(|l| serde_json::from_str(l).ok()).find(|v: &Value| v["subtype"] == "init").unwrap();
+    assert!(init["slash_commands"].as_array().unwrap().iter().any(|c| c == "mcp__notes__review"), "{init}");
+    let sent = api.requests()[0]["messages"].to_string();
+    assert!(sent.contains("Review src/main.rs, focusing on security and speed."), "{sent}");
+    assert!(!sent.contains("/mcp__notes__review"), "the prompt's text goes, not the command: {sent}");
+
+    let (code, out, err) = kodact(&e, &api.url, &["-p", "/mcp__notes__review", "--mcp-config", &config]).await;
+    assert_eq!(code, 1, "{out}");
+    assert!(err.contains("/mcp__notes__review") && err.contains("file is required"), "{err}");
+    assert_eq!(api.requests().len(), 1, "nothing reached the model");
+}
+
 /// Send a control request and return its answer.
 async fn control(h: &mut Host, id: &str, request: Value) -> Value {
     h.send(json!({"type": "control_request", "request_id": id, "request": request})).await;

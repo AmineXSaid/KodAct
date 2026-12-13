@@ -21,6 +21,21 @@ impl Pty {
     /// Start `bin` in `cwd`, with the same isolated environment as [`crate::command`]: its own
     /// home, the scripted API at `api`, no retries.
     pub fn spawn(bin: &Path, cwd: &Path, home: &Path, api: &str, args: &[&str], cols: u16, rows: u16) -> Pty {
+        Self::spawn_with_env(bin, cwd, home, api, args, &[], cols, rows)
+    }
+
+    /// [`Pty::spawn`], with these variables set as well (an `EDITOR`, say).
+    #[allow(clippy::too_many_arguments)]
+    pub fn spawn_with_env(
+        bin: &Path,
+        cwd: &Path,
+        home: &Path,
+        api: &str,
+        args: &[&str],
+        env: &[(&str, &str)],
+        cols: u16,
+        rows: u16,
+    ) -> Pty {
         let pair =
             native_pty_system().openpty(PtySize { rows, cols, pixel_width: 0, pixel_height: 0 }).expect("open a pty");
         let mut cmd = CommandBuilder::new(bin);
@@ -36,6 +51,9 @@ impl Pty {
             ("KODACT_MAX_RETRIES", "0".to_string()),
             ("TERM", "xterm-256color".to_string()),
         ] {
+            cmd.env(k, v);
+        }
+        for (k, v) in env {
             cmd.env(k, v);
         }
         let child = pair.slave.spawn_command(cmd).expect("spawn kodact in the pty");

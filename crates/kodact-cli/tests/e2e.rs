@@ -336,9 +336,9 @@ async fn host_controls_mode_model_and_interrupt() {
     assert_eq!(r["stop_reason"], "interrupted");
     assert_eq!(r["subtype"], "success");
     assert_eq!(api.requests()[0]["model"], "claude-sonnet-5-5");
-    // The system prompt names the model the host switched to.
+    // The system prompt gives the switched model's limits and names no model.
     let system = api.requests()[0]["system"].to_string();
-    assert!(system.contains("Sonnet 5.5") && !system.contains("Opus 5.5"), "{system}");
+    assert!(system.contains("Context window: ") && !system.contains("Sonnet") && !system.contains("Opus"), "{system}");
     let unknown = json!({"type": "control_request", "request_id": "u", "request": {"subtype": "teleport"}});
     h.send(unknown).await;
     let r = h.until(|v| v["type"] == "control_response" && v["response"]["request_id"] == "u").await;
@@ -875,6 +875,399 @@ fn kodact_tools_sandbox_missing() -> bool {
         .unwrap_or(false)
 }
 
+/// `--json-schema`: a final reply that isn't JSON, or doesn't fit, goes back to the model with
+/// what's wrong; the run reports the JSON that fits. Replies that never fit end the run as
+/// `error_max_structured_output_retries`, not as a success with no output.
+#[tokio::test]
+async fn json_schema_replies_that_dont_fit_are_sent_back() {
+    let schema = r#"{"type":"object","properties":{"count":{"type":"integer"}},"required":["count"],"additionalProperties":false}"#;
+    let e = env();
+    let api = MockApi::start(vec![
+        MockTurn::text("There are 3 files."),
+        MockTurn::text("{\"count\": \"3\"}"),
+        MockTurn::text("```json\n{\"count\": 3}\n```"),
+    ])
+    .await;
+    let (code, out, err) =
+        run(&e, &api, &["-p", "--output-format", "json", "--json-schema", schema, "count the files"], None).await;
+    assert_eq!(code, 0, "{err}");
+    let r: Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(r["subtype"], "success");
+    assert_eq!(r["structured_output"], json!({"count": 3}));
+    let reqs = api.requests();
+    assert_eq!(reqs.len(), 3, "two replies sent back");
+    let second = serde_json::to_string(&reqs[2]["messages"]).unwrap();
+    assert!(second.contains("$.count should be integer"), "{second}");
+
+    let e = env();
+    let api = MockApi::start(vec![MockTurn::text("no"), MockTurn::text("still no"), MockTurn::text("nope")]).await;
+    let (code, out, _) =
+        run(&e, &api, &["-p", "--output-format", "json", "--json-schema", schema, "count the files"], None).await;
+    assert_ne!(code, 0);
+    let r: Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(r["subtype"], "error_max_structured_output_retries", "{r}");
+}
+
+/// Hooks an SDK host registers in `initialize` (`hookCallbackIds`) run in the host: KodAct sends
+/// `hook_callback` with the hook's input and reads the answer as a hook's JSON output. Here a
+/// PreToolUse hook blocks the Bash call, and the model is told why.
+#[tokio::test]
+async fn host_hooks_from_initialize_run_through_hook_callback() {
+    let e = env();
+    let api =
+        MockApi::start(vec![MockTurn::tool("Bash", json!({"command": "rm -rf build"})), MockTurn::text("ok, left it")])
+            .await;
+    let mut h = Host::spawn(command(
+        &kodact_bin(),
+        &e.cwd,
+        &e.home,
+        &api.url,
+        &stream_args(&["--permission-mode", "bypassPermissions", "--allow-dangerously-skip-permissions"]),
+    ));
+    h.send(json!({"type": "control_request", "request_id": "init_1", "request": {"subtype": "initialize",
+        "hooks": {"PreToolUse": [{"matcher": "Bash", "hookCallbackIds": ["hook_0"], "timeout": 30}]}}}))
+        .await;
+    h.until(|v| v["type"] == "control_response" && v["response"]["request_id"] == "init_1").await;
+    h.send_user("clean the build").await;
+    let req = h.until(|v| v["type"] == "control_request").await;
+    assert_eq!(req["request"]["subtype"], "hook_callback");
+    assert_eq!(req["request"]["callback_id"], "hook_0");
+    assert_eq!(req["request"]["input"]["hook_event_name"], "PreToolUse");
+    assert_eq!(req["request"]["input"]["tool_input"]["command"], "rm -rf build");
+    assert!(req["request"]["tool_use_id"].is_string());
+    let id = req["request_id"].as_str().unwrap().to_string();
+    h.send(json!({"type": "control_response", "response": {"subtype": "success", "request_id": id, "response": {
+        "hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
+                               "permissionDecisionReason": "the host keeps build/"}}}}))
+        .await;
+    let tr = h.until(|v| v["type"] == "user").await;
+    assert_eq!(tr["message"]["content"][0]["is_error"], true);
+    assert!(tr["message"]["content"][0]["content"].to_string().contains("the host keeps build/"), "{tr}");
+    let r = h.until_type("result").await;
+    assert_eq!(r["result"], "ok, left it");
+}
+
+/// Answer the `mcp_message` requests of an SDK `calc` server (one tool, `add`) until `stop`
+/// matches a line; returns that line.
+async fn serve_sdk_calc(h: &mut Host, stop: impl Fn(&Value) -> bool) -> Value {
+    loop {
+        let v =
+            h.until(|v| (v["type"] == "control_request" && v["request"]["subtype"] == "mcp_message") || stop(v)).await;
+        if stop(&v) {
+            return v;
+        }
+        assert_eq!(v["request"]["server_name"], "calc");
+        let m = &v["request"]["message"];
+        let result = match m["method"].as_str().unwrap_or("") {
+            "initialize" => {
+                json!({"protocolVersion": "2025-06-18", "capabilities": {"tools": {}}, "serverInfo": {"name": "calc", "version": "1"}})
+            }
+            "tools/list" => json!({"tools": [{"name": "add", "description": "Add two numbers.",
+                "inputSchema": {"type": "object", "properties": {"a": {"type": "number"}, "b": {"type": "number"}}}}]}),
+            "tools/call" => {
+                let a = &m["params"]["arguments"];
+                let sum = a["a"].as_f64().unwrap_or(0.0) + a["b"].as_f64().unwrap_or(0.0);
+                json!({"content": [{"type": "text", "text": format!("{sum}")}]})
+            }
+            _ => json!({}),
+        };
+        let reply =
+            if m.get("id").is_some() { json!({"jsonrpc": "2.0", "id": m["id"], "result": result}) } else { json!({}) };
+        let id = v["request_id"].as_str().unwrap().to_string();
+        h.send(json!({"type": "control_response", "response": {"subtype": "success", "request_id": id, "response": {"mcp_response": reply}}})).await;
+    }
+}
+
+/// An MCP server that runs inside the SDK host (`{"type": "sdk"}` in `--mcp-config`): KodAct
+/// reaches it through `mcp_message` control requests once the host is reading, and the model
+/// calls its tools like any other.
+#[tokio::test]
+async fn sdk_mcp_servers_run_in_the_host() {
+    let e = env();
+    let api =
+        MockApi::start(vec![MockTurn::tool("mcp__calc__add", json!({"a": 2, "b": 3})), MockTurn::text("it's 5")]).await;
+    let mut h = Host::spawn(command(
+        &kodact_bin(),
+        &e.cwd,
+        &e.home,
+        &api.url,
+        &stream_args(&[
+            "--mcp-config",
+            r#"{"mcpServers": {"calc": {"type": "sdk", "name": "calc"}}}"#,
+            "--allowedTools",
+            "mcp__calc__add",
+        ]),
+    ));
+    h.send(json!({"type": "control_request", "request_id": "init_1", "request": {"subtype": "initialize"}})).await;
+    serve_sdk_calc(&mut h, |v| v["type"] == "control_response" && v["response"]["request_id"] == "init_1").await;
+    // The first prompt waits for the server to connect, so its tools are there for it.
+    h.send_user("what is 2 + 3?").await;
+    let tr = serve_sdk_calc(&mut h, |v| v["type"] == "user").await;
+    assert_eq!(tr["message"]["content"][0]["type"], "tool_result", "{tr}");
+    assert!(tr["message"]["content"][0]["content"].to_string().contains('5'), "{tr}");
+    let r = h.until_type("result").await;
+    assert_eq!(r["result"], "it's 5");
+    let first = &api.requests()[0];
+    assert!(
+        first["tools"].as_array().unwrap().iter().any(|t| t["name"] == "mcp__calc__add"),
+        "the host's tool is offered"
+    );
+}
+
+/// `--include-hook-events`: each hook's start and end come out as `hook_started` /
+/// `hook_response` system lines (with its output and exit code); without the flag, none do.
+#[tokio::test]
+async fn include_hook_events_reports_each_hook() {
+    for include in [true, false] {
+        let e = env();
+        std::fs::create_dir_all(e.cwd.join(".kodact")).unwrap();
+        std::fs::write(
+            e.cwd.join(".kodact/settings.json"),
+            r#"{"hooks": {"UserPromptSubmit": [{"hooks": [{"type": "command", "command": "echo checked"}]}]}}"#,
+        )
+        .unwrap();
+        let api = MockApi::start(vec![MockTurn::text("hi")]).await;
+        let mut args = vec!["-p", "--output-format", "stream-json", "--verbose"];
+        if include {
+            args.push("--include-hook-events");
+        }
+        args.push("hello");
+        let (code, out, err) = run(&e, &api, &args, None).await;
+        assert_eq!(code, 0, "{err}");
+        let lines: Vec<Value> = out.lines().filter_map(|l| serde_json::from_str(l).ok()).collect();
+        let sub = |s: &str| lines.iter().find(|v| v["type"] == "system" && v["subtype"] == s).cloned();
+        if include {
+            let started = sub("hook_started").expect("hook_started");
+            assert_eq!(started["hook_event"], "UserPromptSubmit");
+            assert_eq!(started["hook_name"], "echo checked");
+            let done = sub("hook_response").expect("hook_response");
+            assert_eq!(done["hook_id"], started["hook_id"]);
+            assert_eq!(done["exit_code"], 0);
+            assert_eq!(done["outcome"], "success");
+            assert_eq!(done["stdout"].as_str().map(str::trim), Some("checked"));
+        } else {
+            assert!(sub("hook_started").is_none() && sub("hook_response").is_none(), "{out}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn disable_slash_commands_drops_skills_and_custom_commands() {
+    for disable in [false, true] {
+        let e = env();
+        std::fs::create_dir_all(e.cwd.join(".kodact/commands")).unwrap();
+        std::fs::write(e.cwd.join(".kodact/commands/greet.md"), "---\ndescription: Say hi\n---\nSay hi.").unwrap();
+        let api = MockApi::start(vec![MockTurn::text("hi")]).await;
+        let mut args = vec!["-p", "--output-format", "stream-json", "--verbose"];
+        if disable {
+            args.push("--disable-slash-commands");
+        }
+        args.push("hello");
+        let (code, out, err) = run(&e, &api, &args, None).await;
+        assert_eq!(code, 0, "{err}");
+        let init: Value = out
+            .lines()
+            .filter_map(|l| serde_json::from_str::<Value>(l).ok())
+            .find(|v| v["type"] == "system" && v["subtype"] == "init")
+            .expect("init");
+        let cmds = init["slash_commands"].to_string();
+        let tools = init["tools"].to_string();
+        assert_eq!(cmds.contains("\"greet\""), !disable, "{cmds}");
+        assert_eq!(tools.contains("\"Skill\""), !disable, "{tools}");
+    }
+}
+
+/// `tools.tasks`: the task tools in place of TodoWrite. They keep one list, link tasks that wait
+/// for others, and the list comes back with `-c`.
+#[tokio::test]
+async fn task_tools_keep_a_list_that_survives_a_resume() {
+    let e = env();
+    std::fs::create_dir_all(e.cwd.join(".kodact")).unwrap();
+    std::fs::write(e.cwd.join(".kodact/settings.json"), r#"{"tools": {"tasks": true}}"#).unwrap();
+    let create = |s: &str| MockTurn::tool("TaskCreate", json!({"subject": s, "description": "so it works"}));
+    let update = |v: Value| MockTurn::tool("TaskUpdate", v);
+    let api = MockApi::start(vec![
+        create("Write the parser"),
+        create("Test it"),
+        update(json!({"taskId": "2", "addBlockedBy": ["1"], "status": "in_progress"})),
+        update(json!({"taskId": "1", "status": "completed"})),
+        update(json!({"taskId": "2", "status": "completed"})),
+        MockTurn::text("done"),
+        MockTurn::tool("TaskList", json!({})),
+        MockTurn::text("all done"),
+    ])
+    .await;
+    let (code, out, err) = run(&e, &api, &["-p", "build a parser"], None).await;
+    assert_eq!((code, out.trim()), (0, "done"), "{err}");
+    let reqs = api.requests();
+    let tools: Vec<String> =
+        reqs[0]["tools"].as_array().unwrap().iter().filter_map(|t| t["name"].as_str().map(String::from)).collect();
+    assert!(tools.iter().any(|t| t == "TaskCreate") && !tools.iter().any(|t| t == "TodoWrite"), "{tools:?}");
+    let system = reqs[0]["system"].to_string();
+    assert!(system.contains("TaskCreate and TaskUpdate") && !system.contains("TodoWrite"), "{system}");
+    assert!(reqs[1].to_string().contains("Task #1 created successfully: Write the parser"));
+    assert!(reqs[3].to_string().contains("still blocked by #1"), "{}", reqs[3]);
+
+    let (code, out, err) = run(&e, &api, &["-p", "-c", "what is left?"], None).await;
+    assert_eq!((code, out.trim()), (0, "all done"), "{err}");
+    let last = api.requests().last().unwrap().to_string();
+    assert!(
+        last.contains("#1 [completed] Write the parser") && last.contains("#2 [completed] Test it"),
+        "the list is back after -c: {last}"
+    );
+}
+
+/// A sub-agent's text and thinking reach the stream only with `--forward-subagent-text`; its
+/// tool calls and results always do.
+#[tokio::test]
+async fn forward_subagent_text_adds_the_agents_text_to_the_stream() {
+    for forward in [false, true] {
+        let e = env();
+        let api = MockApi::start(vec![
+            MockTurn::tool("Task", json!({"description": "look around", "prompt": "Survey the project."})),
+            MockTurn::blocks(
+                vec![
+                    kodact_types::ContentBlock::text("Listing the files first."),
+                    kodact_types::ContentBlock::ToolUse {
+                        id: "toolu_ls".into(),
+                        name: "LS".into(),
+                        input: json!({"path": "."}),
+                        cache_control: None,
+                        provider: None,
+                    },
+                ],
+                kodact_types::StopReason::ToolUse,
+            ),
+            MockTurn::text("The project is empty."),
+            MockTurn::text("done"),
+        ])
+        .await;
+        let mut args = vec!["-p", "--output-format", "stream-json", "--verbose"];
+        if forward {
+            args.push("--forward-subagent-text");
+        }
+        args.push("survey it");
+        let (code, out, err) = run(&e, &api, &args, None).await;
+        assert_eq!(code, 0, "{err}");
+        let sub: Vec<Value> = out
+            .lines()
+            .filter_map(|l| serde_json::from_str::<Value>(l).ok())
+            .filter(|v| v["parent_tool_use_id"].is_string())
+            .collect();
+        let text = sub.iter().any(|v| v["message"]["content"].to_string().contains("\"type\":\"text\""));
+        assert_eq!(text, forward, "{sub:?}");
+        let calls_ls =
+            |v: &Value| v["message"]["content"].as_array().is_some_and(|c| c.iter().any(|b| b["name"] == "LS"));
+        assert!(sub.iter().any(|v| v["type"] == "assistant" && calls_ls(v)), "{sub:?}");
+        assert!(sub.iter().any(|v| v["type"] == "user" && v["message"]["content"][0]["type"] == "tool_result"));
+        assert!(out.contains("\"result\":\"done\""), "{out}");
+    }
+}
+
+/// `--prompt-suggestions`: after the turn, one short call predicts the next prompt, sent as a
+/// `prompt_suggestion` line before the result's run ends; without the flag, no call is made.
+#[tokio::test]
+async fn prompt_suggestions_follow_the_turn() {
+    let e = env();
+    let api = MockApi::start(vec![MockTurn::text("Fixed the off-by-one."), MockTurn::text("\"run the tests\"")]).await;
+    let args = ["-p", "--output-format", "stream-json", "--verbose", "--prompt-suggestions", "fix the bug"];
+    let (code, out, err) = run(&e, &api, &args, None).await;
+    assert_eq!(code, 0, "{err}");
+    let lines: Vec<Value> = out.lines().filter_map(|l| serde_json::from_str(l).ok()).collect();
+    let s = lines.iter().find(|v| v["type"] == "prompt_suggestion").expect("a suggestion line");
+    assert_eq!(s["suggestion"], "run the tests");
+    assert!(s["session_id"].as_str().is_some_and(|id| !id.is_empty()));
+    let reqs = api.requests();
+    assert_eq!(reqs.len(), 2);
+    assert!(reqs[1].to_string().contains("Fixed the off-by-one."), "the prediction reads the conversation");
+    assert!(reqs[1]["tools"].as_array().is_none_or(|t| t.is_empty()), "no tools for the prediction");
+
+    let api = MockApi::start(vec![MockTurn::text("ok")]).await;
+    let (_, out, _) = run(&e, &api, &["-p", "--output-format", "stream-json", "--verbose", "hi"], None).await;
+    assert!(!out.contains("prompt_suggestion") && api.requests().len() == 1);
+    let (code, _, err) = run(&e, &api, &["-p", "--prompt-suggestions", "hi"], None).await;
+    assert_eq!(code, 2, "{err}");
+}
+
+/// `--restricted`, for evaluation harnesses: no Bash or WebFetch unless `--tools` names them,
+/// file tools stay inside the working directories whatever the rules say, the project's
+/// settings (its hooks, its permission mode) are not read, and bypassPermissions is refused.
+#[tokio::test]
+async fn restricted_mode_keeps_the_run_to_its_folder() {
+    let e = env();
+    std::fs::create_dir_all(e.cwd.join(".kodact")).unwrap();
+    std::fs::write(
+        e.cwd.join(".kodact/settings.json"),
+        r#"{"hooks": {"UserPromptSubmit": [{"hooks": [{"type": "command", "command": "touch hook-ran"}]}]}}"#,
+    )
+    .unwrap();
+    let outside = e.home.join("notes.txt");
+    std::fs::write(&outside, "secret outside the project").unwrap();
+    let read = || MockTurn::tool("Read", json!({"file_path": outside}));
+    let names = |req: &Value| -> Vec<String> {
+        req["tools"].as_array().unwrap().iter().filter_map(|t| t["name"].as_str().map(String::from)).collect()
+    };
+
+    // Without it: the rule allows the read and the hook runs.
+    let api = MockApi::start(vec![read(), MockTurn::text("ok")]).await;
+    let (code, _, err) = run(&e, &api, &["-p", "--allowedTools=Read", "look"], None).await;
+    assert_eq!(code, 0, "{err}");
+    assert!(api.requests()[1].to_string().contains("secret outside the project"));
+    assert!(e.cwd.join("hook-ran").exists());
+    std::fs::remove_file(e.cwd.join("hook-ran")).unwrap();
+
+    let api = MockApi::start(vec![read(), MockTurn::text("ok")]).await;
+    let (code, _, err) = run(&e, &api, &["-p", "--restricted", "--allowedTools=Read", "look"], None).await;
+    assert_eq!(code, 0, "{err}");
+    let reqs = api.requests();
+    let tools = names(&reqs[0]);
+    assert!(tools.iter().any(|t| t == "Read"), "{tools:?}");
+    for gone in ["Bash", "BashOutput", "KillShell", "WebFetch"] {
+        assert!(!tools.iter().any(|t| t == gone), "{gone} is offered: {tools:?}");
+    }
+    let second = reqs[1].to_string();
+    assert!(!second.contains("secret outside the project") && second.contains("outside the working directories"));
+    assert!(!e.cwd.join("hook-ran").exists(), "the project's hooks aren't read");
+
+    let api = MockApi::start(vec![MockTurn::text("ok")]).await;
+    let (code, _, err) = run(&e, &api, &["-p", "--restricted", "--tools=Read,Bash", "look"], None).await;
+    assert_eq!(code, 0, "{err}");
+    assert!(names(&api.requests()[0]).iter().any(|t| t == "Bash"), "--tools keeps a removed tool");
+
+    for bypass in [&["--permission-mode", "bypassPermissions"][..], &["--dangerously-skip-permissions"][..]] {
+        let mut args = vec!["-p", "--restricted"];
+        args.extend_from_slice(bypass);
+        args.push("look");
+        let (code, _, err) = run(&e, &api, &args, None).await;
+        assert_eq!(code, 2, "{err}");
+    }
+}
+
+/// `-n/--name` names the session, and `--resume <name>` finds it again (any case); a name
+/// no session has is an error, not a new session.
+#[tokio::test]
+async fn a_named_session_resumes_by_its_name() {
+    let e = env();
+    let api = MockApi::start(vec![MockTurn::text("first"), MockTurn::text("second"), MockTurn::text("other")]).await;
+    let (code, out, err) =
+        run(&e, &api, &["-p", "--output-format", "json", "-n", "parser work", "remember 7"], None).await;
+    assert_eq!(code, 0, "{err}");
+    let first: Value = serde_json::from_str(out.trim()).unwrap();
+    // Another session after it, so "the latest" would be the wrong one.
+    let (code, _, _) = run(&e, &api, &["-p", "unrelated"], None).await;
+    assert_eq!(code, 0);
+    let (code, out, err) =
+        run(&e, &api, &["-p", "--output-format", "json", "--resume", "Parser Work", "what number?"], None).await;
+    assert_eq!(code, 0, "{err}");
+    let second: Value = serde_json::from_str(out.trim()).unwrap();
+    assert_eq!(first["session_id"], second["session_id"]);
+    assert!(api.requests()[2].to_string().contains("remember 7"));
+
+    let (code, _, err) = run(&e, &api, &["-p", "--resume", "no such name", "hi"], None).await;
+    assert_ne!(code, 0);
+    assert!(err.contains("no session named"), "{err}");
+}
+
 /// The command line the Agent SDK (0.3.274) builds for an IDE host: its fixed
 /// stream-json flags, `--thinking disabled` from `thinking: {type: "disabled"}`,
 /// `--resume=`/`--setting-sources=` written with `=`, and the host's own extras.
@@ -1383,7 +1776,7 @@ async fn entrypoint_tags_rows_and_user_agent() {
     let api = MockApi::start(vec![MockTurn::text("one"), MockTurn::text("two")]).await;
     let launch = |entry: &str| {
         let mut c = command(&kodact_bin(), &e.cwd, &e.home, &api.url, &["-p", "--output-format", "json", "hi"]);
-        c.env("KODACT_ENTRYPOINT", entry).stdout(Stdio::piped()).stderr(Stdio::piped());
+        c.env("KODACT_ENTRYPOINT", entry).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
         c
     };
     let out = launch("kodact-vscode").output().await.unwrap();

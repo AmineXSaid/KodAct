@@ -67,7 +67,7 @@ impl PermissionMode {
                 "Runs all tools, file edits, and shell commands without asking for confirmation."
             }
             PermissionMode::Auto => {
-                "Does the job without asking; stops only before damage (deletes, sudo, history rewrites, writes outside the project and /tmp, secrets) or something leaving your machine (push, publish, uploads, ssh, MCP tools)."
+                "Does the job without asking; stops only before damage (deletes, sudo, history rewrites, writes outside the project and /tmp, secrets) or something leaving your machine (push, publish, uploads, ssh). MCP tools run, unless their server marks them destructive."
             }
         }
     }

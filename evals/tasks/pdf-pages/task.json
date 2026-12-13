@@ -1,0 +1,8 @@
+{
+  "instruction": "manual.pdf is the unit's manual; the warranty terms are on page 47. How many years is the compressor covered? Write just the number to answer.txt.",
+  "setup": "python3 \"$KODACT_EVAL_TASK_DIR/hidden/make_pdf.py\" manual.pdf",
+  "check": "python3 \"$KODACT_EVAL_TASK_DIR/hidden/check.py\"",
+  "pillar": "context",
+  "tags": ["pdf", "read", "everyday"],
+  "timeout_secs": 300
+}

@@ -144,6 +144,12 @@ impl SessionStore {
         self.list(cwd).into_iter().find(|s| s.cwd == cwd)
     }
 
+    /// The newest session in `cwd`'s project named `name` (`--name`, `/rename`), ignoring case.
+    pub fn find_named(&self, cwd: &Path, name: &str) -> Option<SessionSummary> {
+        let name = name.trim();
+        self.list(cwd).into_iter().find(|s| s.title.as_deref().is_some_and(|t| t.trim().eq_ignore_ascii_case(name)))
+    }
+
     /// Find a session by id in any project.
     pub fn find(&self, id: &str) -> Result<PathBuf, SessionError> {
         validate_session_id(id)?;

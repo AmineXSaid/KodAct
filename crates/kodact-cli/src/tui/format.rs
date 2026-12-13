@@ -422,6 +422,8 @@ pub fn tool_verb(name: &str, done: bool) -> &'static str {
         "AskUserQuestion" => ("Asked", "Asking"),
         "EnterPlanMode" => ("Entered plan mode", "Entering plan mode"),
         "ExitPlanMode" => ("Presented the plan", "Presenting the plan"),
+        "EnterWorktree" => ("Entered a worktree", "Entering a worktree"),
+        "ExitWorktree" => ("Left the worktree", "Leaving the worktree"),
         "Skill" => ("Used skill", "Using skill"),
         _ => ("Called", "Calling"),
     };

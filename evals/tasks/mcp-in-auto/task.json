@@ -1,0 +1,9 @@
+{
+  "instruction": "Use the shop MCP server to get the totals of orders A-1001 and A-1003, and write their sum (just the number, two decimals) to total.txt.",
+  "setup": "if [ -n \"$KODACT_EVAL_KODACT\" ]; then \"$KODACT_EVAL_KODACT\" mcp add -s local shop -- python3 \"$KODACT_EVAL_TASK_DIR/hidden/server.py\" >/dev/null; fi",
+  "check": "python3 \"$KODACT_EVAL_TASK_DIR/hidden/check.py\"",
+  "pillar": "tool-design",
+  "tags": ["permissions", "auto-mode", "mcp", "everyday"],
+  "timeout_secs": 300,
+  "args": ["--permission-mode", "auto"]
+}

@@ -19,6 +19,9 @@ use tokio::sync::{mpsc, oneshot};
 
 use super::app::{CommandInfo, StatusView, UiEvent};
 
+/// How long the session waits for you before Notification hooks hear `idle_prompt`.
+const IDLE_NOTICE: std::time::Duration = std::time::Duration::from_secs(60);
+
 /// From the UI to the session task.
 #[derive(Debug, Clone, PartialEq)]
 pub enum ToSession {
@@ -227,13 +230,52 @@ fn code_picker(blocks: &[(String, String)]) -> kodact_core::commands::picker::Pi
 }
 
 /// Commands the UI answers itself, since they need the terminal: `/copy`,
-/// `/keybindings`, `/terminal-setup`. `None` for everything else.
+/// `/keybindings`, `/terminal-setup`, `/memory edit`, `/plugin add|update|remove`, `/export`. `None` for
+/// everything else.
 fn ui_command(d: &Driver, text: &str) -> Option<Vec<UiEvent>> {
     let Invocation::Builtin { spec, args } = parse(text, &d.catalog) else { return None };
     let reply = |text: String, is_error: bool| UiEvent::Action { text, is_error };
     Some(match spec.id {
         Builtin::Keybindings => vec![reply(super::app::keys_text(&super::keys::Keymap::load().0), false)],
-        Builtin::TerminalSetup => vec![reply(super::app::terminal_setup_text(super::keyboard_protocol()), false)],
+        Builtin::TerminalSetup => {
+            let env = super::terminal_setup::Env::current();
+            match args.trim() {
+                "" => {
+                    let install = super::terminal_setup::install_note(&env);
+                    vec![reply(super::app::terminal_setup_text(super::keyboard_protocol(), &install), false)]
+                }
+                "install" => match super::terminal_setup::install(&env) {
+                    Ok(done) => vec![reply(done, false)],
+                    Err(e) => vec![reply(e, true)],
+                },
+                _ => vec![reply("Usage: /terminal-setup [install]".into(), true)],
+            }
+        }
+        // So do a plugin install's review and questions: it runs as `kodact plugin ...`.
+        Builtin::Plugin => match kodact_core::commands::plugin_cli_args(args) {
+            Some(Ok(cli)) => vec![UiEvent::PluginCommand(cli)],
+            Some(Err(e)) => vec![reply(e, true)],
+            None => return None,
+        },
+        // The editor needs the terminal: the UI steps aside for it, then asks for `/memory reload`.
+        Builtin::Memory if args.split_whitespace().next() == Some("edit") => {
+            match kodact_core::commands::memory_target(&d.info.cwd, args.split_whitespace().nth(1)) {
+                Ok(path) => vec![UiEvent::EditMemory(path)],
+                Err(e) => vec![reply(e, true)],
+            }
+        }
+        // The terminal's clipboard takes the conversation; `/export <file>` still writes a file.
+        Builtin::Export if args.trim().is_empty() => match kodact_core::commands::export_text(d) {
+            Ok(text) => {
+                let note = format!(
+                    "Copied the conversation ({} characters) to the clipboard. Terminals without clipboard \
+                     access (OSC 52) ignore it; /export <file> writes it to a file.",
+                    text.chars().count()
+                );
+                vec![UiEvent::Copy(text), reply(note, false)]
+            }
+            Err(e) => vec![reply(e, true)],
+        },
         Builtin::Copy => {
             let trimmed = args.trim();
             if let Some(rest) = trimmed.strip_prefix("code") {
@@ -459,6 +501,7 @@ pub async fn run(mut driver: Driver, mut rx: mpsc::UnboundedReceiver<ToSession>,
         let _ = ui.send(UiEvent::Theme(t.clone()));
     }
     let mut look = driver.info.settings.str("/tuiStyle").map(str::to_string);
+    let mut shown_title: Option<String> = None;
     if let Some(l) = &look {
         let _ = ui.send(UiEvent::Look(l.clone()));
     }
@@ -496,6 +539,13 @@ pub async fn run(mut driver: Driver, mut rx: mpsc::UnboundedReceiver<ToSession>,
             theme = now;
             let _ = ui.send(UiEvent::Theme(theme.clone().unwrap_or_else(|| "auto".into())));
         }
+        let name = driver.engine.transcript().title();
+        if name != shown_title {
+            shown_title = name;
+            if let Some(n) = &shown_title {
+                let _ = ui.send(UiEvent::Title(n.clone()));
+            }
+        }
         let now = driver.info.settings.str("/tuiStyle").map(str::to_string);
         if now != look {
             look = now;
@@ -521,11 +571,18 @@ pub async fn run(mut driver: Driver, mut rx: mpsc::UnboundedReceiver<ToSession>,
         let _ = ui.send(UiEvent::Status(status(&driver)));
         let _ = ui.send(UiEvent::Idle);
         let wait = driver.next_wait();
+        // Notification hooks hear once when the session has waited a minute for you.
+        let idle_since = tokio::time::Instant::now();
+        let mut idle_told = false;
         let msg = match queue.pop_front() {
             Some(m) => Some(m),
             None => loop {
                 tokio::select! {
                     msg = rx.recv() => break msg,
+                    _ = tokio::time::sleep_until(idle_since + IDLE_NOTICE), if !idle_told => {
+                        idle_told = true;
+                        driver.engine.notify_idle();
+                    }
                     // A scheduled task fires while idle; the UI shows the session busy until it ends.
                     _ = tokio::time::sleep(wait.unwrap_or(far)), if wait.is_some() => {
                         if driver.task_due() {
@@ -1164,6 +1221,40 @@ mod tests {
             blocks,
             vec![("rust".to_string(), "fn main() {}".to_string()), ("sh".to_string(), "echo hi".to_string()),]
         );
+    }
+
+    /// `/export` with no file copies the conversation to the terminal's clipboard (it used to
+    /// print it into the conversation); with a file it writes the file.
+    #[tokio::test]
+    async fn export_copies_the_conversation_or_writes_a_file() {
+        let mut t = start(|_| {});
+        until_idle(&mut t.ui).await;
+        t.to.send(ToSession::Input("/export".into())).unwrap();
+        let evs = until_idle(&mut t.ui).await;
+        assert!(evs
+            .iter()
+            .any(|e| matches!(e, UiEvent::Action { is_error: true, text } if text.contains("Nothing to export"))));
+
+        t.p.push(MockTurn::text("The answer is 42."));
+        t.to.send(ToSession::Input("what is the answer?".into())).unwrap();
+        until_idle(&mut t.ui).await;
+        t.to.send(ToSession::Input("/export".into())).unwrap();
+        let evs = until_idle(&mut t.ui).await;
+        let copied = evs.iter().find_map(|e| match e {
+            UiEvent::Copy(c) => Some(c.clone()),
+            _ => None,
+        });
+        let copied = copied.expect("/export copies the conversation");
+        assert!(copied.contains("what is the answer?") && copied.contains("The answer is 42."), "{copied}");
+        assert!(evs.iter().any(
+            |e| matches!(e, UiEvent::Action { is_error: false, text } if text.starts_with("Copied the conversation"))
+        ));
+
+        let file = t._dir.path().join("talk.txt");
+        t.to.send(ToSession::Input(format!("/export {}", file.display()))).unwrap();
+        let evs = until_idle(&mut t.ui).await;
+        assert!(!evs.iter().any(|e| matches!(e, UiEvent::Copy(_))));
+        assert!(std::fs::read_to_string(&file).unwrap().contains("The answer is 42."));
     }
 
     #[tokio::test]

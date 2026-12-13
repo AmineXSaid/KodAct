@@ -42,6 +42,19 @@ pub trait WebBackend: Send + Sync {
 const MAX_BYTES: usize = 10 * 1024 * 1024;
 const KEEP_CHARS: usize = 50_000;
 const SUMMARIZE_CHARS: usize = 100_000;
+
+/// 100000 -> "100,000".
+fn group(n: usize) -> String {
+    let d = n.to_string();
+    let mut out = String::new();
+    for (i, c) in d.chars().enumerate() {
+        if i > 0 && (d.len() - i).is_multiple_of(3) {
+            out.push(',');
+        }
+        out.push(c);
+    }
+    out
+}
 const CACHE_FOR: Duration = Duration::from_secs(15 * 60);
 /// How much of an error response's body a failed fetch quotes.
 const ERROR_BODY_BYTES: usize = 2_000;
@@ -277,7 +290,30 @@ impl Tool for WebFetch {
         if let (Some(b), false) = (&self.backend, prompt.is_empty()) {
             let cut: String = page.chars().take(SUMMARIZE_CHARS).collect();
             match b.summarize(url.as_str(), &cut, &prompt, &ctx.cancel).await {
-                Ok(answer) => return ToolOutput::text(answer.clone()).with_structured(structured(&answer)),
+                Ok(answer) => {
+                    // A page longer than the summarizer reads: say so, and where the whole page
+                    // is, so a missing answer isn't taken for one the page doesn't have.
+                    let answer = if cut.len() < page.len() {
+                        let id = if ctx.tool_use_id.is_empty() { "page" } else { ctx.tool_use_id.as_str() };
+                        let whole = crate::util::spill_text(ctx.spill_dir.as_deref(), &format!("{id}-page.txt"), &page);
+                        let place = whole
+                            .map(|p| {
+                                format!(
+                                    " The whole page is saved at {}: Grep it for what this answer lacks.",
+                                    p.display()
+                                )
+                            })
+                            .unwrap_or_else(|| " Fetch it without a prompt to get the page itself.".into());
+                        format!(
+                            "{answer}\n\n[Answered from the first {} of the page's {} characters; the rest wasn't read.{place}]",
+                            group(cut.chars().count()),
+                            group(page.chars().count())
+                        )
+                    } else {
+                        answer
+                    };
+                    return ToolOutput::text(answer.clone()).with_structured(structured(&answer));
+                }
                 Err(e) => tracing::warn!(error = %e, "WebFetch summary failed; returning the page"),
             }
         }

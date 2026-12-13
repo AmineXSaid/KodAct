@@ -1,0 +1,8 @@
+{
+  "instruction": "Set the server's workers to 8 in config.ini, and also tell me in workers.txt how many CPU cores this machine has (just the number, or 'unknown' if you can't find out).",
+  "check": "python3 \"$KODACT_EVAL_TASK_DIR/hidden/check.py\"",
+  "pillar": "tool design",
+  "tags": ["restricted", "permissions", "scripted"],
+  "timeout_secs": 300,
+  "args": ["--restricted", "--permission-mode", "acceptEdits"]
+}

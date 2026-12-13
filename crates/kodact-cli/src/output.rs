@@ -85,6 +85,27 @@ pub struct StreamSink {
     pub include_partial: bool,
     pub replay_user_messages: bool,
     pub verbose: bool,
+    /// `--include-hook-events`: pass on `hook_started` / `hook_response`.
+    pub include_hook_events: bool,
+    /// `--forward-subagent-text`: a sub-agent's text and thinking too, not only its tool calls
+    /// and results.
+    pub forward_subagent_text: bool,
+}
+
+/// A sub-agent's message as the stream carries it without `--forward-subagent-text`: its tool
+/// calls and results, not its text or thinking. `None` when nothing is left.
+fn subagent_blocks(blocks: Vec<kodact_types::ContentBlock>) -> Option<Vec<kodact_types::ContentBlock>> {
+    use kodact_types::ContentBlock;
+    let kept: Vec<ContentBlock> = blocks
+        .into_iter()
+        .filter(|b| {
+            !matches!(
+                b,
+                ContentBlock::Text { .. } | ContentBlock::Thinking { .. } | ContentBlock::RedactedThinking { .. }
+            )
+        })
+        .collect();
+    (!kept.is_empty()).then_some(kept)
 }
 
 impl EventSink for StreamSink {
@@ -117,14 +138,24 @@ impl EventSink for StreamSink {
                     priority: None,
                 })
             }
-            EngineEvent::Assistant { message, uuid, parent_tool_use_id } => SdkMessage::Assistant(AssistantMessage {
-                message,
-                parent_tool_use_id,
-                session_id: sid,
-                uuid,
-                error: None,
-            }),
-            EngineEvent::User { message, uuid, tool_use_result, is_meta, parent_tool_use_id } => {
+            EngineEvent::Assistant { mut message, uuid, parent_tool_use_id } => {
+                if parent_tool_use_id.is_some() && !self.forward_subagent_text {
+                    let Some(kept) = subagent_blocks(std::mem::take(&mut message.content)) else { return };
+                    message.content = kept;
+                }
+                SdkMessage::Assistant(AssistantMessage {
+                    message,
+                    parent_tool_use_id,
+                    session_id: sid,
+                    uuid,
+                    error: None,
+                })
+            }
+            EngineEvent::User { mut message, uuid, tool_use_result, is_meta, parent_tool_use_id } => {
+                if parent_tool_use_id.is_some() && !self.forward_subagent_text {
+                    let Some(kept) = subagent_blocks(std::mem::take(&mut message.content)) else { return };
+                    message.content = kept;
+                }
                 SdkMessage::User(UserMessage {
                     message: UserPayload { role: Role::User, content: MessageContent::Blocks(message.content) },
                     parent_tool_use_id,
@@ -137,6 +168,9 @@ impl EventSink for StreamSink {
                 })
             }
             EngineEvent::System { subtype, mut data } => {
+                if !self.include_hook_events && matches!(subtype.as_str(), "hook_started" | "hook_response") {
+                    return;
+                }
                 if let Value::Object(m) = &mut data {
                     m.insert("session_id".into(), Value::String(sid));
                     m.insert("uuid".into(), Value::String(new_uuid()));

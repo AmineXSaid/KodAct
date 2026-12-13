@@ -87,6 +87,9 @@ fn launch_options(o: &Opts) -> Result<LaunchOptions, Fail> {
             )));
         }
     }
+    if o.restricted && (o.dangerously_skip_permissions || o.permission_mode.as_deref() == Some("bypassPermissions")) {
+        return Err(Fail::usage("--restricted refuses bypassPermissions"));
+    }
     if let Some(e) = &o.effort {
         if !["low", "medium", "high", "xhigh", "max"].contains(&e.as_str()) {
             return Err(Fail::usage(format!("invalid --effort {e:?}: expected low, medium, high, xhigh or max")));
@@ -119,7 +122,6 @@ fn launch_options(o: &Opts) -> Result<LaunchOptions, Fail> {
             (_, Some(n)) => Some(n),
             _ => None,
         },
-        host_hooks: Default::default(),
         permission_mode: o.permission_mode.clone(),
         dangerously_skip_permissions: o.dangerously_skip_permissions,
         allow_dangerously_skip_permissions: o.allow_dangerously_skip_permissions,
@@ -143,6 +145,9 @@ fn launch_options(o: &Opts) -> Result<LaunchOptions, Fail> {
         session_id: o.session_id.clone(),
         no_session_persistence: o.no_session_persistence,
         bare: o.bare || o.safe_mode,
+        disable_slash_commands: o.disable_slash_commands,
+        restricted: o.restricted,
+        name: o.name.clone(),
         tui_defaults: false,
         betas: o.betas.clone(),
         autocompact: o.autocompact.clone(),
@@ -258,6 +263,9 @@ async fn run_print(cli_prompt: Option<String>, o: Opts) -> Result<i32, Fail> {
             "--replay-user-messages requires --input-format=stream-json and --output-format=stream-json",
         ));
     }
+    if o.prompt_suggestions && !(stream_out && o.verbose) {
+        return Err(Fail::usage("--prompt-suggestions requires --output-format=stream-json and --verbose"));
+    }
     if o.include_partial_messages && !stream_out {
         return Err(Fail::usage("--include-partial-messages requires --output-format=stream-json"));
     }
@@ -297,6 +305,10 @@ async fn run_print(cli_prompt: Option<String>, o: Opts) -> Result<i32, Fail> {
             include_partial: o.include_partial_messages,
             replay_user_messages: o.replay_user_messages,
             verbose: o.verbose,
+            include_hook_events: o.include_hook_events,
+            forward_subagent_text: o.forward_subagent_text
+                || std::env::var("KODACT_FORWARD_SUBAGENT_TEXT")
+                    .is_ok_and(|v| !matches!(v.trim(), "" | "0" | "false" | "off" | "no")),
         })
     } else {
         Arc::new(QuietSink { verbose: o.verbose, quiet: o.quiet })
@@ -304,8 +316,6 @@ async fn run_print(cli_prompt: Option<String>, o: Opts) -> Result<i32, Fail> {
 
     let (mcp, mcp_warnings) = kodact_core::connect_mcp(&lo).await;
     lo.mcp = Some(mcp.clone());
-    // Filled by the host's `initialize`; every engine built from `lo` shares it.
-    let host_hooks = lo.host_hooks.clone();
     let rebuild = (lo.clone(), sink.clone(), prompter.clone());
     let launch = lo.clone();
     let mut session = match build_session(lo, sink, prompter) {
@@ -356,6 +366,8 @@ async fn run_print(cli_prompt: Option<String>, o: Opts) -> Result<i32, Fail> {
 
     let (tx, mut rx) = mpsc::unbounded_channel::<Input>();
     let mut control: Option<Arc<ControlContext>> = None;
+    // SDK servers connecting through the host: the first prompt waits for them (at most a minute).
+    let mut sdk_ready: Option<tokio::task::JoinHandle<()>> = None;
     if stream_in {
         // The endpoint's own models (none built in), with what KodAct knows about each.
         let _ = driver.load_models().await;
@@ -386,15 +398,24 @@ async fn run_print(cli_prompt: Option<String>, o: Opts) -> Result<i32, Fail> {
             }),
             tasks: Mutex::new(vec![]),
             view: driver.view(),
-            host_hooks,
-            hook_counter: Default::default(),
             settings: Mutex::new(driver.info.settings.clone()),
             launch: launch.clone(),
             flag: Default::default(),
             project_dir: driver.info.cwd.clone(),
         });
         control = Some(ctx.clone());
-        tokio::spawn(host::read_stdin(ctx, tx));
+        tokio::spawn(host::read_stdin(ctx, tx.clone()));
+        // MCP servers that run in the host connect now that its answers are read.
+        let sdk = mcp.sdk_servers();
+        if !sdk.is_empty() {
+            mcp.set_sdk_bridge(Arc::new(host::HostMcp(host::HostCalls::new(out.clone(), pending.clone()))));
+            let m = mcp.clone();
+            sdk_ready = Some(tokio::spawn(async move {
+                for name in sdk {
+                    let _ = m.apply(kodact_mcp::ServerAction::Reconnect, &name).await;
+                }
+            }));
+        }
     } else {
         let _ = tx.send(Input::User(MessageContent::Text(first_prompt.unwrap_or_default()), None));
         let _ = tx.send(Input::Eof);
@@ -473,6 +494,14 @@ async fn run_print(cli_prompt: Option<String>, o: Opts) -> Result<i32, Fail> {
             };
             match input {
                 Some(Input::User(content, uuid)) => {
+                    if let Some(t) = sdk_ready.take() {
+                        let _ = tokio::time::timeout(std::time::Duration::from_secs(60), t).await;
+                        // Their tools join the session's tool list with a reload (the conversation stays).
+                        if let Err(e) = driver.switch(kodact_core::driver::Switch::Reload).await {
+                            eprintln!("{} SDK MCP servers: {e}", term::yellow("kodact: warning:"));
+                        }
+                        driver.refresh_mcp();
+                    }
                     let content = if !o.images.is_empty() {
                         if o.images.len() > tui::clipboard::MAX_IMAGES {
                             return Err(Fail::usage(format!(
@@ -512,6 +541,17 @@ async fn run_print(cli_prompt: Option<String>, o: Opts) -> Result<i32, Fail> {
                         let joined = kodact_types::MessageContent::Blocks(blocks);
                         flow = driver.input(joined, &mut |r| rep.report(r)).await;
                     }
+                    if o.prompt_suggestions && flow != kodact_core::Flow::Exit {
+                        if let Some(suggestion) = kodact_core::suggest::next_prompt(&driver.engine).await {
+                            let session_id = driver.info.init.session_id.clone();
+                            let uuid = uuid::Uuid::new_v4().to_string();
+                            out.line(&SdkMessage::PromptSuggestion(kodact_types::sdk::PromptSuggestion {
+                                suggestion,
+                                session_id,
+                                uuid,
+                            }));
+                        }
+                    }
                     // A single prompt that set a goal fails when the goal ends unmet.
                     if !stream_in && rep.code == exit::OK && driver.goal.as_ref().is_some_and(|g| g.ended_unmet()) {
                         rep.fail(exit::FAILED);
@@ -526,6 +566,12 @@ async fn run_print(cli_prompt: Option<String>, o: Opts) -> Result<i32, Fail> {
                 Some(Input::OutputStyle(name)) => {
                     if let Err(e) = kodact_core::commands::set_output_style(&mut driver, &name) {
                         tracing::warn!("output style: {e}");
+                    }
+                }
+                Some(Input::SdkHooks(h)) => {
+                    let calls = host::HostCalls::new(out.clone(), pending.clone());
+                    for w in driver.set_sdk_hooks(h, Arc::new(host::HostHooks(calls))) {
+                        eprintln!("{} initialize hooks: {w}", term::yellow("kodact: warning:"));
                     }
                 }
                 Some(Input::Eof) | None => closed = true,
@@ -703,6 +749,52 @@ async fn run_doctor(probe: bool, json: bool) -> Result<i32, Fail> {
     Ok(if all_ok { exit::OK } else { exit::CONFIG })
 }
 
+/// `kodact agents`: the sub-agents a session here can use, by where they come from.
+fn run_agents(as_json: bool) -> Result<i32, Fail> {
+    use kodact_agents::AgentSource;
+    let cwd = std::env::current_dir().map_err(|e| Fail::config(e.to_string()))?;
+    let (agents, warnings) = kodact_core::session_agents(&cwd);
+    for w in &warnings {
+        eprintln!("{} {w}", term::yellow("kodact: warning:"));
+    }
+    let source = |s: AgentSource| match s {
+        AgentSource::Builtin => "built-in",
+        AgentSource::User => "user",
+        AgentSource::Project => "project",
+        AgentSource::Flag => "flag",
+    };
+    if as_json {
+        let list: Vec<Value> = agents
+            .iter()
+            .map(|a| {
+                json!({"name": a.name, "description": a.description, "source": source(a.source),
+                    "model": a.model.as_deref().unwrap_or("inherit"), "tools": a.tools})
+            })
+            .collect();
+        outln!("{}", serde_json::to_string_pretty(&list).unwrap_or_default());
+        return Ok(exit::OK);
+    }
+    for kind in [AgentSource::Project, AgentSource::User, AgentSource::Builtin] {
+        let group: Vec<_> = agents.iter().filter(|a| a.source == kind).collect();
+        if group.is_empty() {
+            continue;
+        }
+        let title = match kind {
+            AgentSource::Project => "Project agents (.kodact/agents, .claude/agents, plugins)",
+            AgentSource::User => "Your agents",
+            _ => "Built-in agents",
+        };
+        outln!("{title}:");
+        for a in group {
+            let model = a.model.as_deref().filter(|m| *m != "inherit").map(|m| format!(" · {m}")).unwrap_or_default();
+            let what = a.description.lines().next().unwrap_or("").trim();
+            outln!("  {}{model}  {}", a.name, what);
+        }
+        outln!("");
+    }
+    Ok(exit::OK)
+}
+
 fn run_config(action: Option<ConfigAction>) -> Result<i32, Fail> {
     let cwd = std::env::current_dir().map_err(|e| Fail::config(e.to_string()))?;
     let opts = kodact_config::SettingsOptions::new(&cwd);
@@ -746,23 +838,14 @@ fn run_config(action: Option<ConfigAction>) -> Result<i32, Fail> {
             }
         }
         Some(ConfigAction::Set { key, value, scope }) => {
-            let parts: Vec<&str> = if let Some(rest) = key.strip_prefix('/') {
-                rest.split('/').filter(|s| !s.is_empty()).collect()
-            } else {
-                key.split('.').filter(|s| !s.is_empty()).collect()
-            };
-            if parts.is_empty() {
-                return Err(Fail::config(format!("invalid setting key: {key}")));
-            }
-            let path = match scope {
-                ConfigScope::User => kodact_config::kodact_home().join("settings.json"),
-                ConfigScope::Project => kodact_config::project_dir(&cwd).join("settings.json"),
-                ConfigScope::Local => kodact_config::project_dir(&cwd).join("settings.local.json"),
-            };
+            let parts = setting_key(&key)?;
+            let path = scope_file(&cwd, scope);
             let val: Value = serde_json::from_str(&value).unwrap_or_else(|_| Value::String(value));
             kodact_config::write_setting(&path, &parts, val).map_err(|e| Fail::config(e.to_string()))?;
             outln!("Set {key} in {}", path.display());
         }
+        Some(ConfigAction::Add { key, values, scope }) => edit_list(&cwd, &key, values, scope, true)?,
+        Some(ConfigAction::Remove { key, values, scope }) => edit_list(&cwd, &key, values, scope, false)?,
         Some(ConfigAction::Paths) => {
             outln!("config  {}", kodact_config::config_dir().display());
             outln!("state   {}", kodact_config::state_dir().display());
@@ -775,6 +858,61 @@ fn run_config(action: Option<ConfigAction>) -> Result<i32, Fail> {
         }
     }
     Ok(exit::OK)
+}
+
+/// A `config` key, dotted (`permissions.allow`) or a JSON pointer (`/permissions/allow`).
+fn setting_key(key: &str) -> Result<Vec<&str>, Fail> {
+    let parts: Vec<&str> = match key.strip_prefix('/') {
+        Some(rest) => rest.split('/').filter(|s| !s.is_empty()).collect(),
+        None => key.split('.').filter(|s| !s.is_empty()).collect(),
+    };
+    if parts.is_empty() {
+        return Err(Fail::config(format!("invalid setting key: {key}")));
+    }
+    Ok(parts)
+}
+
+fn scope_file(cwd: &std::path::Path, scope: ConfigScope) -> std::path::PathBuf {
+    match scope {
+        ConfigScope::User => kodact_config::kodact_home().join("settings.json"),
+        ConfigScope::Project => kodact_config::project_dir(cwd).join("settings.json"),
+        ConfigScope::Local => kodact_config::project_dir(cwd).join("settings.local.json"),
+    }
+}
+
+/// `config add` / `config remove`: edit a list in one settings file, leaving the rest as it is.
+/// Values parse as JSON when they can (so `config add x 42` adds a number), like `config set`.
+fn edit_list(cwd: &std::path::Path, key: &str, values: Vec<String>, scope: ConfigScope, add: bool) -> Result<(), Fail> {
+    let parts = setting_key(key)?;
+    let path = scope_file(cwd, scope);
+    let file: Value = match std::fs::read_to_string(&path) {
+        Ok(text) => serde_json::from_str(&text).map_err(|e| Fail::config(format!("{}: {e}", path.display())))?,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Value::Null,
+        Err(e) => return Err(Fail::config(format!("{}: {e}", path.display()))),
+    };
+    let pointer: String = parts.iter().map(|p| format!("/{p}")).collect();
+    let mut list = match file.pointer(&pointer) {
+        None | Some(Value::Null) => vec![],
+        Some(Value::Array(a)) => a.clone(),
+        Some(_) => return Err(Fail::config(format!("{key} in {} is not a list", path.display()))),
+    };
+    let parsed: Vec<Value> = values.into_iter().map(|v| serde_json::from_str(&v).unwrap_or(Value::String(v))).collect();
+    let before = list.len();
+    if add {
+        for v in parsed {
+            if !list.contains(&v) {
+                list.push(v);
+            }
+        }
+        outln!("Added {} to {key} in {}", list.len() - before, path.display());
+    } else {
+        list.retain(|v| !parsed.contains(v));
+        if list.len() == before {
+            return Err(Fail::config(format!("none of those values are in {key} in {}", path.display())));
+        }
+        outln!("Removed {} from {key} in {}", before - list.len(), path.display());
+    }
+    kodact_config::write_setting(&path, &parts, Value::Array(list)).map_err(|e| Fail::config(e.to_string()))
 }
 
 /// Settings made before KodAct was renamed (from ForgeCLI) keep working: each
@@ -831,6 +969,7 @@ fn main() {
             Some(Command::Mcp { action }) => mcp_cmd::run(action, &cli.opts).await,
             Some(Command::Skill { action }) => install::run_skill(action),
             Some(Command::Plugin { action }) => install::run_plugin(action),
+            Some(Command::Agents { json }) => run_agents(json),
             Some(Command::Relay { port }) => relay::run(port).await,
             Some(Command::EditPermissionRules { json: _ }) => edit_permission_rules(),
             Some(Command::Sessions { action }) => Ok(sessions_cmd::run_sessions(action)),

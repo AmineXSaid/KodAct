@@ -52,6 +52,15 @@ pub struct SystemPromptOptions {
     pub short: bool,
     /// `nudges.todoTracking`: the task-list section, and TodoWrite's long description.
     pub todo_tracking: bool,
+    /// The task tools are offered in place of TodoWrite (`tools.tasks`): KodAct's own sections
+    /// name them instead.
+    pub task_tools: bool,
+}
+
+/// KodAct's own text about the task list, for a session that offers the task tools in place of
+/// TodoWrite: the same advice, naming the tools there are.
+pub fn for_task_tools(text: &str) -> String {
+    text.replace("(TodoWrite)", "(TaskCreate and TaskUpdate)").replace("TodoWrite", "TaskCreate and TaskUpdate")
 }
 
 /// Facts about the machine and project for the environment section.
@@ -106,12 +115,48 @@ impl EnvInfo {
             let checks: Vec<String> = self.checks.iter().map(|c| format!("`{c}`")).collect();
             s.push_str(&format!("Project checks (run them after changing code): {}\n", checks.join(", ")));
         }
-        s.push_str(&format!("</env>\nYou are powered by the model {}.\n", self.model_name));
+        s.push_str(&self.limits_line());
+        // No line on which model this is: the id says nothing the model can use, and a model
+        // told a name it doesn't know answers questions about itself from guesses.
+        s.push_str("</env>\n");
         if let Some(g) = &self.git_status {
             s.push_str(&format!("\ngitStatus: This is the git status at the start of the conversation. It is a snapshot and will not update.\n{g}\n"));
         }
         s
     }
+}
+
+impl EnvInfo {
+    /// The model's context window and reply limit, as KodAct holds them, so the model plans
+    /// with them instead of guessing ("my context window is 128k"). A window nothing states is
+    /// said to be KodAct's assumption.
+    fn limits_line(&self) -> String {
+        use kodact_api::models::{limits_source, model_info_or_default, LimitsSource};
+        let info = model_info_or_default(&self.model);
+        let window = match limits_source(&self.model) {
+            LimitsSource::Guessed => {
+                format!("not stated by the endpoint (KodAct assumes {})", tokens(info.context_window))
+            }
+            _ => tokens(info.context_window),
+        };
+        format!(
+            "Context window: {window}; reply limit: {}. Older turns are summarized as the window fills.\n",
+            tokens(u64::from(info.max_output))
+        )
+    }
+}
+
+/// 1048576 -> "1,048,576 tokens".
+fn tokens(n: u64) -> String {
+    let d = n.to_string();
+    let mut out = String::new();
+    for (i, c) in d.chars().enumerate() {
+        if i > 0 && (d.len() - i).is_multiple_of(3) {
+            out.push(',');
+        }
+        out.push(c);
+    }
+    format!("{out} tokens")
 }
 
 fn read_dir_md(dir: &Path) -> Vec<(String, String)> {
@@ -144,7 +189,7 @@ fn fill(text: &str, env: &EnvInfo) -> String {
 pub fn tool_description_overrides(opts: &SystemPromptOptions) -> Vec<(String, String)> {
     let mut out: Vec<(String, String)> =
         opts.prompts_dir.as_deref().map(|d| read_dir_md(&d.join("tools"))).unwrap_or_default();
-    if opts.todo_tracking && !out.iter().any(|(name, _)| name == "TodoWrite") {
+    if opts.todo_tracking && !opts.task_tools && !out.iter().any(|(name, _)| name == "TodoWrite") {
         out.push(("TodoWrite".to_string(), TODO_TOOL.trim().to_string()));
     }
     out
@@ -177,6 +222,9 @@ pub fn build_system(opts: &SystemPromptOptions, env: &EnvInfo) -> (Vec<SystemBlo
     if opts.todo_tracking && opts.replace.is_none() {
         base.push_str("\n\n");
         base.push_str(TODO_SECTION.trim());
+    }
+    if opts.task_tools && opts.replace.is_none() {
+        base = for_task_tools(&base);
     }
     let mut deferred = None;
     let using_default = opts.replace.is_none();

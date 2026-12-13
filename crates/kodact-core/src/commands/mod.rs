@@ -31,8 +31,8 @@ mod switching;
 pub use immediate::{context_usage, execute_immediate, immediate};
 pub(crate) use looping::scheduled_prompt;
 pub(crate) use run::{duration, expand_inline};
-pub use run::{execute, Exec};
-pub use session::{clean_title, render_conversation};
+pub use run::{execute, memory_target, plugin_cli_args, run_editor, run_kodact, Exec};
+pub use session::{clean_title, export_text, render_conversation};
 pub(crate) use session::{goal_model, side_request_within};
 pub use settings::{set_style as set_output_style, Scope, STYLES, THEMES};
 
@@ -233,7 +233,7 @@ builtins! {
         Surfaces::ALL,
         true
     ),
-    (Memory, "memory", [], "", "List the memory files in use (KODACT.md, AGENTS.md)"),
+    (Memory, "memory", [], "[edit [user|project|local|n] | reload]", "List the memory files in use (KODACT.md, AGENTS.md), or edit one"),
     (Model, "model", [], "[model]", "Show the models, or switch to one"),
     (OutputStyle, "output-style", [], "[style]", "Show the output styles, or switch to one"),
     (
@@ -244,7 +244,7 @@ builtins! {
         "Show the permission rules and working directories, or change the rules"
     ),
     (Plan, "plan", [], "[description]", "Enter plan mode; with a description, start planning it"),
-    (Plugin, "plugin", ["plugins"], "[list]", "List loaded plugins"),
+    (Plugin, "plugin", ["plugins"], "[list | add <source> | update [name] | remove <name> | installed]", "List loaded plugins, or install, update and remove them"),
     (Recap, "recap", [], "", "Summarize the session in one line"),
     (ReleaseNotes, "release-notes", [], "", "Show what changed in each version"),
     (ReloadPlugins, "reload-plugins", [], "", "Reload plugins without restarting"),
@@ -290,8 +290,8 @@ builtins! {
         TerminalSetup,
         "terminal-setup",
         [],
-        "",
-        "How to get Shift+Enter for new lines in your terminal",
+        "[install]",
+        "Shift+Enter for new lines; install sets up VS Code, Alacritty or tmux",
         Surfaces::TUI,
         true
     ),

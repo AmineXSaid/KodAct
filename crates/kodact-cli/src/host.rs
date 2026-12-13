@@ -119,6 +119,64 @@ impl PermissionPrompter for HostPrompter {
     }
 }
 
+/// Sends the host other control requests KodAct waits on (`hook_callback`, `mcp_message`) and
+/// returns its answer.
+#[derive(Clone)]
+pub struct HostCalls {
+    out: Arc<Out>,
+    pending: Pending,
+    counter: Arc<AtomicU64>,
+}
+
+impl HostCalls {
+    pub fn new(out: Arc<Out>, pending: Pending) -> Self {
+        HostCalls { out, pending, counter: Default::default() }
+    }
+
+    pub async fn call(&self, subtype: &str, body: Value) -> Result<Value, String> {
+        let id = format!("kodact-call-{}", self.counter.fetch_add(1, Ordering::SeqCst) + 1);
+        let (tx, rx) = oneshot::channel();
+        {
+            let mut w = self.pending.lock().unwrap();
+            if w.closed {
+                return Err("the host's input has ended".into());
+            }
+            w.map.insert(id.clone(), tx);
+        }
+        self.out.line(&SdkMessage::ControlRequest(ControlRequest {
+            request_id: id.clone(),
+            request: ControlRequestBody::new(subtype, body),
+        }));
+        let mut withdrawn = Withdrawn { out: &self.out, pending: &self.pending, id: Some(id) };
+        let answer = rx.await;
+        withdrawn.id = None;
+        answer.unwrap_or_else(|_| Err("the request was cancelled".into()))
+    }
+}
+
+/// The hooks a host registered in `initialize`, run by sending it `hook_callback`.
+pub struct HostHooks(pub HostCalls);
+
+#[async_trait::async_trait]
+impl kodact_hooks::HookCallbacks for HostHooks {
+    async fn call(&self, callback_id: &str, input: Value, tool_use_id: Option<String>) -> Result<Value, String> {
+        self.0
+            .call("hook_callback", json!({"callback_id": callback_id, "input": input, "tool_use_id": tool_use_id}))
+            .await
+    }
+}
+
+/// `type: "sdk"` MCP servers: their messages go to the host as `mcp_message`.
+pub struct HostMcp(pub HostCalls);
+
+#[async_trait::async_trait]
+impl kodact_mcp::SdkBridge for HostMcp {
+    async fn send(&self, server: &str, message: Value) -> Result<Value, String> {
+        let v = self.0.call("mcp_message", json!({"server_name": server, "message": message})).await?;
+        Ok(v.get("mcp_response").cloned().unwrap_or(Value::Null))
+    }
+}
+
 /// Withdraws a `can_use_tool` request whose wait was dropped: `control_cancel_request` to the
 /// host, and its waiter removed.
 struct Withdrawn<'a> {
@@ -137,43 +195,6 @@ impl Drop for Withdrawn<'_> {
     }
 }
 
-/// Sends each host hook callback as a `hook_callback` control request and waits for the
-/// host's answer: the hook's JSON output. A call dropped or cancelled before the answer
-/// (timeout, interrupt) is withdrawn with `control_cancel_request`.
-pub fn host_hook_caller(out: Arc<Out>, pending: Pending, counter: Arc<AtomicU64>) -> kodact_hooks::HostCaller {
-    Arc::new(move |call: kodact_hooks::HostHookCall| {
-        let (out, pending) = (out.clone(), pending.clone());
-        let id = format!("kodact-hook-{}", counter.fetch_add(1, Ordering::SeqCst) + 1);
-        Box::pin(async move {
-            let (tx, rx) = oneshot::channel();
-            {
-                let mut w = pending.lock().unwrap();
-                if w.closed {
-                    return Err("the host's input has ended".to_string());
-                }
-                w.map.insert(id.clone(), tx);
-            }
-            out.line(&SdkMessage::ControlRequest(ControlRequest {
-                request_id: id.clone(),
-                request: ControlRequestBody::new(
-                    "hook_callback",
-                    json!({"callback_id": call.callback_id, "input": call.input, "tool_use_id": call.tool_use_id}),
-                ),
-            }));
-            let mut withdrawn = Withdrawn { out: &out, pending: &pending, id: Some(id.clone()) };
-            let answer = tokio::select! {
-                a = rx => a,
-                _ = call.cancel.cancelled() => return Err("hook cancelled".to_string()),
-            };
-            withdrawn.id = None;
-            match answer {
-                Ok(r) => r,
-                Err(_) => Err("the host withdrew the hook request".to_string()),
-            }
-        })
-    })
-}
-
 /// What the reader forwards to the turn loop.
 pub enum Input {
     /// A prompt, with the host's id for it when it gave one.
@@ -188,6 +209,8 @@ pub enum Input {
     /// `apply_flag_settings` or `update_settings` chose an output style: the system prompt is
     /// rebuilt before the next turn.
     OutputStyle(String),
+    /// `initialize` registered hooks the host runs (`hookCallbackIds`).
+    SdkHooks(Value),
     Eof,
 }
 
@@ -205,10 +228,6 @@ pub struct ControlContext {
     pub tasks: Mutex<Vec<tokio::task::JoinHandle<()>>>,
     /// What immediate commands read (C17): they are answered here, beside the turn.
     pub view: kodact_core::view::SessionView,
-    /// The host's own hooks, registered by `initialize` and run by every engine.
-    pub host_hooks: kodact_hooks::HostHooks,
-    /// Numbers `hook_callback` requests.
-    pub hook_counter: Arc<AtomicU64>,
     /// The settings files as loaded at launch (and as `update_settings` changed them).
     pub settings: Mutex<kodact_config::LoadedSettings>,
     /// The host's flag layer (`apply_flag_settings`): above every file but managed policy, kept
@@ -420,13 +439,8 @@ impl ControlContext {
                 if replace.is_some() || append.is_some() {
                     let _ = tx.send(Input::SystemPrompt { replace, append });
                 }
-                // The host's hooks (`{event: [{matcher, hookCallbackIds, timeout}]}`): each
-                // matching callback becomes a `hook_callback` request, read like a hook's JSON.
-                if let Some(hooks) = b.data.get("hooks").filter(|h| h.as_object().is_some_and(|o| !o.is_empty())) {
-                    let caller = host_hook_caller(self.out.clone(), self.pending.clone(), self.hook_counter.clone());
-                    for e in self.host_hooks.register(hooks, caller) {
-                        tracing::warn!("initialize hooks: {e}");
-                    }
+                if let Some(h) = b.data.get("hooks").filter(|h| h.as_object().is_some_and(|o| !o.is_empty())) {
+                    let _ = tx.send(Input::SdkHooks(h.clone()));
                 }
                 self.answer(id, Ok(Some(self.init_response.clone())));
             }
