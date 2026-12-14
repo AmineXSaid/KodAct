@@ -1031,6 +1031,8 @@ pub struct Engine {
     finish_asked: bool,
     /// A Finish was checked by the separate check this turn.
     finish_checked: bool,
+    /// A claimed unrun command was challenged this turn.
+    unrun_claim_told: bool,
     /// A reply of this session carried reasoning: its summaries are asked for directly, without
     /// the written analysis pass (`kodact_compact::summary_instruction_for`).
     reasoning_seen: bool,
@@ -1242,6 +1244,7 @@ impl Engine {
             unmet_told: false,
             finish_asked: false,
             finish_checked: false,
+            unrun_claim_told: false,
             reasoning_seen: false,
             turn_request: String::new(),
             limits: Default::default(),
@@ -3531,6 +3534,7 @@ impl Engine {
         self.unmet_told = false;
         self.finish_asked = false;
         self.finish_checked = false;
+        self.unrun_claim_told = false;
         self.turn_request = prompt_text.clone();
         let n = &self.cfg.nudges;
         self.limits = if n.limit_verdicts || n.stale_deliverables {
@@ -4199,15 +4203,20 @@ impl Engine {
                     cancel.cancel();
                 }
                 for ((_, name, input), r) in tool_uses.iter().zip(&results) {
-                    if name == "Bash" && r.denial.is_none() {
+                    if matches!(name.as_str(), "Bash" | "PowerShell") && r.denial.is_none() {
                         if let Some(c) = input.get("command").and_then(Value::as_str) {
                             self.ran_commands.push(c.to_string());
-                            if self.cfg.nudges.unpinned_installs {
+                            if name == "Bash" && self.cfg.nudges.unpinned_installs {
                                 self.note_installs(c, &r.output.content.to_text());
                             }
                         }
                     }
                     if name == "Task" && r.denial.is_none() {
+                        if let Some(cmds) = r.output.structured.as_ref().and_then(|s| s["ranCommands"].as_array()) {
+                            for c in cmds.iter().filter_map(Value::as_str) {
+                                self.ran_commands.push(c.to_string());
+                            }
+                        }
                         let kind = input
                             .get("subagent_type")
                             .and_then(Value::as_str)
@@ -4489,6 +4498,49 @@ impl Engine {
             if self.cfg.reminders && !refused {
                 if let Some(text) = self.verification_reminder().await {
                     notes.push(text);
+                }
+            }
+
+            // Challenge claimed commands that were not actually run in this turn (M3).
+            if self.cfg.reminders && !self.cfg.is_subagent && !self.unrun_claim_told && !refused {
+                let mut texts: Vec<String> = vec![];
+                if let Some(t) = &last_text {
+                    texts.push(t.clone());
+                }
+                if let Some(claim) = &self.pending_finish {
+                    if let Some(reqs) = claim["requirements"].as_array() {
+                        for req in reqs {
+                            if let Some(ev) = req["evidence"].as_str() {
+                                texts.push(ev.to_string());
+                            }
+                        }
+                    }
+                }
+                let mut unrun: Vec<String> = vec![];
+                for t in &texts {
+                    for cmd in crate::claims::unrun_claimed_commands(t, &self.ran_commands) {
+                        if !unrun.contains(&cmd) {
+                            unrun.push(cmd);
+                        }
+                    }
+                }
+                if !unrun.is_empty() {
+                    self.unrun_claim_told = true;
+                    self.system_event("finish_claim_unrun", json!({"commands": unrun}));
+                    self.notice(
+                        NoticeLevel::Warning,
+                        format!(
+                            "Answer claims unrun command(s): {}; asking the model to verify or correct it.",
+                            unrun.join(", ")
+                        ),
+                    );
+                    let list = unrun.iter().map(|c| format!("`{c}`")).collect::<Vec<_>>().join(", ");
+                    let verb = if unrun.len() == 1 { "was" } else { "were" };
+                    notes.push(format!(
+                        "<system-reminder>\nYour response claims to have run or observed results from {list}, which {verb} \
+                         not executed in this turn. Either run the command now with a tool call, or rewrite your answer \
+                         without claiming it ran or quoting results from it.\n</system-reminder>"
+                    ));
                 }
             }
 

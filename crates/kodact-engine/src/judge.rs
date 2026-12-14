@@ -81,6 +81,7 @@ If the goal depends on them, it is not met.\n\
 succeeding after the last change.\n\
 - A HARNESS line is the agent harness's own record of the last turn (which changed files no check has run on, \
 whether the last check passed or failed). It is evidence, and it outranks an AGENT claim that contradicts it.\n\
+- If the agent claims a command or test was run or reports its output or exit status, but no tool result in the transcript ran that command in this turn, treat that claim as unverified (not_met).\n\
 - Judge the goal as the person stated it. A requirement must come from the request's words or be plainly implied \
 by them. Never answer not_met for work the request did not ask for, and never require an action that cannot be \
 undone and that the request did not name (rewriting version-control history, deleting data, force-pushing). \

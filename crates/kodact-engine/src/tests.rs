@@ -6162,3 +6162,39 @@ async fn stop_hook_context_continues_the_turn_and_sees_the_reply() {
     assert_eq!(reqs.len(), 2, "the hook asked once, then let the turn end");
     assert!(reqs[1].messages.last().unwrap().text().contains("which command showed the tests pass?"));
 }
+
+#[tokio::test]
+async fn finish_challenges_claimed_command_that_was_not_run() {
+    // 1. Claims `python3 -m unittest` was run and confirmed failures, with zero Bash calls -> challenged!
+    let h = Harness::new(vec![
+        MockTurn::text("Running `python3 -m unittest` confirms both failures."),
+        MockTurn::text("Correction: I did not run `python3 -m unittest`; I only read the files."),
+    ]);
+    let mut e = h.engine();
+    let r = e.submit(prompt("explain the bug")).await;
+    assert_eq!(r.result.as_deref(), Some("Correction: I did not run `python3 -m unittest`; I only read the files."));
+    let reqs = h.provider.requests();
+    assert_eq!(reqs.len(), 2, "engine must challenge the unrun command claim once");
+    let reminder = last_user_text(&reqs[1]);
+    assert!(
+        reminder.contains("<system-reminder>") && reminder.contains("python3 -m unittest"),
+        "challenge reminder must name the unrun command: {reminder}"
+    );
+    assert!(h.transcript_text().contains("finish_claim_unrun"), "transcript={}", h.transcript_text());
+
+    // 2. Same check when command WAS actually run with extra flags (matches `eval.rs`): 1 reply, no challenge.
+    let h2 = Harness::new(vec![
+        MockTurn::tool("Bash", json!({"command": "python3 -m unittest -q test_stats"})),
+        MockTurn::text("Fixed the bug; `python3 -m unittest test_stats` passes."),
+    ]);
+    let mut e2 = h2.engine();
+    let r2 = e2.submit(prompt("run tests")).await;
+    assert_eq!(r2.result.as_deref(), Some("Fixed the bug; `python3 -m unittest test_stats` passes."));
+    assert_eq!(h2.provider.requests().len(), 2, "must not challenge when command actually ran");
+
+    // 3. Plain prose without a command claim or negated mention does NOT challenge.
+    let h3 = Harness::new(vec![MockTurn::text("All tests pass now.")]);
+    let mut e3 = h3.engine();
+    assert_eq!(e3.submit(prompt("status")).await.result.as_deref(), Some("All tests pass now."));
+    assert_eq!(h3.provider.requests().len(), 1);
+}
