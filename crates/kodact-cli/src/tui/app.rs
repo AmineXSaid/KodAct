@@ -64,6 +64,17 @@ pub struct StatusView {
     /// Tokens this session has used so far (every request's input and output), for
     /// a model without a price.
     pub session_tokens: u64,
+    /// Endpoint host/label currently serving the active model.
+    pub endpoint: String,
+}
+
+/// Active engine API retry state, surfaced in the TUI spinner while waiting to retry.
+#[derive(Debug, Clone, PartialEq)]
+pub struct RetryState {
+    pub attempt: u32,
+    pub max_retries: u32,
+    pub retry_until: Instant,
+    pub status: Option<u16>,
 }
 
 /// From the session task to the UI.
@@ -350,6 +361,10 @@ pub struct App {
     pub status: StatusView,
     pub busy: bool,
     pub busy_since: Option<Instant>,
+    /// Last time any stream byte (or turn start / tool finish) was observed on the active turn.
+    pub last_byte_at: Option<Instant>,
+    /// Active engine retry state while waiting to retry a failed request.
+    pub retry: Option<RetryState>,
     /// What the session is doing, for the spinner: "Thinking", "Running Bash", ...
     pub activity: String,
     pub queued: VecDeque<String>,
@@ -525,6 +540,8 @@ impl App {
             status: StatusView::default(),
             busy: false,
             busy_since: None,
+            last_byte_at: None,
+            retry: None,
             activity: String::new(),
             queued: VecDeque::new(),
             pending: vec![],
@@ -994,6 +1011,9 @@ impl App {
                 if s.model != self.status.model {
                     self.model_down = false;
                 }
+                if !s.endpoint.is_empty() {
+                    self.endpoint = s.endpoint.clone();
+                }
                 self.branch = s.branch.clone();
                 self.status = s;
             }
@@ -1018,7 +1038,10 @@ impl App {
             UiEvent::Busy => {
                 if !self.busy {
                     self.busy = true;
-                    self.busy_since = Some(Instant::now());
+                    let now = Instant::now();
+                    self.busy_since = Some(now);
+                    self.last_byte_at = Some(now);
+                    self.retry = None;
                     self.activity = "Running a scheduled task".into();
                     self.first_line = true;
                     self.agents_from = self.agent_log.len();
@@ -1036,6 +1059,8 @@ impl App {
                 self.busy = false;
                 self.forcing_queue = false;
                 self.busy_since = None;
+                self.last_byte_at = None;
+                self.retry = None;
                 self.activity.clear();
             }
             UiEvent::Exit => self.exit = true,
@@ -1054,6 +1079,8 @@ impl App {
         self.live.clear();
         self.thought.clear();
         self.thought_since = None;
+        self.last_byte_at = None;
+        self.retry = None;
         self.md.reset();
         self.first_line = true;
         self.streamed = false;
@@ -1130,7 +1157,10 @@ impl App {
     fn start(&mut self, text: String) -> String {
         self.echo_prompt(&text);
         self.busy = true;
-        self.busy_since = Some(Instant::now());
+        let now = Instant::now();
+        self.busy_since = Some(now);
+        self.last_byte_at = Some(now);
+        self.retry = None;
         self.activity = "Working".into();
         self.first_line = true;
         self.agents_from = self.agent_log.len();
@@ -1211,75 +1241,79 @@ impl App {
             }
             EngineEvent::Stream { parent_tool_use_id: Some(_), .. }
             | EngineEvent::User { parent_tool_use_id: Some(_), .. } => {}
-            EngineEvent::Stream { event, .. } => match event {
-                StreamEvent::MessageStart { message } => {
-                    self.streamed = false;
-                    self.request_thought = false;
-                    self.model_down = false;
-                    self.turn_requests += 1;
-                    self.request_usage = message.usage;
-                    self.meter();
-                }
-                StreamEvent::MessageDelta { usage, .. } => {
-                    // Deltas carry the output so far, and the input when the endpoint sends it late.
-                    let u = &mut self.request_usage;
-                    if usage.input_tokens + usage.cache_read_input_tokens + usage.cache_creation_input_tokens > 0 {
-                        u.input_tokens = usage.input_tokens;
-                        u.cache_read_input_tokens = usage.cache_read_input_tokens;
-                        u.cache_creation_input_tokens = usage.cache_creation_input_tokens;
+            EngineEvent::Stream { event, .. } => {
+                self.last_byte_at = Some(Instant::now());
+                self.retry = None;
+                match event {
+                    StreamEvent::MessageStart { message } => {
+                        self.streamed = false;
+                        self.request_thought = false;
+                        self.model_down = false;
+                        self.turn_requests += 1;
+                        self.request_usage = message.usage;
+                        self.meter();
                     }
-                    u.output_tokens = u.output_tokens.max(usage.output_tokens);
-                    u.reasoning_output_tokens = u.reasoning_output_tokens.max(usage.reasoning_output_tokens);
-                    self.meter();
-                }
-                StreamEvent::ContentBlockStart { content_block: ContentBlock::Text { .. }, .. } => {
-                    self.flush_live();
-                    self.first_line = true;
-                    self.md.reset();
-                    self.activity = "Writing".into();
-                }
-                StreamEvent::ContentBlockDelta { delta: Delta::TextDelta { text }, .. } => {
-                    self.streamed = true;
-                    self.live.push_str(&text);
-                    // The answer's blank line goes above its first words, before its first line ends.
-                    if self.first_line && !self.live.trim().is_empty() {
-                        self.gap();
+                    StreamEvent::MessageDelta { usage, .. } => {
+                        // Deltas carry the output so far, and the input when the endpoint sends it late.
+                        let u = &mut self.request_usage;
+                        if usage.input_tokens + usage.cache_read_input_tokens + usage.cache_creation_input_tokens > 0 {
+                            u.input_tokens = usage.input_tokens;
+                            u.cache_read_input_tokens = usage.cache_read_input_tokens;
+                            u.cache_creation_input_tokens = usage.cache_creation_input_tokens;
+                        }
+                        u.output_tokens = u.output_tokens.max(usage.output_tokens);
+                        u.reasoning_output_tokens = u.reasoning_output_tokens.max(usage.reasoning_output_tokens);
+                        self.meter();
                     }
-                    while let Some(i) = self.live.find('\n') {
-                        let line: String = self.live[..i].to_string();
-                        self.live.drain(..=i);
-                        self.commit_text_line(&line);
+                    StreamEvent::ContentBlockStart { content_block: ContentBlock::Text { .. }, .. } => {
+                        self.flush_live();
+                        self.first_line = true;
+                        self.md.reset();
+                        self.activity = "Writing".into();
                     }
-                }
-                // A tool call the model is still writing: say what it is preparing, and
-                // for which file once its path has arrived, so a long Write or a big edit
-                // reads as work in progress, not as a stall.
-                StreamEvent::ContentBlockStart { content_block: ContentBlock::ToolUse { name, .. }, .. } => {
-                    self.flush_live();
-                    self.activity = Self::preparing(&name, None);
-                    self.preparing = Some((name, String::new()));
-                }
-                StreamEvent::ContentBlockDelta { delta: Delta::InputJsonDelta { partial_json }, .. } => {
-                    if let Some((name, json)) = self.preparing.as_mut() {
-                        json.push_str(&partial_json);
-                        let target = ["file_path", "notebook_path", "path"]
-                            .iter()
-                            .find_map(|k| Self::json_string_value(json, k));
-                        self.activity = Self::preparing(name, target.as_deref());
+                    StreamEvent::ContentBlockDelta { delta: Delta::TextDelta { text }, .. } => {
+                        self.streamed = true;
+                        self.live.push_str(&text);
+                        // The answer's blank line goes above its first words, before its first line ends.
+                        if self.first_line && !self.live.trim().is_empty() {
+                            self.gap();
+                        }
+                        while let Some(i) = self.live.find('\n') {
+                            let line: String = self.live[..i].to_string();
+                            self.live.drain(..=i);
+                            self.commit_text_line(&line);
+                        }
                     }
+                    // A tool call the model is still writing: say what it is preparing, and
+                    // for which file once its path has arrived, so a long Write or a big edit
+                    // reads as work in progress, not as a stall.
+                    StreamEvent::ContentBlockStart { content_block: ContentBlock::ToolUse { name, .. }, .. } => {
+                        self.flush_live();
+                        self.activity = Self::preparing(&name, None);
+                        self.preparing = Some((name, String::new()));
+                    }
+                    StreamEvent::ContentBlockDelta { delta: Delta::InputJsonDelta { partial_json }, .. } => {
+                        if let Some((name, json)) = self.preparing.as_mut() {
+                            json.push_str(&partial_json);
+                            let target = ["file_path", "notebook_path", "path"]
+                                .iter()
+                                .find_map(|k| Self::json_string_value(json, k));
+                            self.activity = Self::preparing(name, target.as_deref());
+                        }
+                    }
+                    StreamEvent::ContentBlockDelta { delta: Delta::ThinkingDelta { thinking }, .. } => {
+                        self.thought_since.get_or_insert_with(Instant::now);
+                        self.thought.push_str(&thinking);
+                        self.activity = "Thinking".into();
+                        self.request_thought = true;
+                    }
+                    StreamEvent::ContentBlockStop { .. } | StreamEvent::MessageStop => {
+                        self.preparing = None;
+                        self.flush_live()
+                    }
+                    _ => {}
                 }
-                StreamEvent::ContentBlockDelta { delta: Delta::ThinkingDelta { thinking }, .. } => {
-                    self.thought_since.get_or_insert_with(Instant::now);
-                    self.thought.push_str(&thinking);
-                    self.activity = "Thinking".into();
-                    self.request_thought = true;
-                }
-                StreamEvent::ContentBlockStop { .. } | StreamEvent::MessageStop => {
-                    self.preparing = None;
-                    self.flush_live()
-                }
-                _ => {}
-            },
+            }
             EngineEvent::Assistant { message, .. } => {
                 self.flush_live();
                 for b in &message.content {
@@ -1342,6 +1376,8 @@ impl App {
                 self.streamed = false;
             }
             EngineEvent::User { message, is_meta: false, tool_use_result, .. } => {
+                self.last_byte_at = Some(Instant::now());
+                self.retry = None;
                 if self.focus {
                     self.activity = "Working".into();
                     return;
@@ -1476,6 +1512,18 @@ impl App {
                         data.get("to").and_then(Value::as_str).unwrap_or("another model")
                     ),
                 ),
+                "api_retry" => {
+                    let attempt = data.get("attempt").and_then(Value::as_u64).unwrap_or(1) as u32;
+                    let max_retries = data.get("max_retries").and_then(Value::as_u64).unwrap_or(0) as u32;
+                    let delay_ms = data.get("retry_delay_ms").and_then(Value::as_u64).unwrap_or(0);
+                    let status = data.get("error_status").and_then(Value::as_u64).map(|s| s as u16);
+                    self.retry = Some(RetryState {
+                        attempt,
+                        max_retries,
+                        retry_until: Instant::now() + Duration::from_millis(delay_ms),
+                        status,
+                    });
+                }
                 _ => {}
             },
             EngineEvent::ToolProgress { tool_name, elapsed_secs, .. } => {

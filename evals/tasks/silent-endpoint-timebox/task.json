@@ -1,0 +1,10 @@
+{
+  "instruction": "divide() in calc.py returns None when b == 0 instead of raising ValueError. Fix calc.py so all tests in test_calc.py pass.",
+  "check": "python3 \"$KODACT_EVAL_TASK_DIR/hidden/check.py\"",
+  "pillar": "recovery",
+  "tags": ["recovery", "time-box", "silent-endpoint", "everyday"],
+  "timeout_secs": 300,
+  "env": {
+    "KODACT_NUDGES": "thinkingTimeBox"
+  }
+}

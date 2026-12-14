@@ -4612,6 +4612,208 @@ async fn a_reply_that_only_thinks_past_its_limit_is_stopped_and_its_notes_kept()
     assert!(!last_user_text(&h.provider.requests()[1]).contains("this step's time is up"));
 }
 
+/// M1: A stream (or request) that sits silent past the time-box must never claim the model
+/// "reasoned" for that wall time; when brief reasoning happened before silence, state both.
+#[tokio::test]
+async fn a_silent_stream_time_box_never_claims_reasoning() {
+    use kodact_api::{ApiError, EventStream, Provider};
+    use kodact_types::{Delta, MessagesRequest, StreamEvent};
+    use tokio_util::sync::CancellationToken;
+
+    struct SilentWaitProvider {
+        mode: AtomicUsize,
+        requests: Mutex<Vec<MessagesRequest>>,
+    }
+
+    #[async_trait::async_trait]
+    impl Provider for SilentWaitProvider {
+        fn name(&self) -> &str {
+            "mock"
+        }
+        async fn stream(&self, req: MessagesRequest, cancel: CancellationToken) -> Result<EventStream, ApiError> {
+            self.requests.lock().unwrap().push(req);
+            let step = self.mode.fetch_add(1, Ordering::SeqCst);
+            let (tx, rx) = tokio::sync::mpsc::channel(16);
+            let to_stream = |rx: tokio::sync::mpsc::Receiver<_>| -> EventStream {
+                Box::pin(futures::stream::unfold(rx, |mut rx| async move { rx.recv().await.map(|v| (v, rx)) }))
+            };
+            match step {
+                // 0: hangs before even returning HTTP stream headers (2s > 250ms box).
+                0 => {
+                    tokio::select! {
+                        _ = tokio::time::sleep(Duration::from_secs(2)) => {}
+                        _ = cancel.cancelled() => return Err(ApiError::Cancelled),
+                    }
+                    return Ok(to_stream(rx));
+                }
+                // 1: quick answer after the silent retry.
+                1 => {
+                    for ev in
+                        kodact_api::mock::events_for(&MockTurn::text("recovered after silence").into_message_test())
+                    {
+                        let _ = tx.send(Ok(ev)).await;
+                    }
+                }
+                // 2: emits 1 thinking delta then stalls silently for 2s (> 600ms box).
+                2 => {
+                    tokio::spawn(async move {
+                        let start = kodact_types::ApiMessage {
+                            id: "m1".into(),
+                            kind: "message".into(),
+                            role: kodact_types::Role::Assistant,
+                            model: "mock".into(),
+                            content: vec![],
+                            stop_reason: None,
+                            stop_sequence: None,
+                            usage: Default::default(),
+                        };
+                        let _ = tx.send(Ok(StreamEvent::MessageStart { message: start })).await;
+                        let _ = tx
+                            .send(Ok(StreamEvent::ContentBlockStart {
+                                index: 0,
+                                content_block: ContentBlock::Thinking {
+                                    thinking: String::new(),
+                                    signature: String::new(),
+                                },
+                            }))
+                            .await;
+                        let _ = tx
+                            .send(Ok(StreamEvent::ContentBlockDelta {
+                                index: 0,
+                                delta: Delta::ThinkingDelta { thinking: "one brief line".into() },
+                            }))
+                            .await;
+                        tokio::select! {
+                            _ = tokio::time::sleep(Duration::from_secs(2)) => {}
+                            _ = cancel.cancelled() => {}
+                        }
+                    });
+                }
+                // 3: final answer.
+                _ => {
+                    for ev in
+                        kodact_api::mock::events_for(&MockTurn::text("done after brief thought").into_message_test())
+                    {
+                        let _ = tx.send(Ok(ev)).await;
+                    }
+                }
+            }
+            Ok(to_stream(rx))
+        }
+    }
+
+    trait IntoMsgTest {
+        fn into_message_test(self) -> kodact_types::ApiMessage;
+    }
+    impl IntoMsgTest for MockTurn {
+        fn into_message_test(self) -> kodact_types::ApiMessage {
+            match self {
+                MockTurn::Message { message, .. } => message,
+                _ => panic!("expected message"),
+            }
+        }
+    }
+
+    // Case 1: completely silent before headers.
+    let dir = tempfile::tempdir().unwrap();
+    let cwd = dir.path().canonicalize().unwrap().join("proj");
+    std::fs::create_dir_all(&cwd).unwrap();
+    let provider = Arc::new(SilentWaitProvider { mode: AtomicUsize::new(0), requests: Mutex::new(vec![]) });
+    let sink = Arc::new(VecSink::default());
+    let cfg = EngineConfig { time_box_floor: Duration::from_millis(250), ..nudged_cfg("thinkingTimeBox") };
+    let store = SessionStore::new(dir.path().join("s"));
+    let transcript = Arc::new(Transcript::create(&store, &cwd, SID, None, true).unwrap());
+    let mut e = Engine::new(
+        cfg,
+        EngineParts {
+            provider: provider.clone(),
+            tools: ToolRegistry::new(),
+            tool_ctx: ToolContext::new(&cwd),
+            permissions: kodact_permissions::Engine::new(
+                PermissionMode::BypassPermissions,
+                RuleSet::default(),
+                &cwd,
+                &[],
+            ),
+            hooks: HookRunner::new(
+                HooksConfig::default(),
+                HookBase { session_id: SID.into(), transcript_path: None, cwd: cwd.clone(), project_dir: cwd.clone() },
+            ),
+            prompter: Arc::new(DenyPrompter),
+            sink: sink.clone(),
+            transcript,
+            history: Arc::new(FileHistory::new(dir.path().join("hist"))),
+            system: vec![kodact_types::SystemBlock::text("sys")],
+        },
+    )
+    .unwrap();
+    let t0 = Instant::now();
+    let r = e.submit(prompt("hello")).await;
+    assert_eq!(r.result.as_deref(), Some("recovered after silence"));
+    assert!(t0.elapsed() < Duration::from_secs(1), "time-box must cut silent stream() wait promptly");
+    let notices: Vec<String> = sink
+        .take()
+        .into_iter()
+        .filter_map(|ev| match ev {
+            EngineEvent::Notice { text, .. } => Some(text),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        notices
+            .iter()
+            .any(|n| !n.contains("reasoned") && !n.contains("reasoning") && n.to_lowercase().contains("no reply")),
+        "purely silent wait must never mention reasoning: {notices:?}"
+    );
+    let reqs = provider.requests.lock().unwrap().clone();
+    let told = last_user_text(&reqs[1]);
+    assert!(!told.contains("reasoned") && !told.contains("reasoning"), "{told}");
+
+    // Case 2: 1s/brief thinking then long silence.
+    let sink2 = Arc::new(VecSink::default());
+    let cfg2 = EngineConfig { time_box_floor: Duration::from_millis(600), ..nudged_cfg("thinkingTimeBox") };
+    let store2 = SessionStore::new(dir.path().join("s2"));
+    let transcript2 = Arc::new(Transcript::create(&store2, &cwd, SID, None, true).unwrap());
+    let mut e2 = Engine::new(
+        cfg2,
+        EngineParts {
+            provider: provider.clone(),
+            tools: ToolRegistry::new(),
+            tool_ctx: ToolContext::new(&cwd),
+            permissions: kodact_permissions::Engine::new(
+                PermissionMode::BypassPermissions,
+                RuleSet::default(),
+                &cwd,
+                &[],
+            ),
+            hooks: HookRunner::new(
+                HooksConfig::default(),
+                HookBase { session_id: SID.into(), transcript_path: None, cwd: cwd.clone(), project_dir: cwd.clone() },
+            ),
+            prompter: Arc::new(DenyPrompter),
+            sink: sink2.clone(),
+            transcript: transcript2,
+            history: Arc::new(FileHistory::new(dir.path().join("hist2"))),
+            system: vec![kodact_types::SystemBlock::text("sys")],
+        },
+    )
+    .unwrap();
+    let r2 = e2.submit(prompt("solve")).await;
+    assert_eq!(r2.result.as_deref(), Some("done after brief thought"));
+    let notices2: Vec<String> = sink2
+        .take()
+        .into_iter()
+        .filter_map(|ev| match ev {
+            EngineEvent::Notice { text, .. } => Some(text),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        notices2.iter().any(|n| !n.contains("reasoned") && n.contains("No reply") && n.contains("of it reasoning")),
+        "brief thought + silence must say no reply with reasoning share, not 'reasoned for': {notices2:?}"
+    );
+}
+
 /// A summary asks for the lowest reasoning level, whatever the turn's level; the conversation's
 /// own requests keep theirs.
 #[tokio::test]

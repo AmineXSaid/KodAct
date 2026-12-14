@@ -57,9 +57,11 @@ fn placeholder(app: &App) -> &'static str {
 pub const QUEUE_PLACEHOLDER: &str = "Type to queue a message";
 /// What the spinner says while the model works, in KodAct's voice (its spinner verbs).
 pub const VERBS: [&str; 8] =
-    ["Acting", "Reading the code", "Thinking", "Building", "Wiring it up", "Checking", "Shaping", "Polishing"];
+    ["Acting", "Reading the code", "Working", "Building", "Wiring it up", "Checking", "Shaping", "Polishing"];
 /// How long one verb stays.
 const VERB_FOR: Duration = Duration::from_secs(4);
+/// After this long with no byte from the endpoint, show wait time since last byte.
+const SILENT_WAIT_AFTER: Duration = Duration::from_secs(5);
 /// How long the turning dot of a running tool shows one face.
 const RUNNING_STEP: Duration = Duration::from_millis(220);
 
@@ -838,11 +840,33 @@ fn live_view_inner(app: &App, width: u16, max_height: u16, now: Instant, front_b
                 t.subtle(),
             ));
         } else {
-            // What it is doing, in words: waiting on its agents, running a step, writing,
-            // thinking; the default style keeps the esc key on the status line only.
+            // What it is doing, in words: waiting on its agents, retrying, waiting on a silent
+            // endpoint (with time since last byte), writing, thinking, or running a verb.
             let agents = app.running.iter().filter(|r| is_agent(&r.name)).count();
+            let host = if app.endpoint.is_empty() { "endpoint" } else { app.endpoint.as_str() };
+            let silent_for =
+                app.last_byte_at.or(app.busy_since).map(|s| now.saturating_duration_since(s)).unwrap_or_default();
+            let waiting_silent =
+                agents == 0 && !(app.focus && app.activity.starts_with("Running ")) && silent_for >= SILENT_WAIT_AFTER;
+            let mut silent_note = false;
             let verb = if agents > 0 {
                 format!("Waiting for {agents} {}", if agents == 1 { "agent" } else { "agents" })
+            } else if let Some(r) = &app.retry {
+                let left = r.retry_until.saturating_duration_since(now).as_secs();
+                let code = r.status.map(|s| format!("{s} · ")).unwrap_or_default();
+                let count = if r.max_retries > 0 {
+                    format!("{}/{}", r.attempt, r.max_retries)
+                } else {
+                    format!("attempt {}", r.attempt)
+                };
+                if left > 0 {
+                    format!("Retrying {host} ({code}{count} in {left}s)")
+                } else {
+                    format!("Retrying {host} ({code}{count})")
+                }
+            } else if waiting_silent {
+                silent_note = true;
+                format!("Waiting for {host} · no data for {}s", silent_for.as_secs())
             } else {
                 match app.activity.as_str() {
                     // The plan's task in progress, as the reference CLI's spinner says it.
@@ -859,7 +883,19 @@ fn live_view_inner(app: &App, width: u16, max_height: u16, now: Instant, front_b
             } else {
                 String::new()
             };
-            let rest = if app.look == super::look::Look::Frame {
+            let rest = if silent_note {
+                let turn_part = if since.as_secs() > silent_for.as_secs() {
+                    format!("{}s total", since.as_secs())
+                } else {
+                    String::new()
+                };
+                match (app.look == super::look::Look::Frame, turn_part.is_empty()) {
+                    (true, true) => String::new(),
+                    (true, false) => format!(" ({turn_part})"),
+                    (false, true) => " (esc to interrupt)".to_string(),
+                    (false, false) => format!(" ({turn_part} · esc to interrupt)"),
+                }
+            } else if app.look == super::look::Look::Frame {
                 format!(" ({done}{}s)", since.as_secs())
             } else {
                 format!(" ({done}{}s · esc to interrupt)", since.as_secs())
@@ -1528,6 +1564,66 @@ mod tests {
         let (rows, _) = draw(&live_view(&a, 80, 20), 80);
         let text = rows.join("\n");
         assert!(!text.contains("Rounding") && text.contains("Working…"), "a wait after the thought is work: {text}");
+    }
+
+    #[test]
+    fn spinner_shows_silent_wait_time_and_retry_state() {
+        use kodact_types::{Delta, StreamEvent};
+        let mut a = app(false);
+        a.look = crate::tui::look::Look::Frame;
+        a.endpoint = "integrate.api.nvidia.com".into();
+        typed(&mut a, "hello");
+        a.on_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+        let start = a.busy_since.unwrap();
+
+        // 40s with no stream bytes: show endpoint and time since last byte, never "Working…".
+        let (rows, _) = draw(&live_view_at(&a, 90, 20, start + Duration::from_secs(40)), 90);
+        let text = rows.join("\n");
+        assert!(
+            text.contains("Waiting for integrate.api.nvidia.com · no data for 40s"),
+            "expected silent wait notice:\n{text}"
+        );
+        assert!(!text.contains("Working…") && !text.contains("Thinking…"), "{text}");
+
+        // A ThinkingDelta updates the last-byte clock; immediate draw shows "Thinking…".
+        let ev = |event| UiEvent::Engine(kodact_engine::EngineEvent::Stream { event, parent_tool_use_id: None });
+        a.on_event(ev(StreamEvent::ContentBlockDelta {
+            index: 0,
+            delta: Delta::ThinkingDelta { thinking: "step 1".into() },
+        }));
+        let thinking_at = Instant::now();
+        let (rows, _) = draw(&live_view_at(&a, 90, 20, thinking_at), 90);
+        let text = rows.join("\n");
+        assert!(text.contains("Thinking…"), "{text}");
+        // If the stream then stalls for 40s, stop claiming "Thinking…" and show silent wait.
+        let (rows, _) = draw(&live_view_at(&a, 90, 20, thinking_at + Duration::from_secs(40)), 90);
+        let text = rows.join("\n");
+        assert!(
+            text.contains("Waiting for integrate.api.nvidia.com · no data for 40s"),
+            "expected silent wait after thinking stalled:\n{text}"
+        );
+        assert!(!text.contains("Thinking…"), "{text}");
+
+        // An api_retry event surfaces the retry state in the spinner.
+        a.on_event(UiEvent::Engine(kodact_engine::EngineEvent::System {
+            subtype: "api_retry".into(),
+            data: json!({"attempt": 2, "max_retries": 10, "retry_delay_ms": 15000, "error_status": 429, "error": "rate limit"}),
+        }));
+        let (rows, _) = draw(&live_view_at(&a, 90, 20, Instant::now() + Duration::from_secs(2)), 90);
+        let text = rows.join("\n");
+        assert!(
+            text.contains("Retrying integrate.api.nvidia.com") && text.contains("429") && text.contains("2/10"),
+            "expected retry state in spinner:\n{text}"
+        );
+
+        // Once the next stream delta arrives, retry state clears.
+        a.on_event(ev(StreamEvent::ContentBlockDelta {
+            index: 0,
+            delta: Delta::ThinkingDelta { thinking: "resumed".into() },
+        }));
+        let (rows, _) = draw(&live_view(&a, 90, 20), 90);
+        let text = rows.join("\n");
+        assert!(text.contains("Thinking…") && !text.contains("Retrying"), "{text}");
     }
 
     #[test]

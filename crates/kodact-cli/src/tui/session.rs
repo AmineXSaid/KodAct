@@ -72,6 +72,8 @@ impl PermissionPrompter for TuiPrompter {
 /// What the status line shows, read from the driver.
 pub fn status(d: &Driver) -> StatusView {
     let model = d.handle().model();
+    let serving = kodact_api::serving(&d.engine.provider(), &model);
+    let endpoint = super::endpoint_label(serving.base_url().as_deref(), serving.origin().map(|o| o.backend));
     let mode = d.handle().permissions.read().unwrap().mode.as_str().to_string();
     let window = d.engine.context_window(&model);
     let used = d.engine.projected_context_tokens();
@@ -92,6 +94,7 @@ pub fn status(d: &Driver) -> StatusView {
         window_guessed: d.engine.cfg.autocompact_window.is_none()
             && kodact_api::models::limits_source(&d.handle().model()) == kodact_api::models::LimitsSource::Guessed,
         session_tokens: d.engine.state.total_usage.context_tokens(),
+        endpoint,
     }
 }
 
