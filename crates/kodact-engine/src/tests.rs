@@ -5999,3 +5999,35 @@ async fn stop_hook_context_continues_the_turn_and_sees_the_reply() {
     assert_eq!(reqs.len(), 2, "the hook asked once, then let the turn end");
     assert!(reqs[1].messages.last().unwrap().text().contains("which command showed the tests pass?"));
 }
+
+/// Field test M3: an answer that reports a command's result, when no such command ran in the
+/// turn, is challenged once before the turn ends; one that ran it (in any form) is not.
+#[tokio::test]
+async fn a_claimed_command_that_never_ran_is_challenged() {
+    let claim = "Running `python3 -m unittest` confirms both failures.";
+    let h = Harness::new(vec![MockTurn::text(claim), MockTurn::text("It was not run.")]);
+    let mut e =
+        h.engine_with(EngineConfig::default(), PermissionMode::BypassPermissions, Arc::new(DenyPrompter), json!({}));
+    assert_eq!(e.submit(prompt("why do the tests fail?")).await.result.as_deref(), Some("It was not run."));
+    let reqs = h.provider.requests();
+    assert_eq!(reqs.len(), 2, "told once, then the turn ends");
+    let told = last_user_text(&reqs[1]);
+    assert!(told.contains("`python3 -m unittest`") && told.contains("was run in this turn"), "{told}");
+
+    // Run in another form (a `cd` first, `python` for `python3`): nothing to say.
+    let h = Harness::new(vec![
+        MockTurn::tool("Bash", json!({"command": "cd . && python -m unittest nothing_here 2>/dev/null; true"})),
+        MockTurn::text(claim),
+    ]);
+    let mut e =
+        h.engine_with(EngineConfig::default(), PermissionMode::BypassPermissions, Arc::new(DenyPrompter), json!({}));
+    assert_eq!(e.submit(prompt("why do the tests fail?")).await.result.as_deref(), Some(claim));
+    assert_eq!(h.provider.requests().len(), 2);
+
+    // A command given as advice is no claim.
+    let advice = "To confirm it, run `python3 -m unittest`.";
+    let h = Harness::new(vec![MockTurn::text(advice)]);
+    let mut e =
+        h.engine_with(EngineConfig::default(), PermissionMode::BypassPermissions, Arc::new(DenyPrompter), json!({}));
+    assert_eq!(e.submit(prompt("why do the tests fail?")).await.result.as_deref(), Some(advice));
+}

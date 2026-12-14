@@ -598,6 +598,7 @@ impl Tool for TaskTool {
             "totalToolUseCount": tool_uses,
             "totalDurationMs": started.elapsed().as_millis() as u64,
             "subagentUsage": usage_of(&result),
+            "commandsRun": child.ran_commands(),
         });
         let mut text = result.result.clone().unwrap_or_default();
         // Which model did the work, when one was asked for or pinned: a switch that didn't happen

@@ -1031,6 +1031,8 @@ pub struct Engine {
     finish_asked: bool,
     /// A Finish was checked by the separate check this turn.
     finish_checked: bool,
+    /// The answer's claims of commands that never ran were told, this turn (field test M3).
+    claims_told: bool,
     /// A reply of this session carried reasoning: its summaries are asked for directly, without
     /// the written analysis pass (`kodact_compact::summary_instruction_for`).
     reasoning_seen: bool,
@@ -1289,6 +1291,7 @@ impl Engine {
             unmet_told: false,
             finish_asked: false,
             finish_checked: false,
+            claims_told: false,
             reasoning_seen: false,
             turn_request: String::new(),
             limits: Default::default(),
@@ -1320,6 +1323,11 @@ impl Engine {
 
     pub fn handle(&self) -> EngineHandle {
         self.handle.clone()
+    }
+
+    /// The shell commands run in the current (or last) turn, by this engine and its agents.
+    pub fn ran_commands(&self) -> &[String] {
+        &self.ran_commands
     }
 
     pub fn tools(&self) -> &ToolRegistry {
@@ -3520,6 +3528,7 @@ impl Engine {
         self.unmet_told = false;
         self.finish_asked = false;
         self.finish_checked = false;
+        self.claims_told = false;
         self.turn_request = prompt_text.clone();
         let n = &self.cfg.nudges;
         self.limits = if n.limit_verdicts || n.stale_deliverables {
@@ -4137,6 +4146,12 @@ impl Engine {
                             r.output.structured = structured;
                         }
                     }
+                    // What an agent ran counts as run in this turn: its report may rest on it.
+                    if matches!(name.as_str(), "Task" | "Agent") {
+                        if let Some(ran) = r.output.structured.as_ref().and_then(|s| s["commandsRun"].as_array()) {
+                            self.ran_commands.extend(ran.iter().filter_map(Value::as_str).map(str::to_string));
+                        }
+                    }
                     if matches!(name.as_str(), "Task" | "Agent") && !r.output.is_error {
                         let what = input.get("description").and_then(Value::as_str).unwrap_or("agent").to_string();
                         turn.reports.push((what, r.output.text_content()));
@@ -4387,6 +4402,18 @@ impl Engine {
             if self.cfg.reminders && !refused {
                 if let Some(text) = self.verification_reminder().await {
                     notes.push(text);
+                }
+            }
+
+            // An answer that says a command ran, or reports what it showed, when no such command
+            // ran in the turn (GOALS pillar 3; field test M3): told once, whatever else is due.
+            if self.cfg.reminders && !refused && !self.claims_told {
+                let claimed = crate::claims::claimed_commands(last_text.as_deref().unwrap_or(""));
+                let unrun = crate::claims::unrun(&claimed, &self.ran_commands);
+                if !unrun.is_empty() {
+                    self.claims_told = true;
+                    self.system_event("unrun_claim", json!({"commands": unrun}));
+                    notes.push(crate::claims::note(&unrun));
                 }
             }
 
