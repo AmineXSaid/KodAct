@@ -551,7 +551,13 @@ pub(super) fn pane_top(head: Option<Line<'static>>, w: usize, edge: Edge, name_s
         v.push(Span::styled(" ]", quiet));
         v
     };
+    // The edge is exactly `w` wide whatever its name and note: the name is cut to the room the
+    // note leaves it, and the note goes when that room is too small for a name worth reading.
+    let fixed = |right_w: usize| 3 + 1 + if right_w > 0 { 1 + right_w + 1 } else { 0 } + 2;
+    let right = if w.saturating_sub(fixed(width_of(&right))) < width_of(&name).min(12) { vec![] } else { right };
     let right_w = width_of(&right);
+    let room = w.saturating_sub(fixed(right_w));
+    let name: Vec<Span<'static>> = name.into_iter().map(|s| Span::styled(fit(&s.content, room), s.style)).collect();
     let mut spans = vec![Span::styled(format!("╭{} ", edge.across()), border)];
     spans.extend(name.iter().cloned());
     spans.push(Span::raw(" "));
