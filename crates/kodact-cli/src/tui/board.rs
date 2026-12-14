@@ -283,24 +283,30 @@ fn lane_rows(
         }
         v
     };
+    // A left column `w` wide: cut to leave two blank columns, so it never runs into what follows.
+    let label = |spans: Vec<Span<'static>>, w: usize| {
+        let mut v = exact(spans, w.saturating_sub(2));
+        v.push(Span::raw("  "));
+        v
+    };
     let rows = if inner >= WIDE {
         let right = (inner * 46 / 100).clamp(28, 60);
         let mid = inner.saturating_sub(name_w + right + 2);
-        let mut first = exact(name, name_w);
+        let mut first = label(name, name_w);
         first.extend(exact(blocks(mid), mid));
         first.push(Span::raw("  "));
         let mut b = bar(&t, pct, right.saturating_sub(pct_text.len()), tone);
         b.push(Span::styled(pct_text, t.strong()));
         first.extend(exact(b, right));
-        let mut second = exact(model_span, name_w);
-        second.push(Span::raw(" ".repeat(mid + 2)));
+        // Nothing sits under the blocks, so the model takes their columns too before it is cut.
+        let mut second = label(model_span, name_w + mid + 2);
         second.extend(exact(status, right));
         vec![first, second]
     } else {
         let rest = inner.saturating_sub(name_w);
-        let mut first = exact(name, name_w);
+        let mut first = label(name, name_w);
         first.extend(exact(blocks(rest), rest));
-        let mut second = exact(model_span, name_w);
+        let mut second = label(model_span, name_w);
         let mut b = bar(&t, pct, rest.saturating_sub(pct_text.len()), tone);
         b.push(Span::styled(pct_text, t.strong()));
         second.extend(exact(b, rest));
@@ -544,10 +550,13 @@ fn plan_panel(app: &App, all: &[Instance], w: usize, most: usize, now: Instant) 
     } else {
         Span::styled("waiting", t.subtle())
     };
-    let name = Span::styled(
-        format!("{} · main session", app.status.model),
-        t.role(palette::MAIN).add_modifier(Modifier::BOLD),
-    );
+    // A long model name is cut, not "main session" (the edge also holds `╭─ `, ` [ note ] ` and
+    // `─╮`); where not even a short cut of it fits, the box is named "main session" alone, and
+    // the model shows in the lane and on the status line.
+    let tail = " · main session";
+    let room = w.saturating_sub(12 + text_width(&what.content) + text_width(tail));
+    let title = if room >= 12 { format!("{}{tail}", fit(&app.status.model, room)) } else { "main session".into() };
+    let name = Span::styled(title, t.role(palette::MAIN).add_modifier(Modifier::BOLD));
     panel(&t, name, vec![what], rows, w, state)
 }
 
@@ -884,5 +893,46 @@ mod tests {
         let main = narrow.iter().position(|r| r.contains("main session")).unwrap();
         let back = narrow.iter().position(|r| r.contains("back to main")).unwrap();
         assert!(back > main + 3, "{narrow:#?}");
+    }
+
+    /// The view from a long model name orchestrating two explore agents, one back and one at
+    /// work, with no plan: at any width every row of the board, box edges included, is exactly
+    /// as wide as the board, so the two boxes side by side meet cleanly, and the lane shows the
+    /// model whole where there is room for it.
+    #[test]
+    fn a_long_model_name_keeps_every_edge_in_line() {
+        use crate::tui::app::{AgentRecord, LogEntry, LogTone};
+        let model = "nvidia/nemotron-3-ultra-550b-a55b";
+        let mut a = app(true);
+        a.status.model = model.into();
+        a.status.context_tokens = 20_800;
+        let rec = |id: &str, read: u64, state: AgentState, report: &str| {
+            let mut r = AgentRecord::for_tests(id, "Explore");
+            r.read_tokens = read;
+            r.state = state;
+            r.report = report.into();
+            r.model = Some(model.into());
+            r
+        };
+        a.agent_log.push(rec("e1", 600_000, AgentState::Done, &"x".repeat(11_200)));
+        a.agent_log.push(rec("e2", 500_000, AgentState::Running, ""));
+        a.log.push(LogEntry::new("Explore", Some("Explore"), "Searching async fn submit", "search", LogTone::Quiet));
+        let now = Instant::now();
+        for w in [60, 80, 90, 100, 120, 141, 160, 200] {
+            let rows = text(&draw(&a, w, 40, now));
+            let all = rows.join("\n");
+            for r in &rows[1..] {
+                assert_eq!(text_width(r), w, "{w}: {r:?}\n{all}");
+            }
+            assert!(all.contains("main session") && all.contains("back to main"), "{w}\n{all}");
+            assert!(all.contains("[ orchestrating ]") && all.contains("[ filtering ]"), "{w}\n{all}");
+            assert!(!all.contains("…█"), "a cut name keeps a gap before the bar\n{all}");
+            if w >= 120 {
+                assert!(all.contains(model), "the lane shows the model whole\n{all}");
+            }
+            if std::env::var_os("KODACT_SHOW_BOARD").is_some() {
+                eprintln!("--- {w} columns\n{all}");
+            }
+        }
     }
 }
