@@ -35,6 +35,7 @@ known to help until it is measured.
 | Reruns of `qemu-alpine-ssh` and `reshard-c4-data` | — | recovery / infrastructure losses not counted | TB2.1 tasks | Harbor, 3 attempts each | needs the user's Harbor machine |
 | `--forward-subagent-text`, `--prompt-suggestions` | this and the two commits before | compatibility / host parity | none: they change only the stream a host reads, not the work; e2e tests cover them | a host session (the desktop app or editor extension) with each flag | no host here |
 | `/terminal-setup install` (VS Code, Alacritty, tmux) | this commit | compatibility / multi-line prompts in the terminals people use | none: it edits a terminal's config, not the model's work; the PTY test drives it | run it in a real VS Code terminal (and Cursor) and press Shift+Enter | no desktop terminal here |
+| A silent endpoint shows as one in the TUI ("Waiting for <host> · no data for 40s", the retry and when); the time-box names silence and reasoning apart | this commit | recovery / time lost to silent endpoints | `silent-endpoint` | `kodact-eval run --repeat 3 --only silent-endpoint` before/after, reading the `thinking_time_box` nudges' `silent_secs`; and by hand in the TUI against an endpoint that stalls | no API key here; a live run is the user's to do |
 
 ## Done
 

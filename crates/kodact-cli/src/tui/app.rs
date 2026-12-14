@@ -350,6 +350,12 @@ pub struct App {
     pub status: StatusView,
     pub busy: bool,
     pub busy_since: Option<Instant>,
+    /// When the main session last heard from the endpoint (a stream event, a reply, a tool
+    /// result): the spinner says how long the endpoint has been silent, so a stuck request
+    /// doesn't read as a model at work.
+    pub last_data: Option<Instant>,
+    /// The endpoint call being retried: attempt, the most allowed, and when the next try goes.
+    pub retry: Option<(u64, u64, Instant)>,
     /// What the session is doing, for the spinner: "Thinking", "Running Bash", ...
     pub activity: String,
     pub queued: VecDeque<String>,
@@ -525,6 +531,8 @@ impl App {
             status: StatusView::default(),
             busy: false,
             busy_since: None,
+            last_data: None,
+            retry: None,
             activity: String::new(),
             queued: VecDeque::new(),
             pending: vec![],
@@ -1131,6 +1139,8 @@ impl App {
         self.echo_prompt(&text);
         self.busy = true;
         self.busy_since = Some(Instant::now());
+        self.last_data = self.busy_since;
+        self.retry = None;
         self.activity = "Working".into();
         self.first_line = true;
         self.agents_from = self.agent_log.len();
@@ -1161,6 +1171,18 @@ impl App {
     }
 
     fn on_engine(&mut self, e: EngineEvent) {
+        // Anything the main session hears ends a silence; a retry ends once a reply streams.
+        match &e {
+            EngineEvent::Stream { parent_tool_use_id: None, .. } => {
+                self.last_data = Some(Instant::now());
+                self.retry = None;
+            }
+            EngineEvent::Assistant { parent_tool_use_id: None, .. }
+            | EngineEvent::User { parent_tool_use_id: None, .. }
+            | EngineEvent::PromptAccepted { .. }
+            | EngineEvent::ToolProgress { .. } => self.last_data = Some(Instant::now()),
+            _ => {}
+        }
         match e {
             // Sub-agents' own messages stay in their transcripts; their steps show on the
             // row of the call that runs them, so delegated work is never a silent wait.
@@ -1468,6 +1490,14 @@ impl App {
                             rec.todos = Some((done, total));
                         }
                     }
+                }
+                // A failed call waits to be sent again: the spinner says so, and when.
+                "api_retry" => {
+                    let n = |k: &str| data.get(k).and_then(Value::as_u64).unwrap_or(0);
+                    let at = Instant::now() + Duration::from_millis(n("retry_delay_ms"));
+                    self.retry = Some((n("attempt"), n("max_retries"), at));
+                    // The silence counts again from the new request.
+                    self.last_data = Some(at);
                 }
                 "model_fallback" => self.notice(
                     NoticeLevel::Warning,

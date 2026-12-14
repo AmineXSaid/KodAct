@@ -4612,6 +4612,45 @@ async fn a_reply_that_only_thinks_past_its_limit_is_stopped_and_its_notes_kept()
     assert!(!last_user_text(&h.provider.requests()[1]).contains("this step's time is up"));
 }
 
+/// Field test M1: an endpoint that sends nothing (no reasoning, no answer) past the time-box is
+/// named as such, to the person and to the model: never "reasoned for N s" when nothing came.
+#[tokio::test]
+async fn a_silent_endpoint_is_not_reported_as_reasoning() {
+    use kodact_types::StopReason;
+    let notices = |h: &Harness| -> Vec<String> {
+        h.sink
+            .take()
+            .into_iter()
+            .filter_map(|ev| match ev {
+                EngineEvent::Notice { level: NoticeLevel::Warning, text } => Some(text),
+                _ => None,
+            })
+            .collect()
+    };
+    let cfg = || EngineConfig { time_box_floor: Duration::from_millis(700), ..nudged_cfg("thinkingTimeBox") };
+    // The first byte comes at 400 ms (message start), the answer at 800 ms: past the 700 ms box,
+    // with no reasoning at all.
+    let silent = MockTurn::text("late").with_delay(Duration::from_millis(400));
+    let h = Harness::new(vec![silent, MockTurn::text("done")]);
+    let mut e = h.engine_with(cfg(), PermissionMode::BypassPermissions, Arc::new(DenyPrompter), json!({}));
+    assert_eq!(e.submit(prompt("solve it")).await.result.as_deref(), Some("done"));
+    let said = notices(&h).join("\n");
+    assert!(said.contains("No reply from the endpoint for") && !said.contains("reasoned"), "{said}");
+    let told = last_user_text(&h.provider.requests()[1]);
+    assert!(told.contains("nothing came back from the endpoint") && !told.contains("of reasoning"), "{told}");
+    let given = nudges(&h.transcript_text());
+    assert!(given.iter().any(|n| n["kind"] == "thinking_time_box" && n["reasoning_secs"] == 0), "{given:?}");
+
+    // A reply that reasoned says how much of the time was reasoning.
+    let thinking = ContentBlock::Thinking { thinking: "first the header".into(), signature: String::new() };
+    let thinker = MockTurn::blocks(vec![thinking], StopReason::EndTurn).with_delay(Duration::from_millis(200));
+    let h = Harness::new(vec![thinker, MockTurn::text("done")]);
+    let mut e = h.engine_with(cfg(), PermissionMode::BypassPermissions, Arc::new(DenyPrompter), json!({}));
+    e.submit(prompt("solve it")).await;
+    let said = notices(&h).join("\n");
+    assert!(said.contains("No answer or action for") && said.contains("of it reasoning"), "{said}");
+}
+
 /// A summary asks for the lowest reasoning level, whatever the turn's level; the conversation's
 /// own requests keep theirs.
 #[tokio::test]
