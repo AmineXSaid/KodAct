@@ -64,6 +64,19 @@ pub struct StatusView {
     /// Tokens this session has used so far (every request's input and output), for
     /// a model without a price.
     pub session_tokens: u64,
+    /// The host the model's requests go to (empty when unknown), so a silent wait names it.
+    pub endpoint: String,
+}
+
+/// A request the engine is about to send again after an endpoint error (its `api_retry`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct RetryState {
+    pub attempt: u64,
+    pub max: u64,
+    /// The HTTP status, when the error had one.
+    pub status: Option<u64>,
+    /// When the next attempt goes out.
+    pub at: Instant,
 }
 
 /// From the session task to the UI.
@@ -350,6 +363,11 @@ pub struct App {
     pub status: StatusView,
     pub busy: bool,
     pub busy_since: Option<Instant>,
+    /// When the main session last heard from the endpoint (or sent it a request): the spinner
+    /// shows how long a model wait has been silent, so a stalled endpoint doesn't read as work.
+    pub last_data: Option<Instant>,
+    /// The retry the engine is waiting out, if any, until the next request's first byte.
+    pub retry: Option<RetryState>,
     /// What the session is doing, for the spinner: "Thinking", "Running Bash", ...
     pub activity: String,
     pub queued: VecDeque<String>,
@@ -525,6 +543,8 @@ impl App {
             status: StatusView::default(),
             busy: false,
             busy_since: None,
+            last_data: None,
+            retry: None,
             activity: String::new(),
             queued: VecDeque::new(),
             pending: vec![],
@@ -1036,6 +1056,7 @@ impl App {
                 self.busy = false;
                 self.forcing_queue = false;
                 self.busy_since = None;
+                self.retry = None;
                 self.activity.clear();
             }
             UiEvent::Exit => self.exit = true,
@@ -1131,6 +1152,8 @@ impl App {
         self.echo_prompt(&text);
         self.busy = true;
         self.busy_since = Some(Instant::now());
+        self.last_data = self.busy_since;
+        self.retry = None;
         self.activity = "Working".into();
         self.first_line = true;
         self.agents_from = self.agent_log.len();
@@ -1161,6 +1184,29 @@ impl App {
     }
 
     fn on_engine(&mut self, e: EngineEvent) {
+        // The main session's model wait: any byte from the endpoint ends its silence and any
+        // retry; results sent back start the next request's wait.
+        match &e {
+            EngineEvent::Stream { parent_tool_use_id: None, .. }
+            | EngineEvent::Assistant { parent_tool_use_id: None, .. } => {
+                self.last_data = Some(Instant::now());
+                self.retry = None;
+            }
+            EngineEvent::User { parent_tool_use_id: None, .. } => self.last_data = Some(Instant::now()),
+            EngineEvent::System { subtype, data } if subtype == "api_retry" => {
+                let n = |k: &str| data.get(k).and_then(Value::as_u64);
+                let wait = Duration::from_millis(n("retry_delay_ms").unwrap_or(0));
+                self.retry = Some(RetryState {
+                    attempt: n("attempt").unwrap_or(1),
+                    max: n("max_retries").unwrap_or(0),
+                    status: n("error_status"),
+                    at: Instant::now() + wait,
+                });
+                // The wait for the retried request starts when it goes out.
+                self.last_data = Some(Instant::now() + wait);
+            }
+            _ => {}
+        }
         match e {
             // Sub-agents' own messages stay in their transcripts; their steps show on the
             // row of the call that runs them, so delegated work is never a silent wait.

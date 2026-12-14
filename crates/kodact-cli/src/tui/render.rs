@@ -60,6 +60,9 @@ pub const VERBS: [&str; 8] =
     ["Acting", "Reading the code", "Thinking", "Building", "Wiring it up", "Checking", "Shaping", "Polishing"];
 /// How long one verb stays.
 const VERB_FOR: Duration = Duration::from_secs(4);
+/// A model wait with no byte from the endpoint for this long says so, instead of a verb: replies
+/// that stream keep the verb, a silent endpoint is named with its silence.
+pub const SILENT_SHOWN: Duration = Duration::from_secs(5);
 /// How long the turning dot of a running tool shows one face.
 const RUNNING_STEP: Duration = Duration::from_millis(220);
 
@@ -841,7 +844,27 @@ fn live_view_inner(app: &App, width: u16, max_height: u16, now: Instant, front_b
             // What it is doing, in words: waiting on its agents, running a step, writing,
             // thinking; the default style keeps the esc key on the status line only.
             let agents = app.running.iter().filter(|r| is_agent(&r.name)).count();
-            let verb = if agents > 0 {
+            // A wait on the model with nothing running: how long the endpoint has been silent,
+            // and the retry being waited out, so a stalled endpoint never reads as work.
+            let model_wait = agents == 0 && app.running.is_empty();
+            let silent = app.last_data.map(|d| now.saturating_duration_since(d)).unwrap_or_default();
+            let endpoint = if app.status.endpoint.is_empty() { "the endpoint" } else { app.status.endpoint.as_str() };
+            let wait_note = match &app.retry {
+                Some(r) if model_wait => {
+                    let status = r.status.map(|s| format!("HTTP {s} · ")).unwrap_or_default();
+                    let of = if r.max > 0 { format!("/{}", r.max) } else { String::new() };
+                    let next = r.at.saturating_duration_since(now).as_secs_f64().ceil() as u64;
+                    let when = if next > 0 { format!(" in {next}s") } else { String::new() };
+                    Some((format!("Retrying {endpoint}"), format!("{status}attempt {}{of}{when} · ", r.attempt)))
+                }
+                _ if model_wait && silent >= SILENT_SHOWN => {
+                    Some((format!("Waiting for {endpoint}"), format!("no data for {}s · ", silent.as_secs())))
+                }
+                _ => None,
+            };
+            let verb = if let Some((v, _)) = &wait_note {
+                v.clone()
+            } else if agents > 0 {
                 format!("Waiting for {agents} {}", if agents == 1 { "agent" } else { "agents" })
             } else {
                 match app.activity.as_str() {
@@ -854,7 +877,9 @@ fn live_view_inner(app: &App, width: u16, max_height: u16, now: Instant, front_b
                 }
             };
             line.extend(shimmer(&t, &format!("{verb}…"), since));
-            let done = if agents > 0 {
+            let done = if let Some((_, note)) = &wait_note {
+                note.clone()
+            } else if agents > 0 {
                 format!("{} of {} done · ", app.agents_done, agents + app.agents_done)
             } else {
                 String::new()
@@ -1485,6 +1510,51 @@ mod tests {
         drop(rx);
         a.close_dialog_if_stale();
         assert!(a.dialog.is_none());
+    }
+
+    /// A model wait the endpoint is silent through says so, with how long, and names the host;
+    /// a retry shows its state; the first byte of the reply brings the verb back (field test
+    /// 2026-12-14, M1: "Working… (136s)" with nothing else on screen).
+    #[test]
+    fn a_silent_endpoint_shows_its_silence_and_retries() {
+        use kodact_engine::EngineEvent;
+        use kodact_types::{Delta, StreamEvent};
+        let mut a = app(false);
+        a.status.endpoint = "gw.example.com".into();
+        typed(&mut a, "fix it");
+        a.on_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+        let start = a.busy_since.unwrap();
+        let at =
+            |a: &App, secs: u64| draw(&live_view_at(a, 100, 20, start + Duration::from_secs(secs)), 100).0.join("\n");
+        assert!(!at(&a, 2).contains("no data"), "a short wait keeps its verb: {}", at(&a, 2));
+        let text = at(&a, 40);
+        assert!(text.contains("Waiting for gw.example.com… (no data for 40s · 40s"), "{text}");
+        // A reply that stops streaming reasoning is a silent wait, not thinking.
+        a.on_event(UiEvent::Engine(EngineEvent::Stream {
+            event: StreamEvent::ContentBlockDelta { index: 0, delta: Delta::ThinkingDelta { thinking: "x".into() } },
+            parent_tool_use_id: None,
+        }));
+        let heard = a.last_data.unwrap();
+        let after =
+            |a: &App, secs: u64| draw(&live_view_at(a, 100, 20, heard + Duration::from_secs(secs)), 100).0.join("\n");
+        let text = after(&a, 1);
+        assert!(text.contains("Thinking…") && !text.contains("no data"), "{text}");
+        let text = after(&a, 30);
+        assert!(text.contains("no data for 30s") && !text.contains("Thinking…"), "{text}");
+        // A retry: its status, attempt and wait.
+        a.on_event(UiEvent::Engine(EngineEvent::System {
+            subtype: "api_retry".into(),
+            data: serde_json::json!({"attempt": 2, "max_retries": 10, "retry_delay_ms": 6000, "error_status": 429}),
+        }));
+        let text = draw(&live_view_at(&a, 100, 20, Instant::now()), 100).0.join("\n");
+        assert!(text.contains("Retrying gw.example.com… (HTTP 429 · attempt 2/10 in 6s"), "{text}");
+        // The retried request's first byte ends the retry and the silence.
+        a.on_event(UiEvent::Engine(EngineEvent::Stream {
+            event: StreamEvent::ContentBlockDelta { index: 0, delta: Delta::TextDelta { text: "ok".into() } },
+            parent_tool_use_id: None,
+        }));
+        let text = draw(&live_view_at(&a, 100, 20, Instant::now()), 100).0.join("\n");
+        assert!(!text.contains("Retrying") && !text.contains("no data"), "{text}");
     }
 
     #[test]

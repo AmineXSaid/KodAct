@@ -92,6 +92,10 @@ pub fn status(d: &Driver) -> StatusView {
         window_guessed: d.engine.cfg.autocompact_window.is_none()
             && kodact_api::models::limits_source(&d.handle().model()) == kodact_api::models::LimitsSource::Guessed,
         session_tokens: d.engine.state.total_usage.context_tokens(),
+        endpoint: {
+            let p = d.engine.provider();
+            super::endpoint_label(p.base_url().as_deref(), p.origin().map(|o| o.backend))
+        },
     }
 }
 

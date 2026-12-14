@@ -1119,6 +1119,29 @@ pub(crate) struct TurnAcc {
     pub stop: Option<String>,
 }
 
+/// What a time-boxed reply is called, to the model and to the person: the time it went without
+/// an answer or an action, and how much of that reasoning streamed. A reply whose stream was
+/// mostly silent is a wait on the endpoint, not reasoning, and is never worded as reasoning.
+fn time_box_words(secs: u64, reasoned: u64) -> (String, String) {
+    let to_model = if reasoned * 2 >= secs.max(1) {
+        format!(
+            "Your reply was stopped after {secs} seconds of reasoning, before you answered or took any action: \
+             this step's time is up."
+        )
+    } else {
+        format!(
+            "Your reply was stopped after {secs} seconds without an answer or an action ({reasoned} s of it \
+             reasoning, the rest waiting on the endpoint): this step's time is up."
+        )
+    };
+    let to_person = if reasoned * 2 >= secs.max(1) {
+        format!("No answer or action for {secs} s, reasoning all along")
+    } else {
+        format!("No reply for {secs} s ({reasoned} s of it reasoning)")
+    };
+    (to_model, to_person)
+}
+
 enum StreamOutcome {
     Done(ApiMessage),
     Interrupted(Option<ApiMessage>),
@@ -1126,8 +1149,9 @@ enum StreamOutcome {
     /// The reply was stopped while it streamed: it was one passage repeated ([`crate::repeat`]).
     Repeating(crate::repeat::Repeating),
     /// The reply was stopped while it was still all thinking, past the time-box: the reasoning
-    /// it had streamed, and the limit.
-    TimeBoxed(String, Duration),
+    /// it had streamed, the time it ran, and how much of that time reasoning streamed (from its
+    /// first reasoning delta to its last). The rest was silence from the endpoint.
+    TimeBoxed(String, Duration, Duration),
 }
 
 impl Engine {
@@ -2043,6 +2067,8 @@ impl Engine {
         ));
         tokio::pin!(time_box);
         let mut acted = false;
+        // When reasoning first and last arrived: the time-box tells reasoning from silence.
+        let mut thought: Option<(Instant, Instant)> = None;
         loop {
             let next = tokio::select! {
                 n = stream.next() => n,
@@ -2050,13 +2076,19 @@ impl Engine {
                 _ = &mut time_box, if boxed && !acted => {
                     // Dropping the stream ends the request: the server stops generating.
                     let reasoning = acc.snapshot().map(|m| reasoning_of(&m.content)).unwrap_or_default();
-                    return StreamOutcome::TimeBoxed(reasoning, started.elapsed());
+                    let reasoned = thought.map(|(a, b)| b.duration_since(a)).unwrap_or_default();
+                    return StreamOutcome::TimeBoxed(reasoning, started.elapsed(), reasoned);
                 }
             };
             match next {
                 Some(Ok(ev)) => {
                     if let StreamEvent::ContentBlockStop { index } = &ev {
                         stopped.insert(*index);
+                    }
+                    if let StreamEvent::ContentBlockDelta { delta: kodact_types::Delta::ThinkingDelta { .. }, .. } = &ev
+                    {
+                        let now = Instant::now();
+                        thought = Some((thought.map_or(now, |(a, _)| a), now));
                     }
                     acted = acted
                         || match &ev {
@@ -3579,8 +3611,12 @@ impl Engine {
                 StreamOutcome::Interrupted(_) => tracing::debug!("model response interrupted"),
                 StreamOutcome::Failed(e) => tracing::debug!(error = %e, "model request failed"),
                 StreamOutcome::Repeating(r) => tracing::debug!(copies = r.copies, "model response repeating; stopped"),
-                StreamOutcome::TimeBoxed(_, d) => {
-                    tracing::debug!(secs = d.as_secs(), "model response stopped by the time-box")
+                StreamOutcome::TimeBoxed(_, d, r) => {
+                    tracing::debug!(
+                        secs = d.as_secs(),
+                        reasoned = r.as_secs(),
+                        "model response stopped by the time-box"
+                    )
                 }
             }
             let mut msg = match outcome {
@@ -3603,14 +3639,13 @@ impl Engine {
                 }
                 // Still all thinking past the time-box: nothing of the reply is kept, its reasoning
                 // is handed back, and it counts as thinking that led nowhere for the adaptive level.
-                StreamOutcome::TimeBoxed(reasoning, took) => {
+                StreamOutcome::TimeBoxed(reasoning, took, reasoned) => {
                     turn.api_calls += 1;
                     time_boxes += 1;
                     let secs = took.as_secs();
-                    let what = format!(
-                        "Your reply was stopped after {secs} seconds of reasoning, before you answered or took any \
-                         action: this step's time is up."
-                    );
+                    // Named by what happened: time without an answer or an action, and how much
+                    // of it reasoning streamed. A silent endpoint is never called reasoning.
+                    let (what, told) = time_box_words(secs, reasoned.as_secs());
                     let h = if reasoning.trim().is_empty() {
                         Handback::plain(format!(
                             "<system-reminder>\n{what} Act on what you have now: take the next concrete step (run a \
@@ -3622,11 +3657,14 @@ impl Engine {
                     };
                     let mut event = h.event(crate::nudges::Nudge::ThinkingTimeBox.as_str());
                     event["secs"] = json!(secs);
+                    event["reasoning_secs"] = json!(reasoned.as_secs());
                     self.system_event("nudge", event);
-                    self.notice(
-                        NoticeLevel::Warning,
-                        format!("A reply reasoned for {secs} s without acting: stopped, and its notes handed back."),
-                    );
+                    let tail = if reasoning.trim().is_empty() {
+                        "stopped, and the request sent again."
+                    } else {
+                        "stopped, and its notes handed back."
+                    };
+                    self.notice(NoticeLevel::Warning, format!("{told}: {tail}"));
                     self.effort_step(crate::effort_loop::Step::AllThinking);
                     self.push_user(Message::user_text(h.text), true, None, true);
                     continue;

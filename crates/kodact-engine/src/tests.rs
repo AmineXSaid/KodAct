@@ -4612,6 +4612,38 @@ async fn a_reply_that_only_thinks_past_its_limit_is_stopped_and_its_notes_kept()
     assert!(!last_user_text(&h.provider.requests()[1]).contains("this step's time is up"));
 }
 
+/// A stream that stays silent past the time-box is a wait on the endpoint, not reasoning: the
+/// person is told "no reply for N s (0 s of it reasoning)", the model is not told it reasoned,
+/// and the event records how much of the time reasoning streamed (field test 2026-12-14, M1:
+/// "A reply reasoned for 136 s" for a reply whose thought line said "Thought for 1s").
+#[tokio::test]
+async fn a_silent_stream_stopped_by_the_time_box_is_not_called_reasoning() {
+    // Each event comes 600 ms after the last: nothing arrives before the 300 ms box.
+    let silent = MockTurn::text("late").with_delay(Duration::from_millis(600));
+    let h = Harness::new(vec![silent, MockTurn::text("done")]);
+    let cfg = EngineConfig { time_box_floor: Duration::from_millis(300), ..nudged_cfg("thinkingTimeBox") };
+    let mut e = h.engine_with(cfg, PermissionMode::BypassPermissions, Arc::new(DenyPrompter), json!({}));
+    let r = e.submit(prompt("solve it")).await;
+    assert_eq!(r.result.as_deref(), Some("done"));
+    let warnings: Vec<String> = h
+        .sink
+        .take()
+        .into_iter()
+        .filter_map(|ev| match ev {
+            EngineEvent::Notice { level: NoticeLevel::Warning, text } => Some(text),
+            _ => None,
+        })
+        .collect();
+    let said = warnings.iter().find(|w| w.contains("stopped")).expect("a time-box notice");
+    assert!(said.starts_with("No reply for") && said.contains("0 s of it reasoning"), "{said}");
+    assert!(!said.contains("reasoned"), "{said}");
+    let told = last_user_text(&h.provider.requests()[1]);
+    assert!(told.contains("without an answer or an action") && told.contains("waiting on the endpoint"), "{told}");
+    let given: Vec<Value> =
+        nudges(&h.transcript_text()).into_iter().filter(|n| n["kind"] == "thinking_time_box").collect();
+    assert_eq!(given[0]["reasoning_secs"], 0, "{given:?}");
+}
+
 /// A summary asks for the lowest reasoning level, whatever the turn's level; the conversation's
 /// own requests keep theirs.
 #[tokio::test]

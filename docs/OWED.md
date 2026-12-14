@@ -35,6 +35,7 @@ known to help until it is measured.
 | Reruns of `qemu-alpine-ssh` and `reshard-c4-data` | — | recovery / infrastructure losses not counted | TB2.1 tasks | Harbor, 3 attempts each | needs the user's Harbor machine |
 | `--forward-subagent-text`, `--prompt-suggestions` | this and the two commits before | compatibility / host parity | none: they change only the stream a host reads, not the work; e2e tests cover them | a host session (the desktop app or editor extension) with each flag | no host here |
 | `/terminal-setup install` (VS Code, Alacritty, tmux) | this commit | compatibility / multi-line prompts in the terminals people use | none: it edits a terminal's config, not the model's work; the PTY test drives it | run it in a real VS Code terminal (and Cursor) and press Shift+Enter | no desktop terminal here |
+| A silent stream is named as one: the TUI spinner shows the endpoint, the time since its last byte and the retry state; the time-box says "no reply for N s (R s of it reasoning)" | this commit | recovery / time lost to silent endpoints | `silent-endpoint` | `kodact-eval run --only silent-endpoint --repeat 3` against `evals/scripted/openai_silent_endpoint.py`, before and after; then the TUI by hand on a real endpoint that stalls | live model runs left to the user |
 
 ## Done
 

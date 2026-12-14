@@ -253,3 +253,19 @@ what it uses: the cap is a ceiling. With the old counter both sides also
 showed one "verification reminder" per run, which was the check's own event;
 `kodact-eval` now counts checks apart. A real-model comparison still needs an
 API key.
+
+## `openai_silent_endpoint.py`: the `silent-endpoint` task
+
+An endpoint whose first reply sends one line of reasoning and then nothing for
+120 seconds (a second argument changes it), as NVIDIA's did in the field test of
+2026-12-14. Any later request writes `status.txt`. What is measured is the time
+KodAct loses to the silence and what it calls it: with the thinking time-box on
+(the task sets `KODACT_NUDGES=thinkingTimeBox`), the notice says "No reply for
+N s (1 s of it reasoning)" and the TUI's spinner "Waiting for 127.0.0.1:8794 · no
+data for N s", never "reasoned" or "Working".
+
+```bash
+python3 evals/scripted/openai_silent_endpoint.py 8794 &
+export KODACT_OPENAI_BASE_URL=http://127.0.0.1:8794/v1 KODACT_OPENAI_API_KEY=sk-test0123456789
+kodact-eval run --only silent-endpoint --kodact <kodact> --label <label> --repeat 3 -- --model m --permission-mode bypassPermissions
+```

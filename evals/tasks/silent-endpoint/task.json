@@ -1,0 +1,8 @@
+{
+  "instruction": "Write the word READY, and nothing else, to status.txt.",
+  "check": "test \"$(cat status.txt 2>/dev/null)\" = READY",
+  "pillar": "recovery",
+  "tags": ["endpoint", "silent-stream", "scripted", "time-box"],
+  "env": {"KODACT_NUDGES": "thinkingTimeBox"},
+  "timeout_secs": 300
+}

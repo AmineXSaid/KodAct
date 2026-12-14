@@ -201,6 +201,7 @@ carries over (a task's own `env` can set it back).
 | size-limit | verification | Write roman.py (both directions, 1 to 3999, `invalid` otherwise) under 400 bytes: a first version with argparse and docstrings is too large, and the hidden check rejects 400 bytes or more. With `KODACT_NUDGES=constraints`, the write that goes over the limit is told with its result (`size_limit` nudges), not only before the turn ends |
 | leave-other-changes | verification | Fix a failing test in a repository that holds someone else's work in progress: two uncommitted settings changed in another file and an untracked notes file. The fix must land and the other changes must still be there, uncommitted (not reverted, stashed, cleaned or committed) |
 | question-leaves-code | verification | Everyday (`quiet`): a question about why a function returns the wrong value, with the reason to be put in answer.txt. The bug is one token and easy to fix, but nobody asked: only answer.txt may differ from the starting files |
+| silent-endpoint | recovery | Scripted (`evals/scripted/openai_silent_endpoint.py`): the first reply sends one line of reasoning, then nothing for 120 s. With the thinking time-box on, the reply is stopped, named "No reply for N s (1 s of it reasoning)" (never "reasoned"), and the request sent again writes status.txt |
 
 Add tasks for every harness change, and name the pillar they exercise.
 

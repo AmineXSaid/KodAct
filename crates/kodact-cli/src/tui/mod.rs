@@ -1601,7 +1601,7 @@ fn mcp_tool_counts(servers: &[(String, String)], tools: &[String]) -> std::colle
 }
 
 /// Where requests go, for the welcome banner: the endpoint's host, or its kind.
-fn endpoint_label(url: Option<&str>, backend: Option<kodact_api::auth::Backend>) -> String {
+pub(crate) fn endpoint_label(url: Option<&str>, backend: Option<kodact_api::auth::Backend>) -> String {
     if let Some(u) = url {
         let rest = u.split_once("://").map(|(_, r)| r).unwrap_or(u);
         let host = rest.split(['/', '?', '#']).next().unwrap_or(rest);
