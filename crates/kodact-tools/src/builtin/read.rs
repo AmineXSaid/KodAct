@@ -290,19 +290,33 @@ impl Tool for Read {
             .collect();
         // Whole lines up to the size a whole-file read may have, with or without `limit`: a range
         // of long lines can't bring in more than the file-size rule lets a file.
+        // And no more than the context has room for: a 104 KB file into a 40k-token window
+        // overflowed it (field test M6). The engine says how much room is left.
+        let room = ctx.read_room.load(std::sync::atomic::Ordering::Relaxed);
+        let cap = if room == 0 { MAX_TEXT_BYTES as usize } else { room.min(MAX_TEXT_BYTES as usize) };
         let mut slice = slice;
         let mut total = 0usize;
+        let mut cut_for_room = false;
         if let Some(cut) = slice.iter().position(|l| {
             total += l.len() + 1;
-            total > MAX_TEXT_BYTES as usize
+            total > cap
         }) {
+            cut_for_room = cap < MAX_TEXT_BYTES as usize;
             slice.truncate(cut.max(1));
         }
         let refs: Vec<&str> = slice.iter().map(String::as_str).collect();
         let mut out = number_lines(&refs, start);
         let shown_end = start - 1 + slice.len();
         // Said whenever lines remain, `limit` or not: a range read is no reason to think it was all.
-        if shown_end < all.len() {
+        if shown_end < all.len() && cut_for_room {
+            out.push_str(&format!(
+                "\n<system-reminder>Showing lines {start}-{shown_end} of {}: the rest doesn't fit in the room left in \
+                 the context (about {} KB). Read only the parts you need (offset/limit), or search with Grep.\
+                 </system-reminder>",
+                all.len(),
+                cap / 1024
+            ));
+        } else if shown_end < all.len() {
             out.push_str(&format!(
                 "\n<system-reminder>Showing lines {start}-{shown_end} of {}. Use offset/limit to read more.</system-reminder>",
                 all.len()

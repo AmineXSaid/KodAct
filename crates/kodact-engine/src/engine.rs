@@ -2317,6 +2317,12 @@ impl Engine {
             }
             if let Err(e) = self.compact_for_room(false, continue_work, model, cancel, turn).await {
                 self.notice(NoticeLevel::Warning, format!("Automatic compaction failed: {e}"));
+                // A request over the window would only be refused (or, where the real window is
+                // larger, sent past the limit set): KodAct's own note takes the summary's place.
+                if e != "interrupted" && used > window {
+                    let analysis = self.cut_summary.take();
+                    self.compact_without_model("auto", continue_work, model, analysis.as_deref());
+                }
             }
         } else if self.cfg.auto_compact && self.cfg.background_summary {
             // One that fell too far behind is replaced by a newer one, written from here.
@@ -2646,7 +2652,40 @@ impl Engine {
         // eight summaries that did come back that run used 18k to 20k.
         let sent = req.max_tokens;
         let t0 = Instant::now();
-        let outcome = self.stream_inner(req, cancel, false, false, None).await;
+        // Retried as a model call is (field test M6: both summaries failed on the first 429, and
+        // the oversized request then went out). A refusal for length is not retried here: it is
+        // answered below, by a smaller request.
+        let mut retries = 0u32;
+        let outcome = loop {
+            let outcome = self.stream_inner(req.clone(), cancel, false, false, None).await;
+            let StreamOutcome::Failed(e) = &outcome else { break outcome };
+            if e.is_prompt_too_long() {
+                break outcome;
+            }
+            let Some(wait) = self.api_retry_wait(e, retries) else { break outcome };
+            retries += 1;
+            self.notice(
+                NoticeLevel::Warning,
+                format!(
+                    "API Error while summarizing: {e}. Retrying in {}s (attempt {retries}).",
+                    wait.as_secs_f64().ceil() as u64
+                ),
+            );
+            let status = match e {
+                ApiError::Http { status, .. } => json!(status),
+                _ => Value::Null,
+            };
+            self.system_event(
+                "api_retry",
+                json!({"attempt": retries, "max_retries": self.api_retry_cap(),
+                       "retry_delay_ms": wait.as_millis() as u64, "error_status": status,
+                       "error": e.to_string(), "compaction": true}),
+            );
+            tokio::select! {
+                _ = cancel.cancelled() => return Err("interrupted".into()),
+                _ = tokio::time::sleep(wait) => {}
+            }
+        };
         turn.api_ms += t0.elapsed().as_millis() as u64;
         let msg = match outcome {
             StreamOutcome::Done(m) => m,
@@ -4058,6 +4097,7 @@ impl Engine {
                 // Shell commands that may write: the files they name, as they are now.
                 let shell_before: Vec<Option<crate::shell_edit::Before>> =
                     tool_uses.iter().map(|(_, name, input)| self.shell_edit_before(name, input)).collect();
+                self.set_read_room(&model, &to_run);
                 let mut ran = crate::exec::run_tools(&self.shared, &to_run, &cancel, self.mode_str()).await.into_iter();
                 let writes_now = self.shared.history.writes_len();
                 let mut results: Vec<crate::exec::CallResult> = tool_uses
@@ -5139,6 +5179,18 @@ impl Engine {
 
     /// The verification loop's view of the files: the worktree's files in a git repository,
     /// plus the files written this turn (so a shell rewrite of one is seen outside git too).
+    /// How much a file read may bring in (field test M6): the room the context window has left
+    /// after the conversation and a reply (at most a quarter of the window), shared among this batch's reads, never under 8 KB
+    /// (a read too small to use is a wasted call; compaction makes room after it).
+    fn set_read_room(&self, model: &str, calls: &[(String, String, Value)]) {
+        let reads = calls.iter().filter(|(_, name, _)| name == "Read").count().max(1);
+        let window = self.compact_window(model);
+        let reply = u64::from(self.output_cap.unwrap_or_else(|| self.base_output_cap(model))).min(window / 4);
+        let room = window.saturating_sub(self.projected_context_tokens()).saturating_sub(reply);
+        let bytes = usize::try_from(room).unwrap_or(usize::MAX).saturating_mul(kodact_compact::BYTES_PER_TOKEN) / reads;
+        self.shared.tool_ctx.read_room.store(bytes.max(8 << 10), std::sync::atomic::Ordering::Relaxed);
+    }
+
     /// The worktree as it is now becomes what shell changes are measured from: at the turn's
     /// start and after each check.
     async fn refresh_verify_baseline(&mut self) {

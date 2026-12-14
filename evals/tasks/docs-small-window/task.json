@@ -1,0 +1,8 @@
+{
+  "instruction": "Each guide in docs/ gives the port its service listens on in production. Write PORTS.json mapping each service name (the file name without .md) to that port, as numbers.",
+  "check": "python3 \"$KODACT_EVAL_TASK_DIR/hidden/check.py\"",
+  "pillar": "context",
+  "tags": ["small-window", "big-reads", "compaction", "everyday"],
+  "timeout_secs": 600,
+  "env": {"KODACT_CONTEXT_WINDOW": "40000"}
+}

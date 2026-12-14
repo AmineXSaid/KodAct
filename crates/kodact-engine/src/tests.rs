@@ -6031,3 +6031,65 @@ async fn a_claimed_command_that_never_ran_is_challenged() {
         h.engine_with(EngineConfig::default(), PermissionMode::BypassPermissions, Arc::new(DenyPrompter), json!({}));
     assert_eq!(e.submit(prompt("why do the tests fail?")).await.result.as_deref(), Some(advice));
 }
+
+/// Field test M6: the summary call is retried on a 429 as a model call is; when compaction still
+/// fails, no request goes out over the window (KodAct's own note takes the summary's place); and
+/// a file read brings in no more than the context has room for.
+#[tokio::test]
+async fn compaction_retries_429s_and_nothing_goes_out_over_the_window() {
+    let cfg = || EngineConfig { api_retry_wait: Duration::from_millis(1), ..small_window() };
+    let throttled = || MockTurn::Throttled { message: "rate limited".into(), retry_after: Duration::from_millis(1) };
+    let h = Harness::new(vec![
+        MockTurn::text("first answer").with_usage(usage(20_000)),
+        throttled(),
+        MockTurn::text("<summary>compressed</summary>"),
+        MockTurn::text("second answer"),
+    ]);
+    let mut e = h.engine_with(cfg(), PermissionMode::BypassPermissions, Arc::new(DenyPrompter), json!({}));
+    e.submit(prompt("one")).await;
+    let r = e.submit(prompt("two")).await;
+    assert_eq!(r.result.as_deref(), Some("second answer"));
+    let t = h.transcript_text();
+    assert!(t.contains(r#""compaction":true"#) && !t.contains("compact_failed"), "{t}");
+
+    // A summary that can't be had, and a conversation past the window: not sent as it is.
+    let refused = || MockTurn::HttpError {
+        status: 400,
+        kind: "invalid_request_error".into(),
+        message: "summaries are switched off here".into(),
+    };
+    let h = Harness::new(vec![
+        MockTurn::text("first answer").with_usage(usage(30_000)),
+        refused(),
+        MockTurn::text("second answer"),
+    ]);
+    let mut e = h.engine_with(cfg(), PermissionMode::BypassPermissions, Arc::new(DenyPrompter), json!({}));
+    e.submit(prompt("one")).await;
+    let r = e.submit(prompt("two")).await;
+    assert_eq!(r.result.as_deref(), Some("second answer"));
+    assert!(h.transcript_text().contains(r#""subtype":"compact_fallback""#));
+    let sent = h.provider.requests().last().unwrap().clone();
+    assert!(sent.messages[0].text().contains("could not be summarized"), "{}", sent.messages[0].text());
+
+    // A 120 KB file into a 24k-token window: cut to the room left, and said so.
+    let h = Harness::new(vec![]);
+    let cwd = h.cwd();
+    std::fs::create_dir_all(&cwd).unwrap();
+    let big = cwd.join("big.md");
+    std::fs::write(&big, "a line of the document, with some words in it\n".repeat(2_600)).unwrap();
+    h.provider.push(MockTurn::tool("Read", json!({"file_path": big})));
+    h.provider.push(MockTurn::text("read"));
+    let mut e = h.engine_with(cfg(), PermissionMode::BypassPermissions, Arc::new(DenyPrompter), json!({}));
+    e.submit(prompt("read big.md")).await;
+    let result = h.provider.requests()[1]
+        .messages
+        .iter()
+        .flat_map(|m| m.content.iter())
+        .find_map(|b| match b {
+            ContentBlock::ToolResult { content, .. } => Some(content.to_text()),
+            _ => None,
+        })
+        .unwrap();
+    assert!(result.len() < 24_000 * 4, "{} bytes", result.len());
+    assert!(result.contains("doesn't fit in the room left in the context"), "{}", &result[result.len() - 300..]);
+}
