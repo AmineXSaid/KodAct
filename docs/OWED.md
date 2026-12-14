@@ -36,6 +36,7 @@ known to help until it is measured.
 | `--forward-subagent-text`, `--prompt-suggestions` | this and the two commits before | compatibility / host parity | none: they change only the stream a host reads, not the work; e2e tests cover them | a host session (the desktop app or editor extension) with each flag | no host here |
 | `/terminal-setup install` (VS Code, Alacritty, tmux) | this commit | compatibility / multi-line prompts in the terminals people use | none: it edits a terminal's config, not the model's work; the PTY test drives it | run it in a real VS Code terminal (and Cursor) and press Shift+Enter | no desktop terminal here |
 | Spinner shows time since endpoint's last byte and retry state; time-box never claims silent streams reasoned | this commit | failure recovery / time lost to silent endpoints | `silent-endpoint-timebox` | `kodact-eval run --repeat 3 --only silent-endpoint-timebox` plus a manual slow/throttled TUI check | no API key |
+| Sub-agents preserve finished reports on `--max-time`/interrupt, report accurate cancel causes, delegate without pre-reading, and keep formats intact | this commit | long-horizon execution / tasks finished in time | `subagent-format-and-delegation` | `kodact-eval run --repeat 3 --only subagent-format-and-delegation` and a time-limited multi-agent run | no API key |
 
 ## Done
 

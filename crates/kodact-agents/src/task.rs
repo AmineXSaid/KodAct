@@ -122,6 +122,7 @@ impl AgentRuntime {
         cfg.fallback_models = vec![];
         cfg.max_budget_usd = None;
         cfg.max_turns = None;
+        cfg.time_limit = None;
         cfg.json_schema = None;
         cfg.is_subagent = true;
         cfg.initial_context = self.memory_context.clone();
@@ -418,10 +419,12 @@ impl Tool for TaskTool {
              - investigations or side work whose details would crowd your context;\n\
              - independent pieces of work that can run in parallel (several Task calls in one message run \
                concurrently).\n\n\
-             The sub-agent cannot see this conversation. Give it a complete, self-contained prompt: the goal, \
-             what you already know, constraints, and exactly what to report back. Its report is returned to \
-             you, not shown to the user, so relay what matters. Read a specific known file yourself instead \
-             of starting an agent.\n\nAvailable agents (`subagent_type`):\n",
+             When delegating inspection or review of files, call Task directly without reading those files \
+             yourself first: pass the task, questions, and target paths—never your own conclusions or guesses—so \
+             each agent inspects independently. Give it a complete, self-contained prompt: the goal, scope, \
+             constraints, and what to report back. Its report is returned to you, not shown to the user: if the \
+             agent used a required output format (headings, prefixes like `AUDIT:`, JSON, or sections), preserve \
+             that format verbatim when relaying its findings instead of paraphrasing it away.\n\nAvailable agents (`subagent_type`):\n",
         );
         for a in &self.rt.agents {
             let tools = match &a.tools {
@@ -510,7 +513,7 @@ impl Tool for TaskTool {
         let stop = registration.token();
         // At most `maxParallelAgents` run at once; the others wait here, without spending anything.
         let _slot = tokio::select! {
-            _ = ctx.cancel.cancelled() => return ToolOutput::error(kodact_tools::INTERRUPTED),
+            _ = ctx.cancel.cancelled() => return ToolOutput::error(kodact_tools::cancel_error(&ctx.time_up)),
             _ = stop.cancelled() => return stopped_output(&agent.name, "", json!({
                 "agentType": agent.name,
                 "status": "stopped",
@@ -541,6 +544,10 @@ impl Tool for TaskTool {
         let mut cfg = self.rt.child_config(&model);
         if agent.effort.is_some() {
             cfg.effort = agent.effort.clone();
+            cfg.max_thinking_tokens = None;
+        }
+        if let Some(dl) = ctx.deadline {
+            cfg.time_limit = Some(kodact_engine::TimeLimit::starting_now(dl.saturating_duration_since(Instant::now())));
         }
         let spec = ChildSpec {
             cfg,
@@ -574,6 +581,9 @@ impl Tool for TaskTool {
         // Stopped by the user alone, not by an interrupt of the whole turn.
         let stopped =
             stop.is_cancelled() && !ctx.cancel.is_cancelled() && result.stop_reason.as_deref() == Some("interrupted");
+        let timed_out = result.stop_reason.as_deref() == Some("max_time")
+            || (result.stop_reason.as_deref() == Some("interrupted")
+                && ctx.time_up.load(std::sync::atomic::Ordering::Relaxed));
 
         let tool_uses = child
             .state
@@ -586,10 +596,11 @@ impl Tool for TaskTool {
             "agentType": agent.name,
             "agentId": child_id,
             "model": model,
-            "status": if stopped { "stopped" } else { status_of(&result) },
+            "status": if stopped { "stopped" } else if timed_out { "max_time" } else { status_of(&result) },
             "totalToolUseCount": tool_uses,
             "totalDurationMs": started.elapsed().as_millis() as u64,
             "subagentUsage": usage_of(&result),
+            "ranCommands": child.ran_commands(),
         });
         let mut text = result.result.clone().unwrap_or_default();
         // Which model did the work, when one was asked for or pinned: a switch that didn't happen
@@ -613,6 +624,13 @@ impl Tool for TaskTool {
         if stopped {
             return stopped_output(&agent.name, &text, structured);
         }
+        if timed_out {
+            let mut msg = kodact_tools::TIME_UP.to_string();
+            if !text.trim().is_empty() {
+                msg.push_str(&format!("\n\nPartial output from {} before stopping:\n{text}", agent.name));
+            }
+            return ToolOutput::error(msg).with_structured(structured);
+        }
         if result.is_error {
             let mut detail = if text.is_empty() { result.errors.join("; ") } else { text };
             detail.push_str(ran_on.as_deref().unwrap_or(""));
@@ -626,7 +644,11 @@ impl Tool for TaskTool {
             .with_structured(structured);
         }
         if result.stop_reason.as_deref() == Some("interrupted") {
-            return ToolOutput::error(kodact_tools::INTERRUPTED).with_structured(structured);
+            let mut msg = kodact_tools::INTERRUPTED.to_string();
+            if !text.trim().is_empty() {
+                msg.push_str(&format!("\n\nPartial output from {} before stopping:\n{text}", agent.name));
+            }
+            return ToolOutput::error(msg).with_structured(structured);
         }
         let mut text = if text.trim().is_empty() { "(the agent finished without a report)".to_string() } else { text };
         text.push_str(ran_on.as_deref().unwrap_or(""));

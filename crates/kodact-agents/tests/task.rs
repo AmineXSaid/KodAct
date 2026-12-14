@@ -30,6 +30,14 @@ struct Setup {
 }
 
 fn setup(responder: impl Fn(&MessagesRequest) -> MockTurn + Send + Sync + 'static, hooks: serde_json::Value) -> Setup {
+    setup_with_cfg(EngineConfig::default(), responder, hooks)
+}
+
+fn setup_with_cfg(
+    mut base: EngineConfig,
+    responder: impl Fn(&MessagesRequest) -> MockTurn + Send + Sync + 'static,
+    hooks: serde_json::Value,
+) -> Setup {
     let dir = tempfile::tempdir().unwrap();
     let cwd = dir.path().canonicalize().unwrap().join("proj");
     std::fs::create_dir_all(&cwd).unwrap();
@@ -60,7 +68,7 @@ fn setup(responder: impl Fn(&MessagesRequest) -> MockTurn + Send + Sync + 'stati
         session_id: SID.into(),
         hooks: hooks.clone(),
         sink: sink.clone(),
-        base: EngineConfig::default(),
+        base: base.clone(),
         memory_context: None,
         parent: OnceLock::new(),
     });
@@ -68,8 +76,11 @@ fn setup(responder: impl Fn(&MessagesRequest) -> MockTurn + Send + Sync + 'stati
     kodact_tools::builtin::register_core(&mut tools);
     tools.register(Arc::new(TaskTool { rt: rt.clone() }));
     let store = SessionStore::new(dir.path().join("store"));
+    if let Some(t) = base.time_limit.as_mut() {
+        t.started = Instant::now();
+    }
     let engine = Engine::new(
-        EngineConfig::default(),
+        base,
         EngineParts {
             provider: provider.clone(),
             tools,
@@ -382,4 +393,143 @@ async fn the_parent_chooses_each_agents_model_and_the_result_says_what_ran() {
     e.handle().set_known_models(vec!["claude-sonnet-5-5".into()]);
     assert_eq!(s.rt.choose_model(Some("sonnet"), "kgpt").0, "claude-sonnet-5-5");
     assert_eq!(s.rt.choose_model(None, "kgpt"), ("kgpt".to_string(), None));
+}
+
+#[tokio::test]
+async fn max_time_keeps_finished_subagent_reports_and_names_time_limit() {
+    let cfg = EngineConfig {
+        time_limit: Some(kodact_engine::TimeLimit::starting_now(Duration::from_millis(300))),
+        ..Default::default()
+    };
+    let s = setup_with_cfg(
+        cfg,
+        |req| {
+            if is_child(req) {
+                if req.messages[0].text().contains("slow") {
+                    MockTurn::text("too late").with_delay(Duration::from_millis(1200))
+                } else {
+                    MockTurn::text("AUDIT: lib.rs missing bounds check")
+                }
+            } else if req.messages.len() == 1 {
+                MockTurn::tools(&[
+                    ("Task", json!({"description": "fast audit", "prompt": "fast audit of lib.rs"})),
+                    ("Task", json!({"description": "slow audit", "prompt": "slow audit of lib.rs"})),
+                ])
+            } else {
+                MockTurn::text("unreachable synthesis")
+            }
+        },
+        json!({}),
+    );
+    let mut e = s.engine;
+    let r = e.submit(MessageContent::Text("audit both files".into())).await;
+    assert_eq!(r.stop_reason.as_deref(), Some("max_time"), "result={:?}", r.result);
+    let result_text = r.result.as_deref().unwrap_or("");
+    assert!(
+        result_text.contains("AUDIT: lib.rs missing bounds check"),
+        "finished sub-agent report must be preserved in TurnResult.result: {result_text:?}"
+    );
+    assert!(
+        result_text.contains("time limit") || result_text.contains("--max-time"),
+        "partial result must name the time limit: {result_text:?}"
+    );
+    let res = results(&e);
+    assert_eq!(res.len(), 2, "{res:?}");
+    assert!(
+        !res[1].0.contains("Interrupted by user")
+            && (res[1].0.contains("time limit") || res[1].0.contains("--max-time")),
+        "cut sub-agent tool result must name the time limit, not Interrupted by user: {:?}",
+        res[1]
+    );
+}
+
+#[tokio::test]
+async fn interrupt_keeps_finished_subagent_reports() {
+    let s = setup(
+        |req| {
+            if is_child(req) {
+                if req.messages[0].text().contains("slow") {
+                    MockTurn::text("too late").with_delay(Duration::from_millis(600))
+                } else {
+                    MockTurn::text("AUDIT: finished before interrupt")
+                }
+            } else if req.messages.len() == 1 {
+                MockTurn::tools(&[
+                    ("Task", json!({"description": "fast agent", "prompt": "fast check"})),
+                    ("Task", json!({"description": "slow agent", "prompt": "slow check"})),
+                ])
+            } else {
+                MockTurn::text("done")
+            }
+        },
+        json!({}),
+    );
+    let mut e = s.engine;
+    let handle = e.handle();
+    tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        handle.interrupt();
+    });
+    let r = e.submit(MessageContent::Text("check both".into())).await;
+    assert_eq!(r.stop_reason.as_deref(), Some("interrupted"));
+    let result_text = r.result.as_deref().unwrap_or("");
+    assert!(
+        result_text.contains("AUDIT: finished before interrupt"),
+        "finished sub-agent report must be preserved on interrupt: {result_text:?}"
+    );
+    let res = results(&e);
+    assert!(res[1].0.contains(kodact_tools::INTERRUPTED), "{res:?}");
+}
+
+#[tokio::test]
+async fn task_tool_and_explore_prompt_delegate_cleanly_and_keep_format() {
+    use kodact_tools::Tool;
+    let cfg = EngineConfig { max_thinking_tokens: Some(16_000), effort: Some("high".into()), ..Default::default() };
+    let s = setup_with_cfg(
+        cfg,
+        |req| {
+            if is_child(req) {
+                MockTurn::text("done")
+            } else if req.messages.len() == 1 {
+                MockTurn::tool(
+                    "Task",
+                    json!({"description": "inspect", "prompt": "Read lib.rs.", "subagent_type": "Explore"}),
+                )
+            } else {
+                MockTurn::text("done")
+            }
+        },
+        json!({}),
+    );
+    let task_tool = TaskTool { rt: s.rt.clone() };
+    let desc = task_tool.description().to_lowercase();
+    assert!(
+        desc.contains("without reading") || desc.contains("don't read") || desc.contains("do not read"),
+        "Task description should tell main not to pre-read delegated files: {desc}"
+    );
+    assert!(
+        desc.contains("conclusion"),
+        "Task description should tell main to pass the task, not its conclusions: {desc}"
+    );
+    assert!(
+        desc.contains("format") || desc.contains("verbatim"),
+        "Task description should tell main to keep a sub-agent's output format intact: {desc}"
+    );
+
+    let explore = s.rt.agents.iter().find(|a| a.name == "Explore").unwrap();
+    assert!(
+        explore.prompt.contains("Read") && (explore.prompt.contains("specific") || explore.prompt.contains("explicit")),
+        "Explore prompt should direct reading named file paths directly: {}",
+        explore.prompt
+    );
+
+    let mut e = s.engine;
+    e.submit(MessageContent::Text("check lib.rs".into())).await;
+    let child_reqs: Vec<MessagesRequest> = s.provider.requests().into_iter().filter(is_child).collect();
+    assert_eq!(child_reqs.len(), 1);
+    assert!(
+        child_reqs[0].thinking.is_none(),
+        "Explore sub-agent sets effort=low and must clear parent max_thinking_tokens: {:?}",
+        child_reqs[0].thinking
+    );
 }

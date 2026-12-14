@@ -1279,6 +1279,11 @@ impl Engine {
         &self.shared.tools
     }
 
+    /// Shell commands executed in this engine during the last submitted turn.
+    pub fn ran_commands(&self) -> &[String] {
+        &self.ran_commands
+    }
+
     /// Offer tools that joined between turns (an MCP server a host added): each one the
     /// registry doesn't have yet. Returns how many joined; none while a turn's tools still run.
     pub fn add_tools(&mut self, tools: Vec<Arc<dyn kodact_tools::Tool>>) -> usize {
@@ -3301,6 +3306,38 @@ impl Engine {
         }
     }
 
+    fn partial_subagent_report(
+        &self,
+        finished: &[(String, String)],
+        cut: &[(String, String)],
+        partial: Option<String>,
+    ) -> Option<String> {
+        if finished.is_empty() {
+            return partial;
+        }
+        let time_up = self.time_up.load(std::sync::atomic::Ordering::SeqCst);
+        let header = if time_up {
+            "Stopped at the time limit (--max-time) before all sub-agents could finish."
+        } else {
+            "Interrupted before all sub-agents finished."
+        };
+        let done_n = finished.len();
+        let cut_n = cut.len();
+        let mut out = if cut_n > 0 {
+            let details: Vec<String> = cut.iter().map(|(label, why)| format!("{label}: {why}")).collect();
+            format!("{header} {done_n} sub-agent(s) finished; {cut_n} did not finish ({}).", details.join("; "))
+        } else {
+            format!("{header} {done_n} sub-agent(s) finished before stopping.")
+        };
+        for (label, report) in finished {
+            out.push_str(&format!("\n\n### {label}\n{report}"));
+        }
+        if let Some(p) = partial.filter(|s| !s.trim().is_empty()) {
+            out.push_str(&format!("\n\n{p}"));
+        }
+        Some(out)
+    }
+
     fn new_turn_token(&self) -> CancellationToken {
         let t = CancellationToken::new();
         *self.handle.cancel.lock().unwrap() = t.clone();
@@ -3536,6 +3573,9 @@ impl Engine {
         // Replies the thinking time-box stopped in a row.
         let mut time_boxes = 0u32;
         let mut last_text: Option<String> = None;
+        let mut finished_subagents: Vec<(String, String)> = vec![];
+        let mut cut_subagents: Vec<(String, String)> = vec![];
+        let mut subagent_reports_pending = false;
         let mut continuations = 0;
         let mut reasoning_cutoffs = 0;
         let mut continuing = false;
@@ -3549,9 +3589,25 @@ impl Engine {
         let mut api_retries = 0u32;
 
         loop {
+            if !cancel.is_cancelled() && self.cfg.time_limit.is_some_and(|t| t.remaining().is_zero()) {
+                self.time_up.store(true, std::sync::atomic::Ordering::SeqCst);
+                cancel.cancel();
+            }
             if cancel.is_cancelled() {
                 self.push_user(Message::user_text(self.stop_marker(false)), true, None, true);
-                return self.finish(started, turn, ResultSubtype::Success, last_text, Some("interrupted".into()), None);
+                let result_text = if subagent_reports_pending {
+                    self.partial_subagent_report(&finished_subagents, &cut_subagents, None)
+                } else {
+                    last_text
+                };
+                return self.finish(
+                    started,
+                    turn,
+                    ResultSubtype::Success,
+                    result_text,
+                    Some("interrupted".into()),
+                    None,
+                );
             }
             if let Some(max) = self.cfg.max_turns {
                 if turn.api_calls >= max {
@@ -3594,10 +3650,7 @@ impl Engine {
             // Watched while this stretch still has reminders to act left: past them, a reply
             // runs to its end and the turn ends as it would have.
             let watch = self.cfg.reminders && reasoning_cutoffs < MAX_REASONING_CUTOFFS;
-            let think_until = (self.cfg.reminders
-                && !self.cfg.is_subagent
-                && self.cfg.nudges.thinking_time_box
-                && time_boxes < MAX_TIME_BOXES)
+            let think_until = (self.cfg.reminders && self.cfg.nudges.thinking_time_box && time_boxes < MAX_TIME_BOXES)
                 .then(|| Instant::now() + self.thinking_limit());
             let outcome = self.stream_once(req, &cancel, watch, think_until).await;
             if matches!(outcome, StreamOutcome::Done(_)) {
@@ -3713,13 +3766,20 @@ impl Engine {
                     continue;
                 }
                 StreamOutcome::Interrupted(partial) => {
+                    if !self.time_up.load(std::sync::atomic::Ordering::SeqCst)
+                        && self.cfg.time_limit.is_some_and(|t| t.remaining().is_zero())
+                    {
+                        self.time_up.store(true, std::sync::atomic::Ordering::SeqCst);
+                    }
                     let mut marker = self.stop_marker(false);
+                    let partial_text = partial.as_ref().map(|p| p.to_message().text());
                     if let Some(p) = partial {
                         let ids: Vec<String> = p.to_message().tool_uses().map(|(id, _, _)| id.to_string()).collect();
                         self.push_assistant(p);
+                        let why = kodact_tools::cancel_error(&self.time_up);
                         for id in ids {
                             self.push_user(
-                                Message::user(vec![ContentBlock::tool_result(id, kodact_tools::INTERRUPTED, true)]),
+                                Message::user(vec![ContentBlock::tool_result(id, why, true)]),
                                 false,
                                 None,
                                 true,
@@ -3728,11 +3788,16 @@ impl Engine {
                         }
                     }
                     self.push_user(Message::user_text(marker), true, None, true);
+                    let result_text = if subagent_reports_pending {
+                        self.partial_subagent_report(&finished_subagents, &cut_subagents, partial_text)
+                    } else {
+                        last_text
+                    };
                     return self.finish(
                         started,
                         turn,
                         ResultSubtype::Success,
-                        last_text,
+                        result_text,
                         Some("interrupted".into()),
                         None,
                     );
@@ -4001,6 +4066,9 @@ impl Engine {
                 }
                 self.pending_finish = Some(claim);
             }
+            if tool_uses.is_empty() && reply_has_text {
+                subagent_reports_pending = false;
+            }
 
             // Output cut off (GOALS pillar 2): a larger cap for the rest of the turn; a cut-off tool
             // call is answered with an error by exec; cut-off text is continued.
@@ -4060,8 +4128,13 @@ impl Engine {
                 // Shell commands that may write: the files they name, as they are now.
                 let shell_before: Vec<Option<crate::shell_edit::Before>> =
                     tool_uses.iter().map(|(_, name, input)| self.shell_edit_before(name, input)).collect();
-                let mut ran = crate::exec::run_tools(&self.shared, &to_run, &cancel, self.mode_str()).await.into_iter();
+                let deadline = self.cfg.time_limit.map(|t| t.started + t.total);
+                let mut ran =
+                    crate::exec::run_tools(&self.shared, &to_run, &cancel, &self.time_up, deadline, self.mode_str())
+                        .await
+                        .into_iter();
                 let writes_now = self.shared.history.writes_len();
+                let cancel_msg = kodact_tools::cancel_error(&self.time_up);
                 let mut results: Vec<crate::exec::CallResult> = tool_uses
                     .iter()
                     .zip(&refused)
@@ -4073,10 +4146,7 @@ impl Engine {
                             c
                         }
                         None => ran.next().unwrap_or_else(|| {
-                            crate::exec::CallResult::plain(
-                                id,
-                                kodact_tools::ToolOutput::error(kodact_tools::INTERRUPTED),
-                            )
+                            crate::exec::CallResult::plain(id, kodact_tools::ToolOutput::error(cancel_msg))
                         }),
                     })
                     .collect();
@@ -4124,6 +4194,10 @@ impl Engine {
                 } else {
                     crate::effort_loop::Step::Other
                 });
+                if !cancel.is_cancelled() && self.cfg.time_limit.is_some_and(|t| t.remaining().is_zero()) {
+                    self.time_up.store(true, std::sync::atomic::Ordering::SeqCst);
+                    cancel.cancel();
+                }
                 for ((_, name, input), r) in tool_uses.iter().zip(&results) {
                     if name == "Bash" && r.denial.is_none() {
                         if let Some(c) = input.get("command").and_then(Value::as_str) {
@@ -4131,6 +4205,36 @@ impl Engine {
                             if self.cfg.nudges.unpinned_installs {
                                 self.note_installs(c, &r.output.content.to_text());
                             }
+                        }
+                    }
+                    if name == "Task" && r.denial.is_none() {
+                        let kind = input
+                            .get("subagent_type")
+                            .and_then(Value::as_str)
+                            .filter(|s| !s.is_empty())
+                            .unwrap_or("general-purpose");
+                        let desc =
+                            input.get("description").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty());
+                        let label = match desc {
+                            Some(d) => format!("{kind} ({d})"),
+                            None => kind.to_string(),
+                        };
+                        if !r.output.is_error {
+                            finished_subagents.push((label, r.output.text_content()));
+                            subagent_reports_pending = true;
+                        } else {
+                            let status = r.output.structured.as_ref().and_then(|s| s["status"].as_str()).unwrap_or("");
+                            let why = if status == "max_time" || self.time_up.load(std::sync::atomic::Ordering::SeqCst)
+                            {
+                                "reached the time limit (--max-time)".to_string()
+                            } else if status == "stopped" {
+                                "stopped by user".to_string()
+                            } else if status == "interrupted" || cancel.is_cancelled() {
+                                "interrupted".to_string()
+                            } else {
+                                r.output.text_content().lines().next().unwrap_or("failed").to_string()
+                            };
+                            cut_subagents.push((label, why));
                         }
                     }
                 }
@@ -4211,11 +4315,16 @@ impl Engine {
                 if interrupted {
                     cancel.cancel();
                     self.push_user(Message::user_text(self.stop_marker(true)), true, None, true);
+                    let result_text = if subagent_reports_pending {
+                        self.partial_subagent_report(&finished_subagents, &cut_subagents, None)
+                    } else {
+                        last_text
+                    };
                     return self.finish(
                         started,
                         turn,
                         ResultSubtype::Success,
-                        last_text,
+                        result_text,
                         Some("interrupted".into()),
                         None,
                     );

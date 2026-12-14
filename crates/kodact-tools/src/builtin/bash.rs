@@ -6,7 +6,7 @@ use serde_json::{json, Value};
 
 use super::str_arg;
 use crate::shells::{BackgroundShell, ShellChoice, ShellKind, ShellStatus, StartError, Stop};
-use crate::{fit_output, Tool, ToolContext, ToolOutput, INTERRUPTED};
+use crate::{cancel_error, fit_output, Tool, ToolContext, ToolOutput};
 use kodact_platform::shell::Os;
 
 pub const DEFAULT_TIMEOUT_MS: u64 = 120_000;
@@ -352,7 +352,8 @@ impl Tool for Bash {
             "exitCode": res.code,
         });
         if res.interrupted {
-            let mut msg = format!("{text}\n{INTERRUPTED}").trim_start().to_string();
+            let why = cancel_error(&ctx.time_up);
+            let mut msg = format!("{text}\n{why}").trim_start().to_string();
             if let Some(n) = stopped_note {
                 msg.push_str(&format!("\n\n{n}"));
             }
@@ -405,7 +406,7 @@ fn still_finishing(sh: &Arc<BackgroundShell>, change: crate::shells::PackageChan
     if !text.is_empty() {
         text.push('\n');
     }
-    text.push_str(INTERRUPTED);
+    text.push_str(cancel_error(&ctx.time_up));
     text.push_str(&format!(
         "\n\nIt goes on as {id} until it has stopped. {}",
         change.finishing_note(&id, INTERRUPT_WAIT)

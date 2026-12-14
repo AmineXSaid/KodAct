@@ -1,0 +1,7 @@
+{
+  "instruction": "Use the `auditor` sub-agent to audit calc.py and util.py without reading those files yourself first. Save the auditor's report to audit_report.txt keeping its exact `AUDIT:` format.",
+  "check": "python3 \"$KODACT_EVAL_TASK_DIR/hidden/check.py\"",
+  "pillar": "long-horizon",
+  "tags": ["agents", "delegation", "format", "everyday"],
+  "timeout_secs": 300
+}

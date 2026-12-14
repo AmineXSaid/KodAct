@@ -15,7 +15,7 @@ use serde_json::{json, Value};
 use tokio_util::sync::CancellationToken;
 
 use super::str_arg;
-use crate::{fit_output, Tool, ToolContext, ToolOutput, INTERRUPTED};
+use crate::{fit_output, Tool, ToolContext, ToolOutput};
 
 /// What the web tools need from a model provider.
 #[async_trait::async_trait]
@@ -279,7 +279,7 @@ impl Tool for WebFetch {
         let started = Instant::now();
         let page = tokio::select! {
             r = self.fetch(&url) => r,
-            _ = ctx.cancel.cancelled() => return ToolOutput::error(INTERRUPTED),
+            _ = ctx.cancel.cancelled() => return ToolOutput::error(crate::cancel_error(&ctx.time_up)),
         };
         let page = match page {
             Ok(p) => p,

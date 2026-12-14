@@ -59,6 +59,18 @@ impl ToolOutput {
 /// Text shown to the model when a call is aborted by an interrupt (contract C3).
 pub const INTERRUPTED: &str = "Interrupted by user";
 
+/// Text shown to the model when a call is aborted because `--max-time` expired.
+pub const TIME_UP: &str = "Stopped: reached the time limit (--max-time)";
+
+/// Cancellation text for the current turn: time limit when `--max-time` fired, else user interrupt.
+pub fn cancel_error(time_up: &std::sync::atomic::AtomicBool) -> &'static str {
+    if time_up.load(std::sync::atomic::Ordering::Relaxed) {
+        TIME_UP
+    } else {
+        INTERRUPTED
+    }
+}
+
 /// How a Task agent's result begins when the user stopped that agent alone (a host's
 /// `stop_task`) and the turn went on. Hosts match this prefix to show the call as stopped.
 pub const AGENT_STOPPED: &str = "Stopped by user";

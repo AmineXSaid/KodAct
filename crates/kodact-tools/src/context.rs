@@ -1,6 +1,8 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex, RwLock};
+use std::time::Instant;
 
 use serde_json::Value;
 use tokio_util::sync::CancellationToken;
@@ -34,6 +36,10 @@ pub struct ToolContext {
     /// Project dir plus `--add-dir` directories.
     pub working_dirs: Arc<RwLock<Vec<PathBuf>>>,
     pub cancel: CancellationToken,
+    /// Set when `--max-time` ended the turn, so cancelled tools report the time limit.
+    pub time_up: Arc<AtomicBool>,
+    /// Wall-clock deadline of the active turn (`--max-time`), propagated to sub-agents.
+    pub deadline: Option<Instant>,
     pub session_id: String,
     pub tool_use_id: String,
     pub files: Arc<FileState>,
@@ -68,6 +74,8 @@ impl ToolContext {
             shell_cwd: Arc::new(Mutex::new(project_dir.to_path_buf())),
             working_dirs: Arc::new(RwLock::new(vec![project_dir.to_path_buf()])),
             cancel: CancellationToken::new(),
+            time_up: Arc::new(AtomicBool::new(false)),
+            deadline: None,
             session_id: String::new(),
             tool_use_id: String::new(),
             files: Arc::new(FileState::default()),

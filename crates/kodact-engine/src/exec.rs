@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use kodact_hooks::HookEvent;
 use kodact_permissions::{Decision, PermissionMode, Request, Rule, Subject, Suggestion};
-use kodact_tools::{Checkpointer, ToolOutput, INTERRUPTED};
+use kodact_tools::{cancel_error, Checkpointer, ToolOutput};
 use kodact_types::sdk::PermissionDenial;
 use kodact_types::ContentBlock;
 use serde_json::{json, Value};
@@ -70,13 +70,15 @@ pub(crate) async fn run_tools(
     shared: &Shared,
     calls: &[(String, String, Value)],
     cancel: &CancellationToken,
+    time_up: &Arc<std::sync::atomic::AtomicBool>,
+    deadline: Option<std::time::Instant>,
     mode: &str,
 ) -> Vec<CallResult> {
     let mut slots: Vec<Option<CallResult>> = (0..calls.len()).map(|_| None).collect();
     for batch in batches(shared, calls) {
         let futs = batch.iter().map(|&i| {
             let (id, name, input) = &calls[i];
-            async move { (i, run_one(shared, id, name, input.clone(), cancel, mode).await) }
+            async move { (i, run_one(shared, id, name, input.clone(), cancel, time_up, deadline, mode).await) }
         });
         let done = futures::future::join_all(futs).await;
         let writes = shared.history.writes_len();
@@ -88,7 +90,7 @@ pub(crate) async fn run_tools(
     slots
         .into_iter()
         .enumerate()
-        .map(|(i, r)| r.unwrap_or_else(|| CallResult::plain(&calls[i].0, ToolOutput::error(INTERRUPTED))))
+        .map(|(i, r)| r.unwrap_or_else(|| CallResult::plain(&calls[i].0, ToolOutput::error(cancel_error(time_up)))))
         .collect()
 }
 
@@ -140,10 +142,12 @@ async fn run_one(
     name: &str,
     mut input: Value,
     cancel: &CancellationToken,
+    time_up: &Arc<std::sync::atomic::AtomicBool>,
+    deadline: Option<std::time::Instant>,
     _mode: &str,
 ) -> CallResult {
     if cancel.is_cancelled() {
-        return CallResult::plain(id, ToolOutput::error(INTERRUPTED));
+        return CallResult::plain(id, ToolOutput::error(cancel_error(time_up)));
     }
     if input.get(kodact_api::TRUNCATED_INPUT).is_some() {
         return CallResult::plain(
@@ -176,6 +180,8 @@ async fn run_one(
     };
     let call_cancel = cancel.child_token();
     let mut ctx = shared.tool_ctx.for_call(id, call_cancel.clone());
+    ctx.time_up = time_up.clone();
+    ctx.deadline = deadline;
     if ctx.checkpointer.is_none() {
         ctx.checkpointer = Some(Arc::new(HistoryCheckpointer(shared.history.clone())));
     }
@@ -277,7 +283,7 @@ async fn run_one(
             let answer = {
                 let _guard = tokio::select! {
                     g = shared.prompt_lock.lock() => g,
-                    _ = cancel.cancelled() => return CallResult::plain(id, ToolOutput::error(INTERRUPTED)),
+                    _ = cancel.cancelled() => return CallResult::plain(id, ToolOutput::error(cancel_error(&ctx.time_up))),
                 };
                 // Re-check permissions after acquiring prompt_lock in case the user changed
                 // the mode while an earlier prompt in the same batch was waiting.
@@ -332,7 +338,7 @@ async fn run_one(
                         loop {
                             tokio::select! {
                                 a = &mut ask => break a,
-                                _ = cancel.cancelled() => return CallResult::plain(id, ToolOutput::error(INTERRUPTED)),
+                                _ = cancel.cancelled() => return CallResult::plain(id, ToolOutput::error(cancel_error(&ctx.time_up))),
                                 _ = recheck.tick(), if !hook_overrode => {
                                     let live = {
                                         let p = shared.permissions.read().unwrap();
@@ -394,11 +400,25 @@ async fn run_one(
         Decision::Allow { .. } => {}
     }
 
-    // 4. Execute (abort on interrupt even if the tool does not cooperate).
+    // 4. Execute (abort on interrupt even if the tool does not cooperate; Task gets a brief
+    // grace window to finish interrupting its child, recording spend and partial output).
     let t0 = std::time::Instant::now();
-    let output = tokio::select! {
-        o = tool.call(input.clone(), &ctx) => o,
-        _ = call_cancel.cancelled() => ToolOutput::error(INTERRUPTED),
+    let output = if name == "Task" {
+        let mut fut = std::pin::pin!(tool.call(input.clone(), &ctx));
+        tokio::select! {
+            o = &mut fut => o,
+            _ = call_cancel.cancelled() => {
+                match tokio::time::timeout(std::time::Duration::from_secs(2), &mut fut).await {
+                    Ok(o) => o,
+                    Err(_) => ToolOutput::error(cancel_error(&ctx.time_up)),
+                }
+            }
+        }
+    } else {
+        tokio::select! {
+            o = tool.call(input.clone(), &ctx) => o,
+            _ = call_cancel.cancelled() => ToolOutput::error(cancel_error(&ctx.time_up)),
+        }
     };
     tracing::debug!(tool = name, id, ms = t0.elapsed().as_millis() as u64, is_error = output.is_error, "tool call");
     if call_cancel.is_cancelled() {
