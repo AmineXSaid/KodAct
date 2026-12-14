@@ -2177,3 +2177,36 @@ async fn pytest_style_tests_get_pytest_and_removing_build_output_asks_for_no_che
     assert!(reminder.contains("python3 -m pytest") && !reminder.contains("unittest"), "{reminder}");
     assert!(reminder.contains("calc.py"), "{reminder}");
 }
+
+/// Field test M5: the "Always allow" rules a permission prompt offers keep a flag and its value
+/// (`python3 -m unittest *`) and never allow any code (no `Bash(python3 *)`, no `Bash(bash *)`).
+#[tokio::test]
+async fn always_allow_keeps_the_flag_and_never_offers_a_bare_interpreter() {
+    let e = env();
+    let api = MockApi::start(vec![
+        MockTurn::tool("Bash", json!({"command": "python3 -m unittest -q && bash -c 'echo hi'"})),
+        MockTurn::text("not run"),
+    ])
+    .await;
+    let mut h = Host::spawn(command(
+        &kodact_bin(),
+        &e.cwd,
+        &e.home,
+        &api.url,
+        &stream_args(&["--permission-prompt-tool", "stdio"]),
+    ));
+    h.send(json!({"type": "control_request", "request_id": "init_1", "request": {"subtype": "initialize"}})).await;
+    h.until(|v| v["type"] == "control_response" && v["response"]["request_id"] == "init_1").await;
+    h.send_user("run the tests").await;
+    let req = h.until(|v| v["type"] == "control_request").await;
+    let rules: Vec<String> = req["request"]["permission_suggestions"][0]["rules"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| r["ruleContent"].as_str().unwrap().to_string())
+        .collect();
+    assert_eq!(rules, vec!["python3 -m unittest *", "bash -c 'echo hi'"]);
+    let id = req["request_id"].as_str().unwrap().to_string();
+    h.send(json!({"type": "control_response", "response": {"subtype": "success", "request_id": id, "response": {"behavior": "deny", "message": "no"}}})).await;
+    h.until_type("result").await;
+}

@@ -172,6 +172,40 @@ fn suggestions() {
     }
 }
 
+/// Field test M5: "Always allow" keeps a flag and its value, and never offers a rule that
+/// would allow any code: an interpreter or shell alone, inline code, a wrapper.
+#[test]
+fn suggestions_never_allow_any_code() {
+    let e = engine(PermissionMode::Default, &[], &[], &[]);
+    let offered = |c: &str| -> Vec<String> {
+        match e.decide(&bash(c)) {
+            Decision::Ask { suggestions, .. } => match &suggestions[..] {
+                [Suggestion::AddRules { rules, .. }] => rules.iter().map(|r| r.to_rule_string()).collect(),
+                other => panic!("{other:?}"),
+            },
+            other => panic!("{other:?}"),
+        }
+    };
+    assert_eq!(offered("python3 -m unittest -q"), vec!["Bash(python3 -m unittest *)"]);
+    assert_eq!(offered("python3 -u script.py --fast"), vec!["Bash(python3 -u script.py *)"]);
+    assert_eq!(offered("bash -c \"rm -rf build\""), vec!["Bash(bash -c \"rm -rf build\")"]);
+    assert_eq!(offered("bash -lc make"), vec!["Bash(bash -lc make)"]);
+    assert_eq!(offered("node -e 1"), vec!["Bash(node -e 1)"]);
+    assert_eq!(offered("env FOO=1 make"), vec!["Bash(env FOO=1 make)"]);
+    assert_eq!(offered("git -C web status"), vec!["Bash(git -C web *)"]);
+    assert_eq!(offered("ls -la"), vec!["Bash(ls -la *)"]);
+    assert_eq!(offered("bash build.sh release"), vec!["Bash(bash build.sh *)"]);
+    for c in ["python3 -m unittest", "bash -c x", "python3 -u x.py", "sh -c y", "env A=1 b", "node -e 1"] {
+        for rule in offered(c) {
+            assert!(
+                !["Bash(python3 *)", "Bash(bash *)", "Bash(sh *)", "Bash(env *)", "Bash(node *)"]
+                    .contains(&rule.as_str()),
+                "{c}: {rule}"
+            );
+        }
+    }
+}
+
 #[test]
 fn mode_names_round_trip() {
     for m in ["default", "acceptEdits", "plan", "dontAsk", "bypassPermissions", "auto"] {

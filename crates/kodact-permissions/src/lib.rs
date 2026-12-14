@@ -592,12 +592,8 @@ impl Engine {
                 let rules: Vec<RuleValue> = split_compound(c)
                     .iter()
                     .filter_map(|part| {
-                        let words: Vec<&str> = part.split_whitespace().collect();
-                        let n = if words.len() > 1 && !words[1].starts_with('-') { 2 } else { 1 };
-                        (!words.is_empty()).then(|| RuleValue {
-                            tool_name: req.tool.to_string(),
-                            rule_content: Some(format!("{} *", words[..n.min(words.len())].join(" "))),
-                        })
+                        suggested_command_rule(part)
+                            .map(|rule| RuleValue { tool_name: req.tool.to_string(), rule_content: Some(rule) })
                     })
                     .collect();
                 if rules.is_empty() {
@@ -659,3 +655,109 @@ pub enum MatchMode {
 
 #[cfg(test)]
 mod tests;
+
+/// Programs that run whatever code they are given: a rule `python3 *` or `bash *` would allow
+/// anything at all.
+const INTERPRETERS: &[&str] = &[
+    "python",
+    "python2",
+    "python3",
+    "py",
+    "pypy",
+    "pypy3",
+    "node",
+    "nodejs",
+    "deno",
+    "bun",
+    "ruby",
+    "perl",
+    "php",
+    "lua",
+    "Rscript",
+    "julia",
+    "osascript",
+    "bash",
+    "sh",
+    "zsh",
+    "dash",
+    "ksh",
+    "fish",
+    "pwsh",
+    "powershell",
+    "npx",
+    "pnpx",
+    "bunx",
+    "uvx",
+];
+
+/// Programs that run another command given to them: no rule that names them alone is safe.
+const WRAPPERS: &[&str] = &[
+    "env",
+    "sudo",
+    "doas",
+    "su",
+    "xargs",
+    "nohup",
+    "exec",
+    "eval",
+    "command",
+    "builtin",
+    "time",
+    "timeout",
+    "nice",
+    "ionice",
+    "watch",
+    "busybox",
+    "uv",
+    "nix-shell",
+    "chroot",
+    "stdbuf",
+    "setsid",
+    "flock",
+    "parallel",
+];
+
+/// The "Always allow" rule offered for one simple command (field test M5): the program, any
+/// flags before its first argument (a short flag with its value), and that argument, then `*`
+/// (`python3 -m unittest *`, `git commit *`, `git -C web *`). Never a bare interpreter or
+/// shell: one given inline code (`bash -c "..."`, `python3 -c ...`) or nothing to run, and any
+/// command run through a wrapper (`env`, `sudo`, `xargs`), is offered as the exact command.
+fn suggested_command_rule(part: &str) -> Option<String> {
+    let words: Vec<&str> = part.split_whitespace().collect();
+    let first = *words.first()?;
+    let program = first.rsplit('/').next().unwrap_or(first);
+    let exact = Some(words.join(" "));
+    if WRAPPERS.contains(&program) {
+        return exact;
+    }
+    let interpreter = INTERPRETERS.contains(&program)
+        || program.strip_prefix("python").is_some_and(|v| v.chars().all(|c| c.is_ascii_digit() || c == '.'));
+    // Inline code (`-c`, `-e`, `-lc`, `-pe`, `--eval`, `-Command`): only the whole command is safe.
+    let inline = |w: &&str| {
+        (w.starts_with('-') && !w.starts_with("--") && w[1..].chars().any(|c| c == 'c' || c == 'e' || c == 'p'))
+            || matches!(*w, "--eval" | "--print" | "--command")
+            || w.eq_ignore_ascii_case("-command")
+    };
+    if interpreter && words[1..].iter().any(inline) {
+        return exact;
+    }
+    let mut n = 1;
+    while n < words.len() {
+        let w = words[n];
+        n += 1;
+        if !w.starts_with('-') {
+            break;
+        }
+        // A flag whose value follows is kept with it: `-m unittest` (the module is what runs),
+        // `-C web`. An interpreter's other flags take none (`python3 -u script.py`).
+        let takes_value = if interpreter { w == "-m" } else { w.len() == 2 };
+        if takes_value && n < words.len() && !words[n].starts_with('-') {
+            n += 1;
+            break;
+        }
+    }
+    if interpreter && !words[1..n].iter().any(|w| !w.starts_with('-')) {
+        return exact;
+    }
+    Some(format!("{} *", words[..n].join(" ")))
+}
