@@ -1384,7 +1384,7 @@ async fn verify_sees_shell_writes_through_git_and_failed_checks() {
     let mut e = verifying_engine(&h, &["false"]);
     assert_eq!(e.submit(prompt("look")).await.num_turns, 2, "read-only commands change nothing");
 
-    h.provider.push(MockTurn::tool("Bash", json!({"command": "echo hi > b.txt"})));
+    h.provider.push(MockTurn::tool("Bash", json!({"command": "echo hi > b.py"})));
     h.provider.push(MockTurn::text("wrote"));
     h.provider.push(MockTurn::text("ok"));
     let r = e.submit(prompt("write via shell")).await;

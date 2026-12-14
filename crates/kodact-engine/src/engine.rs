@@ -3550,7 +3550,7 @@ impl Engine {
             self.effort_loop = crate::effort_loop::EffortLoop::new(&start);
         }
         if self.verifying() {
-            self.verify.fingerprint = self.worktree_fingerprint().await;
+            self.refresh_verify_baseline().await;
         }
 
         let mut model;
@@ -4908,7 +4908,7 @@ impl Engine {
             }
         }
         if refresh {
-            self.verify.fingerprint = self.worktree_fingerprint().await;
+            self.refresh_verify_baseline().await;
         }
         kodact_tools::builtin::exit_notice_with(&exited, &self.shared.tool_ctx.shells)
     }
@@ -5139,6 +5139,14 @@ impl Engine {
 
     /// The verification loop's view of the files: the worktree's files in a git repository,
     /// plus the files written this turn (so a shell rewrite of one is seen outside git too).
+    /// The worktree as it is now becomes what shell changes are measured from: at the turn's
+    /// start and after each check.
+    async fn refresh_verify_baseline(&mut self) {
+        self.verify.fingerprint = self.worktree_fingerprint().await;
+        let dir = self.shared.tool_ctx.project_dir.clone();
+        self.verify.files = tokio::task::spawn_blocking(move || kodact_git::worktree_files(&dir)).await.ok().flatten();
+    }
+
     async fn worktree_fingerprint(&self) -> Option<u64> {
         let dir = self.shared.tool_ctx.project_dir.clone();
         let written = self.shared.history.writes_since(0);
@@ -5247,7 +5255,7 @@ impl Engine {
             }
         }
         if refresh {
-            self.verify.fingerprint = self.worktree_fingerprint().await;
+            self.refresh_verify_baseline().await;
         }
     }
 
@@ -5302,10 +5310,27 @@ impl Engine {
             .filter(|p| !read_since_change(p))
             .map(|p| p.strip_prefix(root).unwrap_or(p).display().to_string())
             .collect();
-        let shell = files.is_empty()
+        let mut shell = files.is_empty()
             && self.verify.shell_may_have_changed
             && self.verify.fingerprint.is_some()
             && self.worktree_fingerprint().await != self.verify.fingerprint;
+        let mut files = files;
+        // Shell changes count when they touched code: removing a build folder or rewriting a
+        // log asks for no check (field test M4). Where the files can't be listed (no git), any
+        // change counts, as before.
+        if shell {
+            if let Some(before) = self.verify.files.clone() {
+                let dir = root.clone();
+                let now = tokio::task::spawn_blocking(move || kodact_git::worktree_files(&dir)).await.ok().flatten();
+                if let Some(now) = now {
+                    files = kodact_git::changed_between(&before, &now)
+                        .into_iter()
+                        .filter(|f| crate::verify::is_source_change(f))
+                        .collect();
+                    shell = !files.is_empty();
+                }
+            }
+        }
         Some(if !files.is_empty() || shell {
             Verified::Unchecked { files, shell }
         } else {

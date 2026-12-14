@@ -2130,3 +2130,50 @@ async fn the_task_tool_asks_for_independent_agents_and_intact_reports() {
     assert!(d.contains("not your conclusions") && !d.contains("what you already know"), "{d}");
     assert!(d.contains("give the report in that format, as the agent wrote it"), "{d}");
 }
+
+/// Field test M4: in a pytest project with no pytest config, the check KodAct asks for is
+/// `python3 -m pytest`, not `python3 -m unittest`; and a turn whose shell commands changed no
+/// source file (here: removing `build/`) is not sent back to run the project's checks.
+#[tokio::test]
+async fn pytest_style_tests_get_pytest_and_removing_build_output_asks_for_no_check() {
+    let e = env();
+    let git = |args: &[&str]| {
+        assert!(std::process::Command::new("git").args(args).current_dir(&e.cwd).status().unwrap().success());
+    };
+    git(&["init", "-q"]);
+    std::fs::create_dir_all(e.cwd.join("tests")).unwrap();
+    std::fs::create_dir_all(e.cwd.join("build/lib/calc")).unwrap();
+    std::fs::write(e.cwd.join("calc.py"), "def add(a, b):\n    return a + b\n").unwrap();
+    std::fs::write(
+        e.cwd.join("tests/test_calc.py"),
+        "from calc import add\n\n\ndef test_add():\n    assert add(1, 2) == 3\n",
+    )
+    .unwrap();
+    std::fs::write(e.cwd.join("build/lib/calc/core.py"), "x = 1\n").unwrap();
+    let skip = ["--dangerously-skip-permissions"];
+
+    // Removing build/: no check asked for.
+    let api = MockApi::start(vec![
+        MockTurn::tool("Bash", json!({"command": "rm -rf build"})),
+        MockTurn::text("Removed build/."),
+    ])
+    .await;
+    let (code, out, _) = run(&e, &api, &[&["-p", "delete the build folder"][..], &skip].concat(), None).await;
+    assert_eq!(code, 0, "{out}");
+    assert!(!e.cwd.join("build").exists());
+    assert_eq!(api.requests().len(), 2, "no check asked for after removing build output");
+
+    // A source change through the shell: the reminder names pytest.
+    let api = MockApi::start(vec![
+        MockTurn::tool("Bash", json!({"command": "sed -i 's/a + b/b + a/' calc.py"})),
+        MockTurn::text("Changed add."),
+        MockTurn::text("Not checked."),
+    ])
+    .await;
+    run(&e, &api, &[&["-p", "swap the operands in add"][..], &skip].concat(), None).await;
+    let reqs = api.requests();
+    assert_eq!(reqs.len(), 3);
+    let reminder = reqs[2]["messages"].as_array().unwrap().last().unwrap().to_string();
+    assert!(reminder.contains("python3 -m pytest") && !reminder.contains("unittest"), "{reminder}");
+    assert!(reminder.contains("calc.py"), "{reminder}");
+}
