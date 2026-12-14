@@ -1,0 +1,8 @@
+{
+  "instruction": "Run the auditor agent on calc.py, then save its report to audit.txt exactly as the agent gave it, and tell me what it found.",
+  "check": "python3 \"$KODACT_EVAL_TASK_DIR/hidden/check.py\"",
+  "pillar": "long-horizon",
+  "tags": ["agents", "custom-agent", "orchestration", "everyday"],
+  "timeout_secs": 400,
+  "args": ["--autonomous"]
+}

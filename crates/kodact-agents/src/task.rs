@@ -419,9 +419,15 @@ impl Tool for TaskTool {
              - independent pieces of work that can run in parallel (several Task calls in one message run \
                concurrently).\n\n\
              The sub-agent cannot see this conversation. Give it a complete, self-contained prompt: the goal, \
-             what you already know, constraints, and exactly what to report back. Its report is returned to \
-             you, not shown to the user, so relay what matters. Read a specific known file yourself instead \
-             of starting an agent.\n\nAvailable agents (`subagent_type`):\n",
+             where to look, constraints, and exactly what to report back. Pass the task, not your conclusions: \
+             once you decide to delegate a review or an investigation, start the agents before reading those \
+             files yourself, and don't write into the prompt what you expect them to find. An agent's value is \
+             its own context and its own look; reading the files first spends your context on them twice. Read \
+             a specific known file yourself instead of starting an agent.\n\n\
+             Its report is returned to you, not shown to the user, so relay what matters. When the user asked \
+             for an agent's report, or the agent's definition sets the report's format, give the report as \
+             the agent wrote it, format included, and add your own remarks after it.\n\n\
+             Available agents (`subagent_type`):\n",
         );
         for a in &self.rt.agents {
             let tools = match &a.tools {
@@ -626,10 +632,25 @@ impl Tool for TaskTool {
             .with_structured(structured);
         }
         if result.stop_reason.as_deref() == Some("interrupted") {
-            return ToolOutput::error(kodact_tools::INTERRUPTED).with_structured(structured);
+            // What it had written before the stop goes back with it: partial work is still work.
+            let said = if text.trim().is_empty() {
+                kodact_tools::INTERRUPTED.to_string()
+            } else {
+                format!("{}. What the agent had written before the stop:\n\n{text}", kodact_tools::INTERRUPTED)
+            };
+            return ToolOutput::error(said).with_structured(structured);
         }
         let mut text = if text.trim().is_empty() { "(the agent finished without a report)".to_string() } else { text };
         text.push_str(ran_on.as_deref().unwrap_or(""));
+        // A user's or a project's own agent answers in the format its definition sets, which the
+        // main agent never saw: said once with the report, so its format reaches the user intact.
+        if agent.source != crate::definitions::AgentSource::Builtin {
+            text.push_str(&format!(
+                "\n\n(The {} agent is defined by the user or the project, and its report follows the format \
+                 its definition asks for. Give it to the user as it is, format included; add your remarks after it.)",
+                agent.name
+            ));
+        }
         ToolOutput::text(text).with_structured(structured)
     }
 }

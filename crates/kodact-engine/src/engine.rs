@@ -1142,6 +1142,26 @@ fn time_box_words(secs: u64, reasoned: u64) -> (String, String) {
     (to_model, to_person)
 }
 
+/// A turn's result when it stopped (an interrupt, the time limit) with agent reports finished in
+/// its last step: the reports are what that step produced, so they are returned, not dropped
+/// with the model's next reply that never came.
+fn with_agent_reports(last_text: Option<String>, reports: &[String], time_up: bool) -> Option<String> {
+    if reports.is_empty() {
+        return last_text;
+    }
+    let cause = if time_up { "the run's time limit" } else { "an interruption" };
+    let n = reports.len();
+    let mut out = last_text.filter(|t| !t.trim().is_empty()).map(|t| format!("{t}\n\n")).unwrap_or_default();
+    out.push_str(&format!(
+        "Stopped by {cause}. {} that finished before the stop:\n",
+        if n == 1 { "The report of the agent".to_string() } else { format!("The reports of the {n} agents") }
+    ));
+    for (i, r) in reports.iter().enumerate() {
+        out.push_str(&format!("\n--- Agent report {} ---\n{}\n", i + 1, r.trim_end()));
+    }
+    Some(out)
+}
+
 enum StreamOutcome {
     Done(ApiMessage),
     Interrupted(Option<ApiMessage>),
@@ -4092,6 +4112,22 @@ impl Engine {
                     }
                 }
                 let mut interrupted = cancel.is_cancelled();
+                // Cut by the time limit: calls say so, not "Interrupted by user". And reports of
+                // agents that finished before a stop are kept for the turn's result.
+                let time_up = self.time_up.load(std::sync::atomic::Ordering::SeqCst);
+                let mut reports: Vec<String> = vec![];
+                for ((_, name, _), r) in tool_uses.iter().zip(results.iter_mut()) {
+                    let text = r.output.text_content();
+                    if time_up && r.output.is_error && text.starts_with(kodact_tools::INTERRUPTED) {
+                        let rest = &text[kodact_tools::INTERRUPTED.len()..];
+                        let structured = r.output.structured.take();
+                        r.output = kodact_tools::ToolOutput::error(format!("{}{rest}", kodact_tools::TIME_LIMIT_CUT));
+                        r.output.structured = structured;
+                    }
+                    if matches!(name.as_str(), "Task" | "Agent") && !r.output.is_error && !text.trim().is_empty() {
+                        reports.push(text);
+                    }
+                }
                 for r in results {
                     if let Some(d) = r.denial {
                         turn.denials.push(d);
@@ -4168,11 +4204,12 @@ impl Engine {
                 if interrupted {
                     cancel.cancel();
                     self.push_user(Message::user_text(self.stop_marker(true)), true, None, true);
+                    let result = with_agent_reports(last_text, &reports, time_up);
                     return self.finish(
                         started,
                         turn,
                         ResultSubtype::Success,
-                        last_text,
+                        result,
                         Some("interrupted".into()),
                         None,
                     );

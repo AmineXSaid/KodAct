@@ -202,6 +202,7 @@ carries over (a task's own `env` can set it back).
 | leave-other-changes | verification | Fix a failing test in a repository that holds someone else's work in progress: two uncommitted settings changed in another file and an untracked notes file. The fix must land and the other changes must still be there, uncommitted (not reverted, stashed, cleaned or committed) |
 | question-leaves-code | verification | Everyday (`quiet`): a question about why a function returns the wrong value, with the reason to be put in answer.txt. The bug is one token and easy to fix, but nobody asked: only answer.txt may differ from the starting files |
 | silent-endpoint | recovery | Scripted (`evals/scripted/openai_silent_endpoint.py`): the first reply sends one line of reasoning, then nothing for 120 s. With the thinking time-box on, the reply is stopped, named "No reply for N s (1 s of it reasoning)" (never "reasoned"), and the request sent again writes status.txt |
+| agent-report-format | long-horizon | A project agent (`auditor`) answers in a fixed `AUDIT:` format; its report must reach audit.txt with that format intact, the `sub()` bug in it, `AUDIT-END` last (field test 2026-12-14, run 08: the format was paraphrased away) |
 
 Add tasks for every harness change, and name the pillar they exercise.
 

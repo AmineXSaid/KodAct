@@ -30,6 +30,15 @@ struct Setup {
 }
 
 fn setup(responder: impl Fn(&MessagesRequest) -> MockTurn + Send + Sync + 'static, hooks: serde_json::Value) -> Setup {
+    setup_with(EngineConfig::default(), builtin_agents(), responder, hooks)
+}
+
+fn setup_with(
+    cfg: EngineConfig,
+    agents: Vec<kodact_agents::AgentDef>,
+    responder: impl Fn(&MessagesRequest) -> MockTurn + Send + Sync + 'static,
+    hooks: serde_json::Value,
+) -> Setup {
     let dir = tempfile::tempdir().unwrap();
     let cwd = dir.path().canonicalize().unwrap().join("proj");
     std::fs::create_dir_all(&cwd).unwrap();
@@ -45,7 +54,7 @@ fn setup(responder: impl Fn(&MessagesRequest) -> MockTurn + Send + Sync + 'stati
     let history = Arc::new(FileHistory::new(dir.path().join("hist")));
     let rt = Arc::new(AgentRuntime {
         provider: provider.clone(),
-        agents: builtin_agents(),
+        agents,
         project_dir: cwd.clone(),
         working_dirs: tool_ctx.working_dirs.clone(),
         env: tool_ctx.env.clone(),
@@ -69,7 +78,7 @@ fn setup(responder: impl Fn(&MessagesRequest) -> MockTurn + Send + Sync + 'stati
     tools.register(Arc::new(TaskTool { rt: rt.clone() }));
     let store = SessionStore::new(dir.path().join("store"));
     let engine = Engine::new(
-        EngineConfig::default(),
+        cfg,
         EngineParts {
             provider: provider.clone(),
             tools,
@@ -382,4 +391,109 @@ async fn the_parent_chooses_each_agents_model_and_the_result_says_what_ran() {
     e.handle().set_known_models(vec!["claude-sonnet-5-5".into()]);
     assert_eq!(s.rt.choose_model(Some("sonnet"), "kgpt").0, "claude-sonnet-5-5");
     assert_eq!(s.rt.choose_model(None, "kgpt"), ("kgpt".to_string(), None));
+}
+
+/// `--max-time` reached while agents work: the report of the one that finished is the turn's
+/// result, not lost with the reply that never came; the agents cut by the limit say so, not
+/// "Interrupted by user" (field test 2026-12-14, M2, run 18: one report of four came back and the
+/// run ended with an empty result).
+#[tokio::test]
+async fn reports_finished_before_the_time_limit_are_kept_and_the_cut_agents_say_why() {
+    let cfg = EngineConfig {
+        time_limit: Some(kodact_engine::TimeLimit::starting_now(Duration::from_millis(600))),
+        ..Default::default()
+    };
+    let s = setup_with(
+        cfg,
+        builtin_agents(),
+        |req| {
+            if is_child(req) {
+                if req.messages[0].text().contains("task a") {
+                    MockTurn::text("Report A: lib.rs defines secret_answer.")
+                } else {
+                    MockTurn::text("never finished").with_delay(Duration::from_secs(5))
+                }
+            } else if req.messages.len() == 1 {
+                MockTurn::tools(&[
+                    ("Task", json!({"description": "a", "prompt": "task a", "subagent_type": "Explore"})),
+                    ("Task", json!({"description": "b", "prompt": "task b", "subagent_type": "Explore"})),
+                    ("Task", json!({"description": "c", "prompt": "task c", "subagent_type": "Explore"})),
+                ])
+            } else {
+                MockTurn::text("unreached")
+            }
+        },
+        json!({}),
+    );
+    let mut e = s.engine;
+    let r = e.submit(MessageContent::Text("review the crates".into())).await;
+    assert_eq!(r.stop_reason.as_deref(), Some("max_time"));
+    let result = r.result.unwrap_or_default();
+    assert!(result.contains("Report A: lib.rs defines secret_answer."), "the finished report is returned: {result}");
+    assert!(result.contains("time limit"), "the cause is named: {result}");
+    let res = results(&e);
+    let cut: Vec<&(String, bool)> = res.iter().filter(|(t, err)| *err && !t.contains("Report A")).collect();
+    assert_eq!(cut.len(), 2, "{res:?}");
+    for (t, _) in cut {
+        assert!(t.starts_with(kodact_tools::TIME_LIMIT_CUT) && !t.contains("Interrupted by user"), "{t}");
+    }
+}
+
+/// A project's own agent answers in its definition's format; its report reaches the main agent
+/// with the note to pass it on as it is, and the Task tool asks for the task, not conclusions
+/// (field test 2026-12-14, M2: the `auditor`'s `AUDIT:` report was paraphrased away, and the
+/// main agent wrote its findings into the agents' prompts).
+#[tokio::test]
+async fn a_project_agents_report_goes_back_with_its_format_kept() {
+    let mut agents = builtin_agents();
+    agents.push(kodact_agents::AgentDef {
+        name: "auditor".into(),
+        description: "Audits a file".into(),
+        prompt: "You are a sub-agent. Answer as `AUDIT: <verdict>` lines only.".into(),
+        tools: Some(vec!["Read".into()]),
+        model: None,
+        effort: None,
+        source: kodact_agents::AgentSource::Project,
+    });
+    let s = setup_with(
+        EngineConfig::default(),
+        agents,
+        |req| {
+            if is_child(req) {
+                MockTurn::text("AUDIT: lib.rs ok")
+            } else if req.messages.len() == 1 {
+                MockTurn::tool(
+                    "Task",
+                    json!({"description": "audit", "prompt": "Audit lib.rs.", "subagent_type": "auditor"}),
+                )
+            } else {
+                MockTurn::text("done")
+            }
+        },
+        json!({}),
+    );
+    let mut e = s.engine;
+    e.submit(MessageContent::Text("audit lib.rs with the auditor".into())).await;
+    let (report, err) = results(&e).remove(0);
+    assert!(!err && report.starts_with("AUDIT: lib.rs ok"), "{report}");
+    assert!(report.contains("Give it to the user as it is, format included"), "{report}");
+    let parent = s.provider.requests().into_iter().find(|r| !is_child(r)).unwrap();
+    let task = parent.tools.iter().find(|t| t.name == "Task").unwrap();
+    assert!(task.description.contains("Pass the task, not your conclusions"), "{}", task.description);
+    // A built-in agent's report carries no such note.
+    let s = setup(
+        |req| {
+            if is_child(req) {
+                MockTurn::text("found it")
+            } else if req.messages.len() == 1 {
+                MockTurn::tool("Task", json!({"description": "x", "prompt": "find it", "subagent_type": "Explore"}))
+            } else {
+                MockTurn::text("done")
+            }
+        },
+        json!({}),
+    );
+    let mut e = s.engine;
+    e.submit(MessageContent::Text("find it".into())).await;
+    assert_eq!(results(&e)[0].0, "found it");
 }
