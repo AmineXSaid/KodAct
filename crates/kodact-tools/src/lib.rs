@@ -59,6 +59,10 @@ impl ToolOutput {
 /// Text shown to the model when a call is aborted by an interrupt (contract C3).
 pub const INTERRUPTED: &str = "Interrupted by user";
 
+/// Text in place of [`INTERRUPTED`] when the run's time limit (`--max-time`) cut the call: the
+/// model, and whoever reads the transcript, must not take the limit for a person's stop.
+pub const TIME_LIMIT_STOP: &str = "Stopped by the run's time limit (--max-time) before it finished";
+
 /// How a Task agent's result begins when the user stopped that agent alone (a host's
 /// `stop_task`) and the turn went on. Hosts match this prefix to show the call as stopped.
 pub const AGENT_STOPPED: &str = "Stopped by user";

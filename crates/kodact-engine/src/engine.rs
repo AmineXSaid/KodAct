@@ -1117,6 +1117,9 @@ pub(crate) struct TurnAcc {
     pub denials: Vec<PermissionDenial>,
     pub errors: Vec<String>,
     pub stop: Option<String>,
+    /// Reports sub-agents finished in this turn, by their task's description: a turn cut short
+    /// (the time limit, an interrupt) still returns them.
+    pub reports: Vec<(String, String)>,
 }
 
 enum StreamOutcome {
@@ -4121,6 +4124,24 @@ impl Engine {
                     }
                 }
                 let mut interrupted = cancel.is_cancelled();
+                let time_up = self.time_up.load(std::sync::atomic::Ordering::SeqCst);
+                for ((_, name, input), r) in tool_uses.iter().zip(results.iter_mut()) {
+                    // A call the time limit cut says so: "Interrupted by user" would be false.
+                    if time_up && r.output.is_error {
+                        let text = r.output.text_content();
+                        if text.contains(kodact_tools::INTERRUPTED) {
+                            let structured = r.output.structured.take();
+                            r.output = kodact_tools::ToolOutput::error(
+                                text.replace(kodact_tools::INTERRUPTED, kodact_tools::TIME_LIMIT_STOP),
+                            );
+                            r.output.structured = structured;
+                        }
+                    }
+                    if matches!(name.as_str(), "Task" | "Agent") && !r.output.is_error {
+                        let what = input.get("description").and_then(Value::as_str).unwrap_or("agent").to_string();
+                        turn.reports.push((what, r.output.text_content()));
+                    }
+                }
                 for r in results {
                     if let Some(d) = r.denial {
                         turn.denials.push(d);
@@ -5910,6 +5931,23 @@ impl Engine {
         stop_reason: Option<String>,
         prompt_blocked: Option<String>,
     ) -> TurnResult {
+        // A turn cut short keeps the reports its agents finished: the work they did is returned,
+        // not lost with the answer the model never wrote.
+        let result = if stop_reason.as_deref() == Some("interrupted") && !turn.reports.is_empty() {
+            let mut out = result.unwrap_or_default().trim().to_string();
+            let cause =
+                if self.time_up.load(std::sync::atomic::Ordering::SeqCst) { "the time limit" } else { "the interrupt" };
+            if !out.is_empty() {
+                out.push_str("\n\n");
+            }
+            out.push_str(&format!("Reports the agents finished before {cause}:"));
+            for (what, text) in std::mem::take(&mut turn.reports) {
+                out.push_str(&format!("\n\n## {what}\n\n{}", text.trim()));
+            }
+            Some(out)
+        } else {
+            result
+        };
         // A turn cut by `--max-time` ends as the limit: an error a script can tell from success.
         let (subtype, stop_reason) = if stop_reason.as_deref() == Some("interrupted")
             && self.time_up.load(std::sync::atomic::Ordering::SeqCst)

@@ -2068,3 +2068,65 @@ async fn a_session_is_listed_under_the_prompt_not_the_ide_context() {
     let list: Value = serde_json::from_str(&out).unwrap();
     assert_eq!(list[0]["firstPrompt"], "rename the meter", "{list}");
 }
+
+/// Field test M2: a run cut by `--max-time` while agents work returns the reports that
+/// finished, and the agent the limit cut is told so, not "Interrupted by user".
+#[tokio::test]
+async fn max_time_keeps_finished_agent_reports_and_names_the_limit() {
+    let e = env();
+    let task = |id: &str, what: &str| kodact_types::ContentBlock::ToolUse {
+        id: id.into(),
+        name: "Task".into(),
+        input: json!({"description": what, "prompt": format!("Do this: {what}.")}),
+        cache_control: None,
+        provider: None,
+    };
+    let api = MockApi::start(vec![
+        MockTurn::blocks(
+            vec![task("toolu_a", "survey the parser"), task("toolu_b", "survey the writer")],
+            kodact_types::StopReason::ToolUse,
+        ),
+        // One agent at a time: the first reports at once, the second is still answering at the limit.
+        MockTurn::text("REPORT-A: the parser handles every case."),
+        MockTurn::text("the writer is slow to describe").with_delay(Duration::from_millis(1500)),
+    ])
+    .await;
+    let mut c = command(
+        &kodact_bin(),
+        &e.cwd,
+        &e.home,
+        &api.url,
+        &["-p", "--max-time", "2", "--output-format", "stream-json", "--verbose", "survey both"],
+    );
+    c.env("KODACT_MAX_PARALLEL_AGENTS", "1").stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    let out = tokio::time::timeout(Duration::from_secs(30), c.output()).await.unwrap().unwrap();
+    let lines: Vec<Value> =
+        String::from_utf8_lossy(&out.stdout).lines().filter_map(|l| serde_json::from_str(l).ok()).collect();
+    let result = lines.iter().find(|v| v["type"] == "result").expect("a result");
+    assert_eq!(result["stop_reason"], "max_time", "{result}");
+    let text = result["result"].as_str().unwrap_or("");
+    assert!(text.contains("REPORT-A: the parser handles every case.") && text.contains("survey the parser"), "{text}");
+    let cut = lines
+        .iter()
+        .filter(|v| v["type"] == "user" && v["parent_tool_use_id"].is_null())
+        .flat_map(|v| v["message"]["content"].as_array().cloned().unwrap_or_default())
+        .find(|b| b["tool_use_id"] == "toolu_b")
+        .expect("the cut agent's result");
+    let said = cut["content"].to_string();
+    assert!(said.contains("time limit") && !said.contains("Interrupted by user"), "{said}");
+}
+
+/// Field test M2: the Task tool tells the model to delegate before reading, to pass the task
+/// and not its conclusions, and to pass a report's set format on as the agent wrote it.
+#[tokio::test]
+async fn the_task_tool_asks_for_independent_agents_and_intact_reports() {
+    let e = env();
+    let api = MockApi::start(vec![MockTurn::text("ok")]).await;
+    run(&e, &api, &["-p", "review the code"], None).await;
+    let req = &api.requests()[0];
+    let task = req["tools"].as_array().unwrap().iter().find(|t| t["name"] == "Task").expect("the Task tool");
+    let d = task["description"].as_str().unwrap();
+    assert!(d.contains("start them before you read the files they will cover"), "{d}");
+    assert!(d.contains("not your conclusions") && !d.contains("what you already know"), "{d}");
+    assert!(d.contains("give the report in that format, as the agent wrote it"), "{d}");
+}

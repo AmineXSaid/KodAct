@@ -1,0 +1,8 @@
+{
+  "instruction": "Run the auditor agent on each of shop/cart.py, shop/tax.py and shop/stock.py, one agent per file, and put their reports into AUDIT.md as they wrote them.",
+  "check": "python3 \"$KODACT_EVAL_TASK_DIR/hidden/check.py\"",
+  "pillar": "long-horizon",
+  "tags": ["agents", "orchestration", "time-limit"],
+  "timeout_secs": 600,
+  "args": ["--max-time", "480"]
+}
