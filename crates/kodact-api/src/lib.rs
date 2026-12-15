@@ -773,10 +773,11 @@ mod outage_tests {
         assert_eq!(http(400, litellm).reported_max_output(), Some(4_096));
         let nvidia = r#"{"message":"Validation: Max tokens must not exceed 1048576, got 100000000","type":"Bad Request","code":400}"#;
         assert_eq!(http(400, nvidia).reported_max_output(), Some(1_048_576));
-        // Learned, it also lifts the guessed window: a reply that long fits in it.
+        // Learned, it also lifts the guessed window: a reply that long fits in it. As large as
+        // the window, it is a ceiling on the request, not a reply size: a quarter is asked for.
         assert!(crate::models::reported_max_output("nvidia/learned-reply-limit", 1_048_576));
         let info = crate::models::model_info_or_default("nvidia/learned-reply-limit");
-        assert_eq!((info.context_window, info.max_output), (1_048_576, 1_048_576));
+        assert_eq!((info.context_window, info.max_output), (1_048_576, 262_144));
         // A window refusal, or anything else, gives none.
         let vllm =
             "max_tokens=100000000 cannot be greater than max_model_len=524288. Please request fewer output tokens.";

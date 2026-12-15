@@ -347,6 +347,32 @@ async fn host_controls_mode_model_and_interrupt() {
     assert_eq!(code, 0);
 }
 
+/// Field test 2026-12-14, should-fix "`modelUsage.contextWindow` is summed over sub-agents": two
+/// agents on the same model add their tokens and cost to the parent's, but the model's window
+/// stays the model's (4 agents reported 4,194,304 before).
+#[tokio::test]
+async fn agents_add_usage_but_not_the_context_window() {
+    let e = env();
+    let api = MockApi::start(vec![
+        MockTurn::tools(&[
+            ("Task", json!({"description": "one", "prompt": "Say one."})),
+            ("Task", json!({"description": "two", "prompt": "Say two."})),
+        ]),
+        MockTurn::text("one"),
+        MockTurn::text("two"),
+        MockTurn::text("both done"),
+    ])
+    .await;
+    let (code, out, err) = run(&e, &api, &["-p", "--output-format", "json", "ask two agents"], None).await;
+    assert_eq!(code, 0, "{err}");
+    let v: Value = serde_json::from_str(out.trim()).unwrap();
+    let usage = v["modelUsage"].as_object().unwrap();
+    assert_eq!(usage.len(), 1, "{v}");
+    let m = usage.values().next().unwrap();
+    assert_eq!(m["contextWindow"], 1_000_000, "the model's window, once: {m}");
+    assert_eq!(m["inputTokens"], 4 * 100, "the parent's two requests and the agents' one each: {m}");
+}
+
 #[tokio::test]
 async fn host_stops_one_agent_and_the_turn_goes_on() {
     let e = env();
@@ -523,6 +549,93 @@ async fn a_message_sent_mid_turn_reaches_the_model_at_its_next_step() {
     h.wait().await;
 }
 
+/// Field test 2026-12-14, should-fix "a run that did nothing exits success": in `-p` with every
+/// edit denied and no file changed, the exit status is 5 (the result's subtype stays `success`
+/// for SDK hosts) and stderr says what was denied; a run that changed a file still exits 0.
+#[tokio::test]
+async fn a_print_run_whose_edits_were_all_denied_does_not_exit_zero() {
+    let e = env();
+    std::fs::write(e.cwd.join("money.py"), "def cents(a):\n    return int(a * 100)\n").unwrap();
+    let edit = || {
+        MockTurn::tool(
+            "Edit",
+            json!({"file_path": e.cwd.join("money.py"), "old_string": "int(", "new_string": "round("}),
+        )
+    };
+    let api = MockApi::start(vec![
+        MockTurn::tool("Read", json!({"file_path": e.cwd.join("money.py")})),
+        edit(),
+        MockTurn::tool("Bash", json!({"command": "sed -i 's/int(/round(/' money.py"})),
+        MockTurn::text("I couldn't change money.py."),
+    ])
+    .await;
+    let (code, out, err) = run(&e, &api, &["-p", "fix cents"], None).await;
+    assert_eq!(code, 5, "stdout: {out}\nstderr: {err}");
+    assert!(out.contains("I couldn't change money.py."), "{out}");
+    assert!(err.contains("nothing was changed: 2 call(s) were denied") && err.contains("Bash, Edit"), "{err}");
+    assert!(std::fs::read_to_string(e.cwd.join("money.py")).unwrap().contains("int("));
+
+    // JSON keeps the SDK's subtype and carries the status.
+    let api = MockApi::start(vec![
+        MockTurn::tool("Read", json!({"file_path": e.cwd.join("money.py")})),
+        edit(),
+        MockTurn::text("couldn't"),
+    ])
+    .await;
+    let (code, out, _) = run(&e, &api, &["-p", "--output-format", "json", "fix cents"], None).await;
+    let v: Value = serde_json::from_str(out.trim()).unwrap();
+    assert_eq!((code, v["subtype"].as_str(), v["exit_code"].as_i64()), (5, Some("success"), Some(5)), "{v}");
+
+    // A denial beside a change that went through is a success.
+    let api = MockApi::start(vec![
+        MockTurn::tool("Read", json!({"file_path": e.cwd.join("money.py")})),
+        edit(),
+        MockTurn::tool("Bash", json!({"command": "rm -rf /tmp/never-allowed-here"})),
+        MockTurn::text("fixed"),
+    ])
+    .await;
+    let (code, _, err) = run(&e, &api, &["-p", "fix cents", "--allowedTools", "Edit"], None).await;
+    assert_eq!(code, 0, "{err}");
+    assert!(std::fs::read_to_string(e.cwd.join("money.py")).unwrap().contains("round("));
+}
+
+/// Field test 2026-12-14, should-fix "Nemotron 3 Ultra is missing from the model table": named
+/// with its maker (`--model nvidia/...`) it gets its own reply limit, and an endpoint's ceiling
+/// as large as the window (NVIDIA's "max tokens must not exceed 1048576", kept from an earlier
+/// session) is never taken for a reply size, for it or for a model KodAct doesn't know.
+#[tokio::test]
+async fn nemotron_and_unknown_models_get_a_reply_cap_not_the_endpoint_ceiling() {
+    let e = env();
+    let nemotron = "nvidia/nemotron-3-ultra-550b-a55b";
+    let api = MockApi::start(vec![MockTurn::text("a"), MockTurn::text("b"), MockTurn::text("c")]).await;
+    let learned = json!({format!("messages {}", api.url): {
+        nemotron: {"maxOutputTokens": 1_048_576, "learned": std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH).unwrap().as_secs()},
+        "acme/big-model": {"maxOutputTokens": 1_048_576, "learned": std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH).unwrap().as_secs()}
+    }});
+    std::fs::create_dir_all(e.home.join(".kodact/cache")).unwrap();
+    std::fs::write(e.home.join(".kodact/cache/learned-limits.json"), learned.to_string()).unwrap();
+    let max_tokens = |args: &[&str]| {
+        let (e, api) = (&e, &api);
+        let args: Vec<String> = args.iter().map(|a| a.to_string()).collect();
+        async move {
+            let args: Vec<&str> = args.iter().map(String::as_str).collect();
+            let (code, _, err) = run(e, api, &args, None).await;
+            assert_eq!(code, 0, "{err}");
+            // The turn's own request (a model whose window isn't known is probed first).
+            api.requests().last().unwrap()["max_tokens"].as_u64().unwrap()
+        }
+    };
+    assert_eq!(max_tokens(&["-p", "--model", nemotron, "hi"]).await, 65_000, "the table's reply limit");
+    assert_eq!(max_tokens(&["-p", "--model", "acme/big-model", "hi"]).await, 262_144, "a quarter of the window");
+    assert_eq!(
+        max_tokens(&["-p", "--model", "acme/other-model", "hi"]).await,
+        250_000,
+        "the same rule, guessed window"
+    );
+}
+
 #[tokio::test]
 async fn headless_denies_and_reports() {
     let e = env();
@@ -532,7 +645,7 @@ async fn headless_denies_and_reports() {
     ])
     .await;
     let (code, out, _) = run(&e, &api, &["-p", "--output-format", "json", "write x"], None).await;
-    assert_eq!(code, 0);
+    assert_eq!(code, 5, "nothing changed and the write was denied");
     let v: Value = serde_json::from_str(out.trim()).unwrap();
     assert_eq!(v["permission_denials"][0]["tool_name"], "Write");
     assert!(!e.cwd.join("x.txt").exists());
@@ -544,6 +657,35 @@ async fn headless_denies_and_reports() {
     let (code, _, _) = run(&e, &api, &["-p", "write y", "--allowedTools", "Write"], None).await;
     assert_eq!(code, 0);
     assert!(e.cwd.join("y.txt").exists());
+}
+
+/// Field test 2026-12-14: `--allowedTools "Bash(python3 -m pytest*)"` denied
+/// `cd /project && python3 -m pytest`, the way models run tests. A `cd` into the project needs
+/// no rule of its own; one that leaves it still does.
+#[tokio::test]
+async fn an_allow_rule_covers_a_command_after_cd_into_the_project() {
+    let e = env();
+    std::fs::write(e.cwd.join("mark.py"), "open('ran.txt', 'a').write('ran\\n')\n").unwrap();
+    let inside = format!("cd {} && python3 -m mark", e.cwd.display());
+    let outside_dir = e.home.join("elsewhere");
+    std::fs::create_dir_all(&outside_dir).unwrap();
+    std::fs::copy(e.cwd.join("mark.py"), outside_dir.join("mark.py")).unwrap();
+    let outside = format!("cd {} && python3 -m mark", outside_dir.display());
+    let api = MockApi::start(vec![
+        MockTurn::tool("Bash", json!({"command": inside})),
+        MockTurn::tool("Bash", json!({"command": outside})),
+        MockTurn::text("done"),
+    ])
+    .await;
+    let args = ["-p", "--output-format", "json", "--allowedTools=Bash(python3 -m mark*)", "run it"];
+    let (code, out, err) = run(&e, &api, &args, None).await;
+    assert_eq!(code, 0, "{err}");
+    let v: Value = serde_json::from_str(out.trim()).unwrap();
+    assert_eq!(std::fs::read_to_string(e.cwd.join("ran.txt")).unwrap(), "ran\n");
+    let denied = v["permission_denials"].as_array().unwrap();
+    assert_eq!(denied.len(), 1, "{denied:?}");
+    assert_eq!(denied[0]["tool_input"]["command"], outside);
+    assert!(!outside_dir.join("ran.txt").exists());
 }
 
 #[tokio::test]
@@ -660,12 +802,64 @@ async fn autonomous_runs_have_no_question_tools_and_attempt_first() {
         );
     }
 
-    // Without the flag the question tools stay and nothing is added.
+    // Without the flag nothing is added, and the scheduling tools stay.
     let api = MockApi::start(vec![MockTurn::text("hi")]).await;
     run(&e, &api, &["-p", "hello"], None).await;
     let req = &api.requests()[0];
-    assert!(req["tools"].as_array().unwrap().iter().any(|t| t["name"] == "AskUserQuestion"));
+    assert!(req["tools"].as_array().unwrap().iter().any(|t| t["name"] == "ScheduleWakeup"));
     assert!(!req["system"].to_string().contains("Running unattended"));
+}
+
+fn tool_names(req: &Value) -> Vec<String> {
+    req["tools"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap().to_string()).collect()
+}
+
+/// Field test 2026-12-14: 8,140 input tokens to answer "PONG". `-p` with its prompt up front
+/// sent the question and plan tools with every request, though nobody can answer a question or
+/// approve a plan in it. They go; a host that answers, a hook that could, and plan mode keep
+/// what they use.
+#[tokio::test]
+async fn print_mode_sends_no_tools_that_need_someone_to_answer() {
+    let e = env();
+    let asks = ["AskUserQuestion", "EnterPlanMode", "ExitPlanMode"];
+    let api = MockApi::start(vec![MockTurn::text("PONG")]).await;
+    let (code, out, err) = run(&e, &api, &["-p", "say PONG"], None).await;
+    assert_eq!((code, out.trim()), (0, "PONG"), "{err}");
+    let req = &api.requests()[0];
+    let tools = tool_names(req);
+    for gone in asks {
+        assert!(!tools.contains(&gone.to_string()), "{gone} in {tools:?}");
+    }
+    assert!(tools.contains(&"Edit".to_string()) && tools.contains(&"Task".to_string()));
+    let lean = req["tools"].to_string().len();
+
+    // A host on stream-json can answer: everything stays.
+    let api = MockApi::start(vec![MockTurn::text("PONG")]).await;
+    let mut h = Host::spawn(command(&kodact_bin(), &e.cwd, &e.home, &api.url, &stream_args(&[])));
+    h.send_user("say PONG").await;
+    h.until(|v| v["type"] == "result").await;
+    let full = &api.requests()[0];
+    let tools = tool_names(full);
+    for kept in asks {
+        assert!(tools.contains(&kept.to_string()), "{kept} missing with a host");
+    }
+    assert!(full["tools"].to_string().len() > lean + 1500, "the three descriptions are what was saved");
+
+    // Plan mode presents its plan with ExitPlanMode.
+    let api = MockApi::start(vec![MockTurn::text("plan")]).await;
+    run(&e, &api, &["-p", "--permission-mode", "plan", "plan it"], None).await;
+    let tools = tool_names(&api.requests()[0]);
+    assert!(tools.contains(&"ExitPlanMode".to_string()) && !tools.contains(&"EnterPlanMode".to_string()));
+
+    // A PreToolUse hook can answer a question.
+    let dir = e.cwd.join(".kodact");
+    std::fs::create_dir_all(&dir).unwrap();
+    let hooks = json!({"hooks": {"PreToolUse": [{"matcher": "AskUserQuestion",
+        "hooks": [{"type": "command", "command": "true"}]}]}});
+    std::fs::write(dir.join("settings.json"), hooks.to_string()).unwrap();
+    let api = MockApi::start(vec![MockTurn::text("ok")]).await;
+    run(&e, &api, &["-p", "ask me"], None).await;
+    assert!(tool_names(&api.requests()[0]).contains(&"AskUserQuestion".to_string()));
 }
 
 #[tokio::test]
@@ -1442,7 +1636,7 @@ async fn http_hook_from_settings_blocks_a_tool_call() {
         None,
     )
     .await;
-    assert_eq!(code, 0, "{err}");
+    assert_eq!(code, 5, "the file wasn't made: the hook denied it ({err})");
     assert!(out.contains("understood"), "{out}");
     assert!(!e.cwd.join("hooked.txt").exists(), "a denied call ran");
     assert!(seen.lock().unwrap().iter().any(|r| r.contains(r#""tool_name":"Bash""#)), "the hook was never called");
@@ -2067,4 +2261,194 @@ async fn a_session_is_listed_under_the_prompt_not_the_ide_context() {
     assert_eq!(code, 0, "{err}");
     let list: Value = serde_json::from_str(&out).unwrap();
     assert_eq!(list[0]["firstPrompt"], "rename the meter", "{list}");
+}
+
+/// Field test 2026-12-14: `sessions list` printed a multi-line prompt across several lines, so
+/// rows no longer began with their ids. Each session is one line; a long prompt is cut.
+#[tokio::test]
+async fn sessions_list_keeps_each_session_on_one_line() {
+    let e = env();
+    let api = MockApi::start(vec![MockTurn::text("ok"), MockTurn::text("ok")]).await;
+    let long = format!("Fix the parser.\n\nSteps:\n- read lexer.rs\n- {}", "then check every case ".repeat(10));
+    let (code, _, err) = run(&e, &api, &["-p", &long], None).await;
+    assert_eq!(code, 0, "{err}");
+    let (code, _, err) = run(&e, &api, &["-p", "short one"], None).await;
+    assert_eq!(code, 0, "{err}");
+    let (code, out, err) = run(&e, &api, &["sessions", "list"], None).await;
+    assert_eq!(code, 0, "{err}");
+    let lines: Vec<&str> = out.lines().collect();
+    assert_eq!(lines.len(), 2, "{out}");
+    for l in &lines {
+        let id = l.split_whitespace().next().unwrap();
+        assert_eq!(id.len(), 36, "a row that doesn't start with its id: {l:?}");
+    }
+    let row = lines.iter().find(|l| l.contains("Fix the parser.")).unwrap();
+    assert!(row.contains("Fix the parser. Steps: - read lexer.rs") && row.ends_with('…'), "{row}");
+    assert!(row.chars().count() <= 36 + 2 + 100, "{row}");
+    // --json keeps the prompt as written.
+    let (_, out, _) = run(&e, &api, &["sessions", "list", "--json"], None).await;
+    assert!(out.contains("Steps:\\n- read lexer.rs"), "{out}");
+}
+
+/// Field test M2: a run cut by `--max-time` while agents work returns the reports that
+/// finished, and the agent the limit cut is told so, not "Interrupted by user".
+#[tokio::test]
+async fn max_time_keeps_finished_agent_reports_and_names_the_limit() {
+    let e = env();
+    let task = |id: &str, what: &str| kodact_types::ContentBlock::ToolUse {
+        id: id.into(),
+        name: "Task".into(),
+        input: json!({"description": what, "prompt": format!("Do this: {what}.")}),
+        cache_control: None,
+        provider: None,
+    };
+    let api = MockApi::start(vec![
+        MockTurn::blocks(
+            vec![task("toolu_a", "survey the parser"), task("toolu_b", "survey the writer")],
+            kodact_types::StopReason::ToolUse,
+        ),
+        // One agent at a time: the first reports at once, the second is still answering at the limit.
+        MockTurn::text("REPORT-A: the parser handles every case."),
+        MockTurn::text("the writer is slow to describe").with_delay(Duration::from_millis(1500)),
+    ])
+    .await;
+    let mut c = command(
+        &kodact_bin(),
+        &e.cwd,
+        &e.home,
+        &api.url,
+        &["-p", "--max-time", "2", "--output-format", "stream-json", "--verbose", "survey both"],
+    );
+    c.env("KODACT_MAX_PARALLEL_AGENTS", "1").stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    let out = tokio::time::timeout(Duration::from_secs(30), c.output()).await.unwrap().unwrap();
+    let lines: Vec<Value> =
+        String::from_utf8_lossy(&out.stdout).lines().filter_map(|l| serde_json::from_str(l).ok()).collect();
+    let result = lines.iter().find(|v| v["type"] == "result").expect("a result");
+    assert_eq!(result["stop_reason"], "max_time", "{result}");
+    let text = result["result"].as_str().unwrap_or("");
+    assert!(text.contains("REPORT-A: the parser handles every case.") && text.contains("survey the parser"), "{text}");
+    let cut = lines
+        .iter()
+        .filter(|v| v["type"] == "user" && v["parent_tool_use_id"].is_null())
+        .flat_map(|v| v["message"]["content"].as_array().cloned().unwrap_or_default())
+        .find(|b| b["tool_use_id"] == "toolu_b")
+        .expect("the cut agent's result");
+    let said = cut["content"].to_string();
+    assert!(said.contains("time limit") && !said.contains("Interrupted by user"), "{said}");
+}
+
+/// Field test M2: the Task tool tells the model to delegate before reading, to pass the task
+/// and not its conclusions, and to pass a report's set format on as the agent wrote it.
+#[tokio::test]
+async fn the_task_tool_asks_for_independent_agents_and_intact_reports() {
+    let e = env();
+    let api = MockApi::start(vec![MockTurn::text("ok")]).await;
+    run(&e, &api, &["-p", "review the code"], None).await;
+    let req = &api.requests()[0];
+    let task = req["tools"].as_array().unwrap().iter().find(|t| t["name"] == "Task").expect("the Task tool");
+    let d = task["description"].as_str().unwrap();
+    assert!(d.contains("start them before you read the files they will cover"), "{d}");
+    assert!(d.contains("not your conclusions") && !d.contains("what you already know"), "{d}");
+    assert!(d.contains("give the report in that format, as the agent wrote it"), "{d}");
+}
+
+/// Field test M4: in a pytest project with no pytest config, the check KodAct asks for is
+/// `python3 -m pytest`, not `python3 -m unittest`; and a turn whose shell commands changed no
+/// source file (here: removing `build/`) is not sent back to run the project's checks.
+#[tokio::test]
+async fn pytest_style_tests_get_pytest_and_removing_build_output_asks_for_no_check() {
+    let e = env();
+    let git = |args: &[&str]| {
+        assert!(std::process::Command::new("git").args(args).current_dir(&e.cwd).status().unwrap().success());
+    };
+    git(&["init", "-q"]);
+    std::fs::create_dir_all(e.cwd.join("tests")).unwrap();
+    std::fs::create_dir_all(e.cwd.join("build/lib/calc")).unwrap();
+    std::fs::write(e.cwd.join("calc.py"), "def add(a, b):\n    return a + b\n").unwrap();
+    std::fs::write(
+        e.cwd.join("tests/test_calc.py"),
+        "from calc import add\n\n\ndef test_add():\n    assert add(1, 2) == 3\n",
+    )
+    .unwrap();
+    std::fs::write(e.cwd.join("build/lib/calc/core.py"), "x = 1\n").unwrap();
+    let skip = ["--dangerously-skip-permissions"];
+
+    // Removing build/: no check asked for.
+    let api = MockApi::start(vec![
+        MockTurn::tool("Bash", json!({"command": "rm -rf build"})),
+        MockTurn::text("Removed build/."),
+    ])
+    .await;
+    let (code, out, _) = run(&e, &api, &[&["-p", "delete the build folder"][..], &skip].concat(), None).await;
+    assert_eq!(code, 0, "{out}");
+    assert!(!e.cwd.join("build").exists());
+    assert_eq!(api.requests().len(), 2, "no check asked for after removing build output");
+
+    // A source change through the shell: the reminder names pytest.
+    let api = MockApi::start(vec![
+        MockTurn::tool("Bash", json!({"command": "sed -i 's/a + b/b + a/' calc.py"})),
+        MockTurn::text("Changed add."),
+        MockTurn::text("Not checked."),
+    ])
+    .await;
+    run(&e, &api, &[&["-p", "swap the operands in add"][..], &skip].concat(), None).await;
+    let reqs = api.requests();
+    assert_eq!(reqs.len(), 3);
+    let reminder = reqs[2]["messages"].as_array().unwrap().last().unwrap().to_string();
+    assert!(reminder.contains("python3 -m pytest") && !reminder.contains("unittest"), "{reminder}");
+    assert!(reminder.contains("calc.py"), "{reminder}");
+}
+
+/// Field test M5: the "Always allow" rules a permission prompt offers keep a flag and its value
+/// (`python3 -m unittest *`) and never allow any code (no `Bash(python3 *)`, no `Bash(bash *)`).
+#[tokio::test]
+async fn always_allow_keeps_the_flag_and_never_offers_a_bare_interpreter() {
+    let e = env();
+    let api = MockApi::start(vec![
+        MockTurn::tool("Bash", json!({"command": "python3 -m unittest -q && bash -c 'echo hi'"})),
+        MockTurn::text("not run"),
+    ])
+    .await;
+    let mut h = Host::spawn(command(
+        &kodact_bin(),
+        &e.cwd,
+        &e.home,
+        &api.url,
+        &stream_args(&["--permission-prompt-tool", "stdio"]),
+    ));
+    h.send(json!({"type": "control_request", "request_id": "init_1", "request": {"subtype": "initialize"}})).await;
+    h.until(|v| v["type"] == "control_response" && v["response"]["request_id"] == "init_1").await;
+    h.send_user("run the tests").await;
+    let req = h.until(|v| v["type"] == "control_request").await;
+    let rules: Vec<String> = req["request"]["permission_suggestions"][0]["rules"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| r["ruleContent"].as_str().unwrap().to_string())
+        .collect();
+    assert_eq!(rules, vec!["python3 -m unittest *", "bash -c 'echo hi'"]);
+    let id = req["request_id"].as_str().unwrap().to_string();
+    h.send(json!({"type": "control_response", "response": {"subtype": "success", "request_id": id, "response": {"behavior": "deny", "message": "no"}}})).await;
+    h.until_type("result").await;
+}
+
+/// Field test M7: `kodact -p "prompt"` with a stdin pipe that never closes (CI, `ssh`, `docker
+/// exec -i`) runs after a short wait, says why on stderr, and doesn't hang.
+#[tokio::test]
+async fn print_mode_with_a_prompt_does_not_wait_on_an_open_silent_stdin() {
+    let e = env();
+    let api = MockApi::start(vec![MockTurn::text("PONG")]).await;
+    let mut c = command(&kodact_bin(), &e.cwd, &e.home, &api.url, &["-p", "Reply PONG"]);
+    c.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    let mut child = c.spawn().unwrap();
+    let _open = child.stdin.take().unwrap(); // held open, never written, until the test ends
+    let started = std::time::Instant::now();
+    let out = tokio::time::timeout(Duration::from_secs(20), child.wait_with_output())
+        .await
+        .expect("kodact -p waited on stdin")
+        .unwrap();
+    assert!(started.elapsed() < Duration::from_secs(10));
+    assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "PONG");
+    assert!(String::from_utf8_lossy(&out.stderr).contains("nothing came on stdin"));
+    assert_eq!(api.requests()[0]["messages"][0]["content"].to_string().matches("Reply PONG").count(), 1);
 }

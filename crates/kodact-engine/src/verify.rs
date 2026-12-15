@@ -80,10 +80,12 @@ pub fn detect_checks(dir: &Path) -> Vec<String> {
         push("go test ./...");
     }
     let pyproject = std::fs::read_to_string(dir.join("pyproject.toml")).unwrap_or_default();
-    if has("pytest.ini") || has("conftest.py") || pyproject.contains("[tool.pytest") || has("tox.ini") {
-        push("python3 -m pytest");
-    } else if has_python_tests(&dir.join("tests")) || has_python_tests(dir) {
-        push("python3 -m unittest");
+    let pytest_config = has("pytest.ini") || has("conftest.py") || pyproject.contains("[tool.pytest") || has("tox.ini");
+    match python_tests(&[dir.join("tests"), dir.join("test"), dir.to_path_buf()]) {
+        _ if pytest_config => push("python3 -m pytest"),
+        Some(PythonTests::Pytest) => push("python3 -m pytest"),
+        Some(PythonTests::Unittest) => push("python3 -m unittest"),
+        None => {}
     }
     if let Ok(make) = std::fs::read_to_string(dir.join("Makefile")) {
         for target in ["check", "test"] {
@@ -118,15 +120,74 @@ pub fn detect_checks(dir: &Path) -> Vec<String> {
     out
 }
 
-fn has_python_tests(dir: &Path) -> bool {
-    std::fs::read_dir(dir)
-        .map(|rd| {
-            rd.flatten().any(|e| {
-                let n = e.file_name().to_string_lossy().to_string();
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum PythonTests {
+    Pytest,
+    Unittest,
+}
+
+/// How the Python tests in `dirs` are written (field test M4): pytest when any test file imports
+/// pytest or has a test function outside a `unittest.TestCase` (most pytest projects have no
+/// config file), unittest when they all use `unittest`, `None` with no test file. Only the
+/// direct test files are read, each up to 256 KB.
+fn python_tests(dirs: &[std::path::PathBuf]) -> Option<PythonTests> {
+    let mut found = None;
+    for dir in dirs {
+        let Ok(rd) = std::fs::read_dir(dir) else { continue };
+        let mut names: Vec<std::path::PathBuf> = rd
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| {
+                let n = p.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
                 (n.starts_with("test_") || n.ends_with("_test.py")) && n.ends_with(".py")
             })
+            .collect();
+        names.sort();
+        for path in names.into_iter().take(50) {
+            found = Some(PythonTests::Unittest);
+            let text = std::fs::read(&path).ok().filter(|b| b.len() <= 256 << 10).unwrap_or_default();
+            let text = String::from_utf8_lossy(&text);
+            let imports_pytest = text.lines().any(|l| {
+                let l = l.trim_start();
+                l.starts_with("import pytest") || l.starts_with("from pytest") || l.starts_with("@pytest.")
+            });
+            let bare_test_function = text.lines().any(|l| l.starts_with("def test") || l.starts_with("async def test"));
+            if imports_pytest || (bare_test_function && !text.contains("TestCase")) {
+                return Some(PythonTests::Pytest);
+            }
+        }
+    }
+    found
+}
+
+/// Directories that hold what a build or a tool made, not the project's sources.
+const OUTPUT_DIRS: &[&str] = &[
+    "build",
+    "dist",
+    "target",
+    "out",
+    "node_modules",
+    "__pycache__",
+    ".pytest_cache",
+    ".mypy_cache",
+    ".ruff_cache",
+    ".tox",
+    ".venv",
+    "venv",
+    "coverage",
+    "htmlcov",
+];
+
+/// Did a shell change to `path` (relative to the repository) touch code a check could cover?
+/// Not for plain data or notes ([`DATA_EXTENSIONS`]), and not for anything under a build or
+/// tool output directory: removing `build/` changed no source (field test M4, run 07).
+pub(crate) fn is_source_change(path: &str) -> bool {
+    let p = Path::new(path);
+    !is_data_file(p)
+        && !p.components().any(|c| {
+            let c = c.as_os_str().to_string_lossy();
+            OUTPUT_DIRS.contains(&c.as_ref()) || c.ends_with(".egg-info")
         })
-        .unwrap_or(false)
 }
 
 /// Well-known check tools, matched against a command's leading words.
@@ -1026,6 +1087,8 @@ pub(crate) struct Tracker {
     pub shell_may_have_changed: bool,
     /// Worktree fingerprint when the turn started or the last check ran.
     pub fingerprint: Option<u64>,
+    /// The worktree's files at the same moment, to tell which ones shell commands changed.
+    pub files: Option<std::collections::BTreeMap<String, kodact_git::FileStamp>>,
     /// The last check's command and whether it failed.
     pub last_check: Option<(String, bool)>,
     /// The last check ended 0 from a command that hides the check's own exit code
@@ -1431,7 +1494,8 @@ impl Reminder {
         match self {
             Reminder::Unchecked { files, shell } => {
                 let what = match (files.is_empty(), shell) {
-                    (false, _) => format!("You changed {} this turn", list(files)),
+                    (false, false) => format!("You changed {} this turn", list(files)),
+                    (false, true) => format!("You changed {} this turn (through shell commands)", list(files)),
                     (true, _) => "Files in the working tree changed during this turn (through shell commands)".into(),
                 };
                 format!(

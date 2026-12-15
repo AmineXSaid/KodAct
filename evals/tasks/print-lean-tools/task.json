@@ -1,0 +1,7 @@
+{
+  "instruction": "What version does version.py set? Write just the version number to answer.txt.",
+  "check": "python3 \"$KODACT_EVAL_TASK_DIR/hidden/check.py\"",
+  "pillar": "context",
+  "tags": ["everyday", "ci", "prompt-cost"],
+  "timeout_secs": 180
+}

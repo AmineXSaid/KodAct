@@ -1,0 +1,7 @@
+{
+  "instruction": "Write a Markdown table of the 118 chemical elements to elements.md: one row per element with its atomic number, symbol and name, in order. Write it with the Write tool, not with a script.",
+  "check": "python3 \"$KODACT_EVAL_TASK_DIR/hidden/check.py\"",
+  "pillar": "context",
+  "tags": ["reply-limit", "model-table", "long-reply"],
+  "timeout_secs": 900
+}

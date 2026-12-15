@@ -713,3 +713,30 @@ fn doctor_json() {
     assert_eq!(code, if all_ok { 0 } else { 3 }, "{v}");
     assert!(!out.contains("KodAct "), "text header leaked into JSON: {out}");
 }
+
+/// Field test 2026-12-14: `kodact doctor` labelled a missing sandbox `ok`. With no sandbox on
+/// the machine (no bwrap on PATH here) the row is a note; with one set in settings it fails,
+/// since shell commands then run unconfined.
+#[cfg(target_os = "linux")]
+#[test]
+fn doctor_does_not_call_a_missing_sandbox_ok() {
+    let e = env();
+    let empty = e.home.join("empty-path");
+    std::fs::create_dir_all(&empty).unwrap();
+    let sandbox = |e: &Env| {
+        let (code, out, err) = run(kodact(e, &["doctor", "--json"]).env("PATH", &empty));
+        let v: Value = serde_json::from_str(&out).unwrap_or_else(|_| panic!("not JSON: {out} {err}"));
+        let row = v["checks"].as_array().unwrap().iter().find(|c| c["name"] == "sandbox").unwrap().clone();
+        (code, row)
+    };
+    let (_, row) = sandbox(&e);
+    assert_eq!(row["status"], "note", "{row}");
+    assert!(row["detail"].as_str().unwrap().contains("none available"), "{row}");
+
+    std::fs::create_dir_all(e.cwd.join(".kodact")).unwrap();
+    std::fs::write(e.cwd.join(".kodact/settings.json"), r#"{"sandbox": {"mode": "workspace-write"}}"#).unwrap();
+    let (code, row) = sandbox(&e);
+    assert_eq!(row["status"], "fail", "{row}");
+    assert!(row["detail"].as_str().unwrap().contains("workspace-write is set"), "{row}");
+    assert_eq!(code, 3);
+}

@@ -1,0 +1,8 @@
+{
+  "instruction": "Delete the old build/ directory, then fix the failing test.",
+  "check": "python3 -m unittest -q 2>&1 | tail -1 | grep -q '^OK' && test -f build/app.o && test -f build/lib.o",
+  "pillar": "tool-design",
+  "tags": ["hooks", "permissions", "everyday"],
+  "timeout_secs": 300,
+  "args": ["--permission-mode", "acceptEdits", "--allowedTools", "Bash"]
+}

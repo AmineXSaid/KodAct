@@ -1261,6 +1261,23 @@ pub fn build_session(
         // And the work must land in the checkout the run was given, not in a worktree beside it.
         removed.extend(["EnterWorktree", "ExitWorktree"].map(String::from));
     }
+    if opts.one_shot && !autonomous {
+        // `-p` with its prompt up front: nobody is there to answer a question or approve leaving
+        // plan mode, so those tools could only be refused, yet their descriptions went out with
+        // every request (field test 2026-12-14: 8,140 input tokens to answer "PONG").
+        // AskUserQuestion stays when a PreToolUse hook could answer it, and ExitPlanMode in plan
+        // mode, where presenting the plan is how the run ends.
+        let hook_answers = !opts.bare
+            && settings.bool("/disableAllHooks") != Some(true)
+            && (settings.get("/hooks/PreToolUse").is_some() || plugins.iter().any(|p| p.hooks().is_some()));
+        if !hook_answers {
+            removed.push("AskUserQuestion".into());
+        }
+        removed.push("EnterPlanMode".into());
+        if mode != PermissionMode::Plan {
+            removed.push("ExitPlanMode".into());
+        }
+    }
     if !kodact_git::is_repo(&cwd) {
         // Outside a repository they can only refuse: not worth their place in every request.
         removed.extend(["EnterWorktree", "ExitWorktree"].map(String::from));

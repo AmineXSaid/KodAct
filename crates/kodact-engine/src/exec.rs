@@ -92,6 +92,19 @@ pub(crate) async fn run_tools(
         .collect()
 }
 
+/// What the model reads when a PreToolUse hook blocks a call. A hook is the person's rule set down
+/// ahead of time, so it carries the same "don't reach it another way" as their "no" at a prompt:
+/// a bare reason left the model free to get the blocked result with another command.
+pub(crate) fn hook_block_text(name: &str, reason: &str) -> String {
+    let reason = reason.trim();
+    let reason = if reason.is_empty() { "no reason given".to_string() } else { reason.to_string() };
+    format!(
+        "A PreToolUse hook blocked this {name} call; nothing was run. The hook's reason: {reason}\n\
+         The hook stands for the user's rule. Don't run it again or reach the same result another way \
+         (another command, shell or tool); leave it undone and say in your answer what was blocked."
+    )
+}
+
 fn denial(name: &str, id: &str, input: &Value) -> Option<PermissionDenial> {
     Some(PermissionDenial { tool_name: name.into(), tool_use_id: id.into(), tool_input: input.clone() })
 }
@@ -225,7 +238,7 @@ async fn run_one(
         if let Some(reason) = o.blocked {
             return CallResult {
                 id: id.into(),
-                output: ToolOutput::error(reason),
+                output: ToolOutput::error(hook_block_text(name, &reason)),
                 denial: denial(name, id, &input),
                 interrupt_turn: false,
                 stop,
@@ -238,15 +251,21 @@ async fn run_one(
                 return CallResult::plain(id, ToolOutput::error(format!("<tool_use_error>{e}</tool_use_error>")));
             }
         }
-        if let Some((d, reason)) = o.permission {
+        if let Some((d, hook_reason)) = o.permission {
             let reason = kodact_permissions::Reason::Rule {
                 behavior: kodact_permissions::Behavior::Ask,
-                rule: format!("PreToolUse hook: {reason}"),
+                rule: format!("PreToolUse hook: {hook_reason}"),
             };
             decision = match d.as_str() {
                 "deny" => {
-                    hook_overrode = true;
-                    Decision::Deny { reason }
+                    return CallResult {
+                        id: id.into(),
+                        output: ToolOutput::error(hook_block_text(name, &hook_reason)),
+                        denial: denial(name, id, &input),
+                        interrupt_turn: false,
+                        stop,
+                        writes_after: 0,
+                    };
                 }
                 "allow" if name != "AskUserQuestion" || has_answers(&input) => {
                     hook_overrode = true;

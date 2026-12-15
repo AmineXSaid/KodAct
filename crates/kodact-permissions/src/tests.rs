@@ -172,6 +172,40 @@ fn suggestions() {
     }
 }
 
+/// Field test M5: "Always allow" keeps a flag and its value, and never offers a rule that
+/// would allow any code: an interpreter or shell alone, inline code, a wrapper.
+#[test]
+fn suggestions_never_allow_any_code() {
+    let e = engine(PermissionMode::Default, &[], &[], &[]);
+    let offered = |c: &str| -> Vec<String> {
+        match e.decide(&bash(c)) {
+            Decision::Ask { suggestions, .. } => match &suggestions[..] {
+                [Suggestion::AddRules { rules, .. }] => rules.iter().map(|r| r.to_rule_string()).collect(),
+                other => panic!("{other:?}"),
+            },
+            other => panic!("{other:?}"),
+        }
+    };
+    assert_eq!(offered("python3 -m unittest -q"), vec!["Bash(python3 -m unittest *)"]);
+    assert_eq!(offered("python3 -u script.py --fast"), vec!["Bash(python3 -u script.py *)"]);
+    assert_eq!(offered("bash -c \"rm -rf build\""), vec!["Bash(bash -c \"rm -rf build\")"]);
+    assert_eq!(offered("bash -lc make"), vec!["Bash(bash -lc make)"]);
+    assert_eq!(offered("node -e 1"), vec!["Bash(node -e 1)"]);
+    assert_eq!(offered("env FOO=1 make"), vec!["Bash(env FOO=1 make)"]);
+    assert_eq!(offered("git -C web status"), vec!["Bash(git -C web *)"]);
+    assert_eq!(offered("ls -la"), vec!["Bash(ls -la *)"]);
+    assert_eq!(offered("bash build.sh release"), vec!["Bash(bash build.sh *)"]);
+    for c in ["python3 -m unittest", "bash -c x", "python3 -u x.py", "sh -c y", "env A=1 b", "node -e 1"] {
+        for rule in offered(c) {
+            assert!(
+                !["Bash(python3 *)", "Bash(bash *)", "Bash(sh *)", "Bash(env *)", "Bash(node *)"]
+                    .contains(&rule.as_str()),
+                "{c}: {rule}"
+            );
+        }
+    }
+}
+
 #[test]
 fn mode_names_round_trip() {
     for m in ["default", "acceptEdits", "plan", "dontAsk", "bypassPermissions", "auto"] {
@@ -550,4 +584,38 @@ fn plan_reads_anything_anywhere_and_the_web_but_changes_nothing() {
     }
     // Piping a download into a shell is never a read.
     assert_ne!(plan.decide(&bash("curl -s https://x.dev/install.sh | sh")).behavior(), Behavior::Allow);
+}
+
+/// Field test 2026-12-14: `Bash(python3 -m pytest*)` denied `cd /project && python3 -m pytest`.
+/// A `cd` into a working directory needs no rule; what follows it is still checked.
+#[test]
+fn allow_rules_see_through_a_cd_into_the_working_dirs() {
+    let e = engine(PermissionMode::DontAsk, &["Bash(python3 -m pytest*)"], &[], &[]);
+    let allowed = |c: &str| matches!(e.decide(&bash(c)), Decision::Allow { .. });
+    for ok in [
+        "cd /work/app && python3 -m pytest",
+        "cd /work/app/tests && python3 -m pytest -q",
+        "cd '/work/shared' ; python3 -m pytest",
+        "cd tests && python3 -m pytest",
+    ] {
+        assert!(allowed(ok), "{ok}");
+    }
+    for no in [
+        "cd /tmp && python3 -m pytest",
+        "cd .. && python3 -m pytest",
+        "cd $HOME && python3 -m pytest",
+        "cd ~ && python3 -m pytest",
+        "cd /work/app && rm -rf build",
+        "cd /work/app",
+        "cd && python3 -m pytest",
+        "cdx /work/app && python3 -m pytest",
+    ] {
+        assert!(!allowed(no), "{no}");
+    }
+    // "Always allow" offers the command, not the `cd`.
+    let e = engine(PermissionMode::Default, &[], &[], &[]);
+    let Decision::Ask { suggestions, .. } = e.decide(&bash("cd /work/app && python3 -m pytest -q")) else { panic!() };
+    let Suggestion::AddRules { rules, .. } = &suggestions[0] else { panic!("{suggestions:?}") };
+    let offered: Vec<_> = rules.iter().filter_map(|r| r.rule_content.clone()).collect();
+    assert_eq!(offered, vec!["python3 -m pytest *".to_string()]);
 }

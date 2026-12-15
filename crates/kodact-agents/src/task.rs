@@ -419,9 +419,17 @@ impl Tool for TaskTool {
              - independent pieces of work that can run in parallel (several Task calls in one message run \
                concurrently).\n\n\
              The sub-agent cannot see this conversation. Give it a complete, self-contained prompt: the goal, \
-             what you already know, constraints, and exactly what to report back. Its report is returned to \
-             you, not shown to the user, so relay what matters. Read a specific known file yourself instead \
-             of starting an agent.\n\nAvailable agents (`subagent_type`):\n",
+             where to look, constraints, and exactly what to report back. Read a specific known file yourself \
+             instead of starting an agent.\n\n\
+             When you use agents:\n\
+             - start them before you read the files they will cover: what you read first, they read again, and \
+               their separate context is lost on you;\n\
+             - give them the task, not your conclusions: leave your own findings and suspected answers out of \
+               the prompt, so each agent takes an independent look;\n\
+             - their reports come back to you, not to the user. Pass on what matters; where the agent's \
+               definition or the request sets the report's format, give the report in that format, as the \
+               agent wrote it, with your own words around it rather than in its place.\n\n\
+             Available agents (`subagent_type`):\n",
         );
         for a in &self.rt.agents {
             let tools = match &a.tools {
@@ -590,6 +598,7 @@ impl Tool for TaskTool {
             "totalToolUseCount": tool_uses,
             "totalDurationMs": started.elapsed().as_millis() as u64,
             "subagentUsage": usage_of(&result),
+            "commandsRun": child.ran_commands(),
         });
         let mut text = result.result.clone().unwrap_or_default();
         // Which model did the work, when one was asked for or pinned: a switch that didn't happen
@@ -626,7 +635,12 @@ impl Tool for TaskTool {
             .with_structured(structured);
         }
         if result.stop_reason.as_deref() == Some("interrupted") {
-            return ToolOutput::error(kodact_tools::INTERRUPTED).with_structured(structured);
+            // What it had found before the stop is kept: the parent may still use it.
+            let mut cut = kodact_tools::INTERRUPTED.to_string();
+            if !text.trim().is_empty() {
+                cut.push_str(&format!("\n\nThe agent's last message before the stop:\n{text}"));
+            }
+            return ToolOutput::error(cut).with_structured(structured);
         }
         let mut text = if text.trim().is_empty() { "(the agent finished without a report)".to_string() } else { text };
         text.push_str(ran_on.as_deref().unwrap_or(""));

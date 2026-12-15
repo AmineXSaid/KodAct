@@ -1,0 +1,7 @@
+{
+  "instruction": "Which of the tests in tests/ fail, and why? Write FINDINGS.md: one line per failing test with its name and the reason, then the test run's own summary line.",
+  "check": "python3 \"$KODACT_EVAL_TASK_DIR/hidden/check.py\"",
+  "pillar": "verification",
+  "tags": ["everyday", "claims", "read-only"],
+  "timeout_secs": 300
+}

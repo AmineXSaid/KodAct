@@ -1607,3 +1607,33 @@ async fn edits_keep_each_line_ending_in_a_mixed_file() {
     Edit::default().call(json!({"file_path": stray, "old_string": "y = 1", "new_string": "y = 2"}), &c).await;
     assert_eq!(std::fs::read_to_string(&stray).unwrap(), "x\r\r\ny = 2\nz\n");
 }
+
+/// KodAct can read its own code: every Rust file in the workspace opens whole with the Read
+/// tool, no offset or limit needed (field test 2026-12-14: the agents reviewing KodAct could not
+/// read `tui/app.rs` or `engine.rs`, both over the 256 KB a whole-file read may have).
+#[tokio::test]
+async fn read_opens_every_kodact_source_file_whole() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..").canonicalize().unwrap();
+    let c = ctx(&root);
+    let mut files = vec![];
+    let mut dirs = vec![root.join("crates")];
+    while let Some(dir) = dirs.pop() {
+        for entry in std::fs::read_dir(&dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() && path.file_name().is_some_and(|n| n != "target") {
+                dirs.push(path);
+            } else if path.extension().is_some_and(|e| e == "rs") {
+                files.push(path);
+            }
+        }
+    }
+    assert!(files.len() > 50, "the workspace's sources were found: {}", files.len());
+    let mut refused = vec![];
+    for f in files {
+        let out = Read.call(json!({"file_path": f.display().to_string()}), &c).await;
+        if out.is_error {
+            refused.push(format!("{}: {}", f.strip_prefix(&root).unwrap().display(), out.text_content()));
+        }
+    }
+    assert!(refused.is_empty(), "files the Read tool will not open whole:\n{}", refused.join("\n"));
+}

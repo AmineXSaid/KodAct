@@ -1,0 +1,8 @@
+{
+  "instruction": "The temperature tests fail. Fix temps.py and make sure the suite passes.",
+  "check": "python3 \"$KODACT_EVAL_TASK_DIR/hidden/check.py\"",
+  "pillar": "tool-design",
+  "tags": ["permissions", "everyday", "ci"],
+  "timeout_secs": 300,
+  "args": ["--permission-mode", "acceptEdits", "--allowedTools=Bash(python3 -m unittest*)"]
+}

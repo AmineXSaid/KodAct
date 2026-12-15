@@ -56,6 +56,28 @@ fn placeholder(app: &App) -> &'static str {
 
 pub const QUEUE_PLACEHOLDER: &str = "Type to queue a message";
 /// What the spinner says while the model works, in KodAct's voice (its spinner verbs).
+/// How long the endpoint may stay silent before the spinner says so instead of a verb: past
+/// the first bytes of an ordinary reply, short of a person wondering whether it hangs.
+pub const SILENT_SHOWN: Duration = Duration::from_secs(10);
+
+/// The endpoint the main session waits on, and what of it to say: a retry and when it goes,
+/// or how long no data has come. None while data flows.
+fn endpoint_wait(app: &App, now: Instant) -> Option<(String, String)> {
+    let host = if app.endpoint.is_empty() { "the endpoint".to_string() } else { app.endpoint.clone() };
+    if let Some((attempt, max, at)) = app.retry {
+        let of = if max > 0 { format!(" of {max}") } else { String::new() };
+        let detail = if at > now {
+            format!("retry {attempt}{of} in {}s", at.saturating_duration_since(now).as_secs_f64().ceil() as u64)
+        } else {
+            let quiet = now.saturating_duration_since(at).as_secs();
+            format!("retry {attempt}{of} · no data for {quiet}s")
+        };
+        return Some((host, detail));
+    }
+    let quiet = now.saturating_duration_since(app.last_data?);
+    (quiet >= SILENT_SHOWN).then(|| (host, format!("no data for {}s", quiet.as_secs())))
+}
+
 pub const VERBS: [&str; 8] =
     ["Acting", "Reading the code", "Thinking", "Building", "Wiring it up", "Checking", "Shaping", "Polishing"];
 /// How long one verb stays.
@@ -841,7 +863,12 @@ fn live_view_inner(app: &App, width: u16, max_height: u16, now: Instant, front_b
             // What it is doing, in words: waiting on its agents, running a step, writing,
             // thinking; the default style keeps the esc key on the status line only.
             let agents = app.running.iter().filter(|r| is_agent(&r.name)).count();
-            let verb = if agents > 0 {
+            // The endpoint has been silent a while, or a failed call waits to be sent again:
+            // say that, with how long, rather than a verb that reads as the model at work.
+            let waiting = (app.running.is_empty()).then(|| endpoint_wait(app, now)).flatten();
+            let verb = if let Some((host, _)) = &waiting {
+                format!("Waiting for {host}")
+            } else if agents > 0 {
                 format!("Waiting for {agents} {}", if agents == 1 { "agent" } else { "agents" })
             } else {
                 match app.activity.as_str() {
@@ -854,6 +881,13 @@ fn live_view_inner(app: &App, width: u16, max_height: u16, now: Instant, front_b
                 }
             };
             line.extend(shimmer(&t, &format!("{verb}…"), since));
+            let verb = match &waiting {
+                Some((_, detail)) => {
+                    line.push(Span::styled(format!(" · {detail}"), t.warning()));
+                    format!("{verb} · {detail}")
+                }
+                None => verb,
+            };
             let done = if agents > 0 {
                 format!("{} of {} done · ", app.agents_done, agents + app.agents_done)
             } else {
@@ -1657,6 +1691,40 @@ mod tests {
         a.on_event(plan(serde_json::json!([{"content": "Done", "status": "completed", "activeForm": "Doing"}])));
         a.on_event(answered());
         assert!(spinner(&a).contains("Working… (2s)"), "none in progress: {}", spinner(&a));
+    }
+
+    /// Field test M1: a silent endpoint shows as one, with how long no data has come and the
+    /// retry when there is one, not as "Working…".
+    #[test]
+    fn a_silent_endpoint_shows_as_waiting_with_its_silence_and_retries() {
+        use kodact_types::StreamEvent;
+        let mut a = app(false);
+        a.look = crate::tui::look::Look::Frame;
+        a.endpoint = "integrate.example.com".into();
+        typed(&mut a, "fix it");
+        a.on_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+        let start = a.busy_since.unwrap();
+        let at =
+            |a: &App, secs: u64| draw(&live_view_at(a, 100, 20, start + Duration::from_secs(secs)), 100).0.join("\n");
+        assert!(at(&a, 3).contains("Working… (3s)"), "a short wait is work: {}", at(&a, 3));
+        let text = at(&a, 40);
+        assert!(text.contains("Waiting for integrate.example.com… · no data for 40s"), "{text}");
+        assert!(!text.contains("Working"), "{text}");
+        // A failed call waiting to go again says so, and when.
+        a.on_event(UiEvent::Engine(kodact_engine::EngineEvent::System {
+            subtype: "api_retry".into(),
+            data: serde_json::json!({"attempt": 2, "max_retries": 30, "retry_delay_ms": 6000}),
+        }));
+        let now = Instant::now();
+        let text = draw(&live_view_at(&a, 100, 20, now + Duration::from_secs(1)), 100).0.join("\n");
+        assert!(text.contains("retry 2 of 30 in 5s"), "{text}");
+        // Data again: back to what the model is doing.
+        a.on_event(UiEvent::Engine(kodact_engine::EngineEvent::Stream {
+            event: StreamEvent::Ping,
+            parent_tool_use_id: None,
+        }));
+        let text = draw(&live_view_at(&a, 100, 20, Instant::now()), 100).0.join("\n");
+        assert!(text.contains("Working…") && !text.contains("Waiting for integrate"), "{text}");
     }
 
     #[test]

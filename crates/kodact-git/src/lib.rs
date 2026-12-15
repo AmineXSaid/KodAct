@@ -114,6 +114,40 @@ fn is_cache(path: &str) -> bool {
         || path == ".coverage"
 }
 
+/// The working tree's files, as [`worktree_fingerprint`] sees them: every tracked or untracked,
+/// not ignored file (caches skipped), with its size and mtime. `None` outside a repository.
+pub fn worktree_files(dir: &Path) -> Option<std::collections::BTreeMap<String, FileStamp>> {
+    let root = repo_root(dir)?;
+    let files = git(&root, &["ls-files", "-z", "--cached", "--others", "--exclude-standard"])?;
+    Some(
+        files
+            .split('\0')
+            .filter(|f| !f.is_empty() && !is_cache(f))
+            .take(MAX_FINGERPRINT_FILES)
+            .map(|f| {
+                let m = std::fs::symlink_metadata(root.join(f)).ok();
+                (f.to_string(), (m.as_ref().map(|m| m.len()), m.and_then(|m| m.modified().ok())))
+            })
+            .collect(),
+    )
+}
+
+/// A file's size and mtime (`None` for a file listed but gone).
+pub type FileStamp = (Option<u64>, Option<std::time::SystemTime>);
+
+/// The paths (relative to the repository root) created, changed or deleted between two
+/// [`worktree_files`] snapshots.
+pub fn changed_between(
+    before: &std::collections::BTreeMap<String, FileStamp>,
+    after: &std::collections::BTreeMap<String, FileStamp>,
+) -> Vec<String> {
+    let mut out: Vec<String> =
+        after.iter().filter(|(f, s)| before.get(*f) != Some(*s)).map(|(f, _)| f.clone()).collect();
+    out.extend(before.keys().filter(|f| !after.contains_key(*f)).cloned());
+    out.sort();
+    out
+}
+
 /// A fingerprint of the working tree's files: the path, size and mtime of every tracked or
 /// untracked, not ignored file (caches skipped), plus the content of the `extra` files (the
 /// ones written this turn). Equal fingerprints mean no file was created, changed or deleted in

@@ -1188,6 +1188,7 @@ mod tests {
             total_cost_usd: 0.0,
             model_usage: Default::default(),
             permission_denials: vec![],
+            change_denied: false,
             errors: vec![],
             structured_output: None,
             prompt_blocked: None,

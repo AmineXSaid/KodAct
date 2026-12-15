@@ -43,6 +43,22 @@ async fn a_typed_prompt_reaches_the_model_and_its_answer_is_shown() {
     assert!(prompt_sent(&api).contains("say hello"));
 }
 
+/// A prompt typed and sent while KodAct is still starting is sent, not left in the box with a
+/// new line under it (field test 2026-12-14: the terminal turned that Enter into a line feed
+/// before the UI took the keyboard).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_prompt_typed_while_kodact_starts_is_sent_on_enter() {
+    let d = dirs();
+    let api = MockApi::start(vec![MockTurn::text("Typed ahead and answered")]).await;
+    let mut tui = Pty::spawn(&kodact_bin(), &d.cwd, &d.home, &api.url, &[], 100, 30);
+    tui.keys("say hello\r");
+    let screen =
+        tui.wait_for("Typed ahead and answered", WAIT).unwrap_or_else(|s| panic!("the prompt was not sent:\n{s}"));
+    assert!(screen.contains("say hello"), "the prompt stays on screen:\n{screen}");
+    assert_eq!(api.requests().len(), 1);
+    assert!(prompt_sent(&api).contains("say hello"));
+}
+
 /// A pasted block is one prompt: its newlines are part of it, not Enter presses. (The baseline
 /// for a paste guard: an Enter that arrives with or right after a paste.)
 #[tokio::test(flavor = "multi_thread")]
@@ -347,4 +363,53 @@ async fn terminal_setup_install_writes_the_shift_enter_binding() {
     tui.wait_for("mock api exhausted", WAIT).unwrap_or_else(|s| panic!("not sent:\n{s}"));
     let sent = prompt_sent(&api);
     assert!(sent.contains("first line\\nsecond line"), "{sent}");
+}
+
+/// Field test 2026-12-14: a reply showed `• •`, a model's own bullet glyph after a `-`. One
+/// bullet per item, whether the model writes `-`, `- •` or `•`.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_reply_with_its_own_bullet_glyphs_shows_one_bullet_per_item() {
+    let d = dirs();
+    let reply = "Done:\n\n- • fixed the parser\n• added a test\n- kept the docs";
+    let api = MockApi::start(vec![MockTurn::text(reply)]).await;
+    let mut tui = Pty::spawn(&kodact_bin(), &d.cwd, &d.home, &api.url, &[], 100, 30);
+    tui.wait_for("What shall we build?", WAIT).unwrap_or_else(|s| panic!("no front page:\n{s}"));
+    tui.keys("fix it\r");
+    let screen = tui.wait_for("kept the docs", WAIT).unwrap_or_else(|s| panic!("no answer:\n{s}"));
+    assert!(!screen.contains("• •"), "a double bullet:\n{screen}");
+    for item in ["fixed the parser", "added a test", "kept the docs"] {
+        let row = screen.lines().find(|l| l.contains(item)).unwrap();
+        assert_eq!(row.matches('•').count(), 1, "{row:?}");
+        assert!(row.trim_start().starts_with("• "), "{row:?}");
+    }
+}
+
+/// Field test 2026-12-14: startup warnings wrapped raggedly, with hard breaks inside the text.
+/// A server's error output wrapped by the server itself reads as one sentence, wrapped once at
+/// the window's width, its rows lined up under the text.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_startup_warning_reads_as_one_sentence_wrapped_once() {
+    let d = dirs();
+    std::fs::create_dir_all(d.home.join(".kodact")).unwrap();
+    std::fs::write(d.home.join(".kodact/settings.json"), r#"{"enableAllProjectMcpServers": true}"#).unwrap();
+    let script = "echo 'Error: could not start the server because the configuration\nfile was not found in \
+                  the expected place, see the docs at\nexample.com/setup for how to fix it' >&2; exit 1";
+    let mcp = serde_json::json!({"mcpServers": {"broken": {"command": "sh", "args": ["-c", script]}}});
+    std::fs::write(d.cwd.join(".mcp.json"), mcp.to_string()).unwrap();
+    let api = MockApi::start(vec![]).await;
+    let tui = Pty::spawn(&kodact_bin(), &d.cwd, &d.home, &api.url, &[], 90, 30);
+    let screen = tui.wait_for("how to fix it", WAIT).unwrap_or_else(|s| panic!("no warning:\n{s}"));
+    let rows: Vec<&str> = screen.lines().skip_while(|l| !l.contains("▲ MCP server broken")).collect();
+    let end = rows.iter().position(|l| l.contains("how to fix it")).unwrap();
+    let text = rows[..=end].iter().map(|l| l.trim()).collect::<Vec<_>>().join(" ");
+    assert!(
+        text.contains("the configuration file was not found in the expected place, see the docs at example.com/setup"),
+        "{text}"
+    );
+    assert!(!text.contains(" | "), "{text}");
+    let indent = |l: &str| l.len() - l.trim_start().len();
+    let first = indent(rows[0]) + "▲ ".chars().count();
+    for r in &rows[1..=end] {
+        assert_eq!(indent(r), first, "a row out of line with the text:\n{}", rows[..=end].join("\n"));
+    }
 }

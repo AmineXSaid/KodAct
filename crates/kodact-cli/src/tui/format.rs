@@ -15,6 +15,35 @@ pub(super) const RESULT_MARK: &str = "  └ ";
 /// Where a result's further lines start: under the text after [`RESULT_MARK`].
 pub(super) const RESULT_INDENT: &str = "    ";
 
+/// A notice's text as the rows it starts: lines that only continue the sentence before them
+/// (a hard wrap in the source, a program's error output) are joined, so the screen wraps them
+/// once at its own width. Before, each such line started a row of its own and the warning
+/// wrapped raggedly (field test 2026-12-14). Blank lines, list items, indented lines and the
+/// line after one ending in `:` still start rows.
+pub fn reflow(text: &str) -> Vec<String> {
+    let mut rows: Vec<String> = vec![];
+    let mut joinable = false;
+    for line in text.lines() {
+        let t = line.trim_end();
+        let numbered = t
+            .split_once(". ")
+            .is_some_and(|(n, _)| !n.is_empty() && n.len() < 4 && n.chars().all(|c| c.is_ascii_digit()));
+        let starts_row = t.is_empty()
+            || t.starts_with([' ', '\t'])
+            || ["- ", "* ", "• "].iter().any(|m| t.starts_with(m))
+            || numbered;
+        match rows.last_mut() {
+            Some(last) if joinable && !starts_row => {
+                last.push(' ');
+                last.push_str(t);
+            }
+            _ => rows.push(t.to_string()),
+        }
+        joinable = !t.is_empty() && !t.ends_with(':') && !t.starts_with([' ', '\t']);
+    }
+    rows
+}
+
 /// naming the model and the endpoint) and a next step with the short technical
 /// detail. `None` for anything else, which is shown as it is.
 pub fn human_api_error(text: &str, model: &str, endpoint: &str) -> Option<(String, String)> {
@@ -762,5 +791,26 @@ mod tests {
         assert!(fit_words(s, 40).chars().count() <= 40);
         assert_eq!(fit_words("abcdefghij", 6), "abcde…", "one long word is cut inside");
         assert_eq!(fit_words("short", 10), "short");
+    }
+}
+
+#[cfg(test)]
+mod reflow_tests {
+    use super::reflow;
+
+    #[test]
+    fn a_hard_wrapped_notice_becomes_one_row_and_its_structure_stays() {
+        let text = "could not read the plugin\nmanifest at the usual place\n\nTried:\n  ./plugin.json\n- one\n- two";
+        assert_eq!(
+            reflow(text),
+            [
+                "could not read the plugin manifest at the usual place",
+                "",
+                "Tried:",
+                "  ./plugin.json",
+                "- one",
+                "- two"
+            ]
+        );
     }
 }

@@ -513,8 +513,17 @@ fn list_item(raw: &str) -> Option<Item<'_>> {
     let (cols, rest) = indent_of(raw);
     let mut chars = rest.chars();
     let first = chars.next()?;
-    if matches!(first, '-' | '*' | '+') && rest[1..].starts_with(' ') {
-        let body = rest[2..].trim_start();
+    // A model writes its own bullet glyph as often as `-`: `• item` is a list item too, and
+    // `- • item` one bullet, not two (field test 2026-12-14: `• •` in a reply).
+    let glyph = matches!(first, '•' | '◦' | '▪' | '‣' | '●' | '·');
+    if (matches!(first, '-' | '*' | '+') || glyph) && rest[first.len_utf8()..].starts_with(' ') {
+        let body = rest[first.len_utf8() + 1..].trim_start();
+        let body = match body.chars().next() {
+            Some(c @ ('•' | '◦' | '▪' | '‣' | '●' | '·')) if body[c.len_utf8()..].starts_with(' ') => {
+                body[c.len_utf8() + 1..].trim_start()
+            }
+            _ => body,
+        };
         for (mark, done) in [("[ ] ", false), ("[x] ", true), ("[X] ", true)] {
             if let Some(b) = body.strip_prefix(mark) {
                 return Some(Item::Task(cols, done, b));

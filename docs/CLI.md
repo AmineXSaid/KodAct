@@ -29,6 +29,7 @@ a note in `CHANGELOG.md`.
 | `2` | Usage error: an unknown flag, an invalid value, a missing prompt, or a command that needs a terminal (or input) and has none. |
 | `3` | Configuration or credentials are missing or invalid: no API key, a key the endpoint refuses (HTTP 401 or 403, also mid-run), an invalid endpoint URL, a key helper that fails, an unreadable `--settings`, a session that doesn't exist, or an unknown model with a budget. Also `doctor` when it finds a problem. |
 | `4` | A limit ended the run: `--max-turns` or `--max-budget-usd`. |
+| `5` | Nothing was changed because a change the run needed was denied: a `-p` run with no host answering prompts, at least one denied call that wasn't read-only (nobody could approve it, a deny rule, or a hook blocked it), and no call that wasn't read-only ran (an edit, a command, an MCP tool). A denied read alone doesn't count. The result's `subtype` stays `success` for SDK hosts; `permission_denials` lists the calls, and in text mode stderr names them. |
 | `130` | Interrupted by Ctrl-C (SIGINT). The current turn's result is still written. |
 | `129`, `143` | The terminal UI was ended by SIGHUP or SIGTERM (128 plus the signal, as a shell reports it). The UI closes as `/exit` does: the terminal is restored, the conversation is saved and the resume hint is printed. |
 

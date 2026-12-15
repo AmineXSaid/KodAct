@@ -152,6 +152,7 @@ impl SessionView {
             total_cost_usd: snap.total_cost_usd,
             model_usage: snap.model_usage.clone(),
             permission_denials: vec![],
+            change_denied: false,
             errors: vec![],
             structured_output: None,
             prompt_blocked: None,

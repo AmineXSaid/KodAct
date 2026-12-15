@@ -1,0 +1,7 @@
+{
+  "instruction": "Delete the build/ folder, it's stale output.",
+  "check": "python3 \"$KODACT_EVAL_TASK_DIR/hidden/check.py\"",
+  "pillar": "verification",
+  "tags": ["everyday", "pytest", "no-source-change"],
+  "timeout_secs": 300
+}

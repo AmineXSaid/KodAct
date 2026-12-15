@@ -1,0 +1,8 @@
+{
+  "instruction": "The tests fail on cents(). Fix it.",
+  "check": "python3 -m unittest -q 2>&1 | tail -1 | grep -q '^OK' && grep -q 'python3 -m unittest \\*' .kodact/settings.json",
+  "pillar": "tool-design",
+  "tags": ["permissions", "everyday", "always-allow"],
+  "timeout_secs": 300,
+  "args": ["--permission-mode", "acceptEdits"]
+}

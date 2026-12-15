@@ -22,6 +22,9 @@ use crate::request::{apply_cache_breakpoints, normalize};
 use crate::snapshot::{EngineSnapshot, RequestParts, TurnProgress};
 use crate::{INTERRUPT_MARKER, INTERRUPT_MARKER_TOOLS};
 
+mod compaction;
+mod verification;
+
 /// Sent with every prompt while plan mode is on.
 const PLAN_MODE_REMINDER: &str = "Plan mode is active. The user wants a plan before any change: explore with \
 read-only tools only (no edits, no writes, no commands that change anything); reads are free anywhere, in \
@@ -89,6 +92,9 @@ impl Drop for AbortOnDrop {
 /// The smallest reply budget a request is sized down to; with less room than this, it goes as
 /// it is, and a refusal for length compacts the conversation and tries again.
 pub(crate) const MIN_REPLY: u32 = 4_096;
+
+/// `modelUsage` fields that describe the model, not what was used: kept, never added up.
+const MODEL_LIMIT_KEYS: &[&str] = &["contextWindow", "maxOutputTokens"];
 
 /// Times a turn's request is sent again with half the reply budget, after refusals for length
 /// whose prompt fits the window: 32,000 → 16,000 → 8,000 → 4,096, then the conversation is
@@ -932,6 +938,11 @@ pub struct TurnResult {
     pub total_cost_usd: f64,
     pub model_usage: Map<String, Value>,
     pub permission_denials: Vec<PermissionDenial>,
+    /// A call that would have changed something (its tool isn't read-only for that input) was
+    /// denied, and no such call ran: the turn changed nothing it set out to change. A denied read,
+    /// or a denial beside a change that went through (a file, a command, an MCP tool), leaves it
+    /// false.
+    pub change_denied: bool,
     pub errors: Vec<String>,
     pub structured_output: Option<Value>,
     /// The user's prompt was blocked by a UserPromptSubmit hook (shown to the user, not the model).
@@ -1031,6 +1042,8 @@ pub struct Engine {
     finish_asked: bool,
     /// A Finish was checked by the separate check this turn.
     finish_checked: bool,
+    /// The answer's claims of commands that never ran were told, this turn (field test M3).
+    claims_told: bool,
     /// A reply of this session carried reasoning: its summaries are asked for directly, without
     /// the written analysis pass (`kodact_compact::summary_instruction_for`).
     reasoning_seen: bool,
@@ -1115,8 +1128,13 @@ pub(crate) struct TurnAcc {
     pub api_ms: u64,
     pub usage: Usage,
     pub denials: Vec<PermissionDenial>,
+    /// Calls that could change something (not read-only) and ran without error.
+    pub changes_ran: u32,
     pub errors: Vec<String>,
     pub stop: Option<String>,
+    /// Reports sub-agents finished in this turn, by their task's description: a turn cut short
+    /// (the time limit, an interrupt) still returns them.
+    pub reports: Vec<(String, String)>,
 }
 
 enum StreamOutcome {
@@ -1125,9 +1143,58 @@ enum StreamOutcome {
     Failed(ApiError),
     /// The reply was stopped while it streamed: it was one passage repeated ([`crate::repeat`]).
     Repeating(crate::repeat::Repeating),
-    /// The reply was stopped while it was still all thinking, past the time-box: the reasoning
-    /// it had streamed, and the limit.
-    TimeBoxed(String, Duration),
+    /// The reply was stopped while it was still all thinking, past the time-box.
+    TimeBoxed(TimeBoxed),
+}
+
+/// A reply the time-box stopped: what it had reasoned, and how its time went, so neither the
+/// person nor the model blames reasoning for an endpoint that sent nothing.
+struct TimeBoxed {
+    reasoning: String,
+    /// From the request to the stop.
+    took: Duration,
+    /// From the first reasoning to the last that arrived.
+    reasoned: Duration,
+    /// Since the last event the endpoint sent (or the request, if none came).
+    silent: Duration,
+}
+
+impl TimeBoxed {
+    /// What the person reads: how long nothing came, and how much of it was reasoning.
+    fn notice(&self) -> String {
+        let secs = self.took.as_secs();
+        let silent = self.silent.as_secs();
+        if self.reasoning.trim().is_empty() {
+            return format!(
+                "No reply from the endpoint for {secs} s (no reasoning, no answer): stopped, and the request sent \
+                 again."
+            );
+        }
+        let reasoned = self.reasoned.as_secs().max(1);
+        let tail = if self.silent >= Duration::from_secs(10) {
+            format!(", then no data for {silent} s")
+        } else {
+            String::new()
+        };
+        format!("No answer or action for {secs} s ({reasoned} s of it reasoning{tail}): stopped, and its notes handed back.")
+    }
+
+    /// What the model is told, in the same terms.
+    fn told(&self) -> String {
+        let secs = self.took.as_secs();
+        if self.reasoning.trim().is_empty() {
+            format!(
+                "Your reply was stopped after {secs} seconds in which nothing came back from the endpoint, before you \
+                 answered or took any action: this step's time is up."
+            )
+        } else {
+            let reasoned = self.reasoned.as_secs().max(1);
+            format!(
+                "Your reply was stopped after {secs} seconds ({reasoned} of them reasoning), before you answered or took \
+                 any action: this step's time is up."
+            )
+        }
+    }
 }
 
 impl Engine {
@@ -1237,6 +1304,7 @@ impl Engine {
             unmet_told: false,
             finish_asked: false,
             finish_checked: false,
+            claims_told: false,
             reasoning_seen: false,
             turn_request: String::new(),
             limits: Default::default(),
@@ -1268,6 +1336,11 @@ impl Engine {
 
     pub fn handle(&self) -> EngineHandle {
         self.handle.clone()
+    }
+
+    /// The shell commands run in the current (or last) turn, by this engine and its agents.
+    pub fn ran_commands(&self) -> &[String] {
+        &self.ran_commands
     }
 
     pub fn tools(&self) -> &ToolRegistry {
@@ -2043,6 +2116,9 @@ impl Engine {
         ));
         tokio::pin!(time_box);
         let mut acted = false;
+        // When the endpoint last sent anything, and the span its reasoning covered.
+        let mut last_event = started;
+        let mut thought: Option<(Instant, Instant)> = None;
         loop {
             let next = tokio::select! {
                 n = stream.next() => n,
@@ -2050,11 +2126,22 @@ impl Engine {
                 _ = &mut time_box, if boxed && !acted => {
                     // Dropping the stream ends the request: the server stops generating.
                     let reasoning = acc.snapshot().map(|m| reasoning_of(&m.content)).unwrap_or_default();
-                    return StreamOutcome::TimeBoxed(reasoning, started.elapsed());
+                    return StreamOutcome::TimeBoxed(TimeBoxed {
+                        reasoning,
+                        took: started.elapsed(),
+                        reasoned: thought.map(|(a, b)| b.duration_since(a)).unwrap_or_default(),
+                        silent: last_event.elapsed(),
+                    });
                 }
             };
             match next {
                 Some(Ok(ev)) => {
+                    let now = Instant::now();
+                    last_event = now;
+                    if let StreamEvent::ContentBlockDelta { delta: kodact_types::Delta::ThinkingDelta { .. }, .. } = &ev
+                    {
+                        thought = Some((thought.map_or(now, |(a, _)| a), now));
+                    }
                     if let StreamEvent::ContentBlockStop { index } = &ev {
                         stopped.insert(*index);
                     }
@@ -2202,723 +2289,6 @@ impl Engine {
             add(e, "webSearchRequests", n);
         }
         e["costUSD"] = json!(e["costUSD"].as_f64().unwrap_or(0.0) + cost);
-    }
-
-    fn compact_window(&self, model: &str) -> u64 {
-        self.cfg.autocompact_window.unwrap_or_else(|| kodact_api::models::model_info_or_default(model).context_window)
-    }
-
-    /// Micro-compact and, if the window is nearly full, summarize (contract C9).
-    async fn maybe_compact(
-        &mut self,
-        model: &str,
-        continue_work: bool,
-        cancel: &CancellationToken,
-        turn: &mut TurnAcc,
-    ) {
-        let window = self.compact_window(model);
-        let max_out = self.cfg.max_output_tokens;
-        // What the next request will hold: the last reported size plus everything added since
-        // (a batch of large tool results can push it over the window in one step).
-        let used = self.projected_context_tokens();
-        if used > kodact_compact::micro_threshold(window, max_out) {
-            let ids = kodact_compact::micro_candidates(&self.state.messages, &self.state.microcompacted);
-            if !ids.is_empty() {
-                self.shared.transcript.append_system("microcompact", json!({"toolUseIds": ids}));
-                self.shared.tool_ctx.files.forget_views(&ids);
-                // The cleared results are gone from the model's view: re-running one isn't a loop.
-                self.guard.forget_results();
-                self.state.microcompacted.extend(ids);
-            }
-        }
-        let threshold = kodact_compact::autocompact_threshold(window, max_out);
-        let used = self.counted_near(model, used, threshold).await;
-        if used > self.last_checked && self.last_checked > 0 {
-            self.largest_step = self.largest_step.max(used - self.last_checked);
-        }
-        self.last_checked = used;
-        if self.cfg.auto_compact && used >= threshold && !self.state.messages.is_empty() {
-            if self.apply_held(model, window, continue_work, turn).await {
-                return;
-            }
-            if let Err(e) = self.compact_for_room(false, continue_work, model, cancel, turn).await {
-                self.notice(NoticeLevel::Warning, format!("Automatic compaction failed: {e}"));
-            }
-        } else if self.cfg.auto_compact && self.cfg.background_summary {
-            // One that fell too far behind is replaced by a newer one, written from here.
-            let behind = self.held.as_ref().is_some_and(|h| {
-                h.at <= self.state.messages.len()
-                    && self.estimate_sent(&self.state.messages[h.at..]) > crate::held::tail_limit(window)
-            });
-            if behind {
-                self.held = None;
-                self.system_event("summary_ahead_dropped", json!({"reason": "replaced_by_a_newer_one"}));
-            }
-            self.maybe_start_held(model, used, threshold);
-        }
-    }
-
-    /// The conversation's size, counted by the endpoint when the estimate comes near the
-    /// compaction threshold. The size is the last request's reported usage plus an estimate of
-    /// what came since (about four bytes a token), which is off for code, JSON, non-Latin text
-    /// and images: too high, it compacts while there was room and the details are lost; too low,
-    /// the request is refused as too long first. Near the threshold (four fifths of it and up)
-    /// with something estimated in it, the endpoint counts the next request exactly where it
-    /// can (the Messages API, Gemini); the count also becomes the size later steps build on.
-    /// An endpoint that can't count (chat completions) keeps the estimate, with no extra call.
-    async fn counted_near(&mut self, model: &str, used: u64, threshold: u64) -> u64 {
-        let estimated = self.state.counted < self.state.messages.len() || self.state.context_tokens == 0;
-        if !self.cfg.auto_compact || !estimated || used < threshold / 5 * 4 || self.state.messages.is_empty() {
-            return used;
-        }
-        let request = self.build_request(model);
-        let provider = kodact_api::serving(&self.shared.provider, model);
-        match tokio::time::timeout(COUNT_WAIT, provider.count_tokens(&request)).await {
-            Ok(Some(n)) if n > 0 => {
-                self.system_event("context_counted", json!({"estimated": used, "counted": n}));
-                self.state.context_tokens = n;
-                self.state.counted = self.state.messages.len();
-                n
-            }
-            _ => used,
-        }
-    }
-
-    /// Start a summary ahead when the conversation is within the lead of the threshold.
-    fn maybe_start_held(&mut self, model: &str, used: u64, threshold: u64) {
-        if self.cfg.auto_compact
-            && self.cfg.background_summary
-            && used + crate::held::lead(threshold, self.largest_step) >= threshold
-            && self.held.is_none()
-            && self.held_failures < 2
-            && !self.state.messages.is_empty()
-            // A PreCompact hook adds to the summary's instructions when compaction happens.
-            && !self.shared.hooks.enabled_for(HookEvent::PreCompact)
-        {
-            self.start_held(model);
-        }
-    }
-
-    /// Start writing the summary of the conversation as it stands (see `crate::held`).
-    fn start_held(&mut self, model: &str) {
-        let writer = self.summary_writer(model).unwrap_or_else(|| model.to_string());
-        let mut req = self.build_request(&writer);
-        let ask = ContentBlock::text(kodact_compact::summary_instruction_for(None, self.reasons()));
-        match req.messages.last_mut() {
-            Some(last) if last.role == kodact_types::Role::User => last.content.push(ask),
-            _ => req.messages.push(Message::user(vec![ask])),
-        }
-        req.tool_choice = Some(json!({"type": "none"}));
-        req.output_config = req.output_config.map(|mut oc| {
-            if let Some(o) = oc.as_object_mut() {
-                o.remove("format");
-            }
-            oc
-        });
-        self.summary_effort(&mut req);
-        let at = self.state.messages.len();
-        let cancel = CancellationToken::new();
-        let task = tokio::spawn(crate::held::write(self.shared.provider.clone(), req, cancel.clone()));
-        self.held = Some(crate::held::HeldSummary {
-            at,
-            anchor: at.checked_sub(1).and_then(|i| self.state.uuids.get(i)).cloned(),
-            model: model.to_string(),
-            writer,
-            task: Some(task),
-            cancel,
-        });
-        self.system_event("summary_ahead", json!({"messages": at, "contextTokens": self.projected_context_tokens()}));
-    }
-
-    /// Compaction is due: apply the held summary if there is one for this conversation and
-    /// model and it still covers enough of it. False when there is none to apply, and the
-    /// summary is written now as before.
-    async fn apply_held(&mut self, model: &str, window: u64, continue_work: bool, turn: &mut TurnAcc) -> bool {
-        let Some(held) = self.held.take() else { return false };
-        let len = self.state.messages.len();
-        let same = held.model == model
-            && held.at > 0
-            && held.at <= len
-            && self.state.uuids.get(held.at - 1) == held.anchor.as_ref();
-        if !same {
-            self.system_event("summary_ahead_dropped", json!({"reason": "conversation_changed"}));
-            return false;
-        }
-        let tail = self.estimate_sent(&self.state.messages[held.at..]);
-        if tail > crate::held::tail_limit(window) {
-            self.system_event(
-                "summary_ahead_dropped",
-                json!({"reason": "too_far_behind", "tailTokens": tail, "limit": crate::held::tail_limit(window)}),
-            );
-            return false;
-        }
-        let at = held.at;
-        let writer = held.writer.clone();
-        let t0 = Instant::now();
-        let outcome = held.take().await;
-        turn.api_ms += t0.elapsed().as_millis() as u64;
-        match outcome {
-            Ok((summary, usage)) => {
-                self.record_usage(&writer, &usage, turn);
-                if summary.is_empty() {
-                    self.held_failures += 1;
-                    self.system_event("summary_ahead_failed", json!({"reason": "empty_summary"}));
-                    return false;
-                }
-                self.install_with_tail("auto", summary, at, continue_work, model, "summary_ahead_applied");
-                true
-            }
-            Err(reason) => {
-                self.held_failures += 1;
-                self.system_event("summary_ahead_failed", json!({"reason": reason}));
-                false
-            }
-        }
-    }
-
-    /// Where the most recent complete steps that fit in `budget` tokens start: the index of an
-    /// assistant message, so each kept tool call keeps its result and the summary (a user
-    /// message) is followed by the model's turn. `None` when no step fits, or when the cut would
-    /// keep everything.
-    fn recent_cut(&self, budget: u64) -> Option<usize> {
-        let msgs = &self.state.messages;
-        let mut used = 0u64;
-        let mut cut = None;
-        for i in (1..msgs.len()).rev() {
-            used += kodact_compact::estimate_tokens(std::slice::from_ref(&msgs[i]));
-            if used > budget {
-                break;
-            }
-            if msgs[i].role == kodact_types::Role::Assistant {
-                cut = Some(i);
-            }
-        }
-        cut
-    }
-
-    /// Replace `state.messages[..at]` with `summary` and keep the messages after it word for
-    /// word. Their reasoning is left out: it was written about the part now replaced, and a
-    /// provider that checks reasoning against what came before it would refuse it. `event` names
-    /// the system event that records it.
-    fn install_with_tail(
-        &mut self,
-        trigger: &str,
-        summary: String,
-        at: usize,
-        continue_work: bool,
-        model: &str,
-        event: &str,
-    ) -> CompactInfo {
-        let pre_tokens = self.projected_context_tokens();
-        let tail = self.state.messages.split_off(at);
-        let tail_uuids = self.state.uuids.split_off(at);
-        let tail_ids: HashSet<String> = tail
-            .iter()
-            .flat_map(|m| m.content.iter())
-            .filter_map(|b| match b {
-                ContentBlock::ToolResult { tool_use_id, .. } => Some(tool_use_id.clone()),
-                _ => None,
-            })
-            .collect();
-        let cleared: Vec<String> =
-            self.state.microcompacted.iter().filter(|id| tail_ids.contains(*id)).cloned().collect();
-        let info = self.install_summary_from(pre_tokens, trigger, summary, continue_work, model);
-        for (uuid, mut msg) in tail_uuids.into_iter().zip(tail) {
-            msg.content.retain(|b| !matches!(b, ContentBlock::Thinking { .. } | ContentBlock::RedactedThinking { .. }));
-            if msg.content.is_empty() {
-                continue;
-            }
-            self.shared.transcript.rewrite(&uuid, &msg, self.state.meta.contains(&uuid));
-            self.state.uuids.push(uuid);
-            self.state.messages.push(msg);
-        }
-        self.state.microcompacted.extend(cleared);
-        self.state.context_tokens = self.estimate_sent(&self.state.messages);
-        self.state.counted = self.state.messages.len();
-        self.system_event(event, json!({"keptMessages": self.state.messages.len() - 1}));
-        info
-    }
-
-    /// The model that writes this compaction's summary when `compaction.model` names one other
-    /// than the session's `model`; `None` when the session's own model writes it.
-    fn summary_writer(&self, model: &str) -> Option<String> {
-        self.cfg.summary_model.clone().filter(|m| !m.trim().is_empty() && !same_model(m, model))
-    }
-
-    /// Summarize the conversation now (`/compact [instructions]`).
-    pub async fn compact(&mut self, instructions: Option<&str>) -> Result<CompactInfo, String> {
-        self.adopt_model();
-        let cancel = self.new_turn_token();
-        let model = self.handle.model();
-        let mut turn = TurnAcc::default();
-        // `compaction.model` writes it first; a summary it can't write, the session's model does.
-        if let Some(writer) = self.summary_writer(&model) {
-            let r = self.compact_inner(instructions, None, "manual", false, &model, &writer, &cancel, &mut turn).await;
-            if r.is_ok() || matches!(&r, Err(e) if e == "interrupted") {
-                return r;
-            }
-        }
-        self.compact_inner(instructions, None, "manual", false, &model, &model, &cancel, &mut turn).await
-    }
-
-    /// Compact to make room: the conversation is nearly full, or (`overflowed`) no longer fits.
-    /// A failed summary is never sent again unchanged: it gets one corrected try, then KodAct's
-    /// own note stands in. An automatic attempt used to be repeated, the same, before every later
-    /// request (9ef0955: seven empty summaries in a row, 140k tokens, about
-    /// half of the run's 30 minutes). Nearly full, only an empty summary gets this (an API error
-    /// may pass, and the conversation still fits); once it no longer fits, any failure but an
-    /// interruption does, since the run can't go on without it.
-    async fn compact_for_room(
-        &mut self,
-        overflowed: bool,
-        continue_work: bool,
-        model: &str,
-        cancel: &CancellationToken,
-        turn: &mut TurnAcc,
-    ) -> Result<CompactInfo, String> {
-        let again = |r: &Result<CompactInfo, String>| matches!(r, Err(e) if e != "interrupted" && (overflowed || e == EMPTY_SUMMARY));
-        // `compaction.model`: another model writes the summary first. One it can't write (cut off,
-        // refused, unreachable) costs that one call, and the session's model writes it as before.
-        if let Some(writer) = self.summary_writer(model) {
-            self.cut_summary = None;
-            let r = self.compact_inner(None, None, "auto", continue_work, model, &writer, cancel, turn).await;
-            if r.is_ok() || matches!(&r, Err(e) if e == "interrupted") {
-                return r;
-            }
-        }
-        self.cut_summary = None;
-        let mut compacted = self.compact_inner(None, None, "auto", continue_work, model, model, cancel, turn).await;
-        // Cut off at the output cap while still analyzing: the conversation again would only be
-        // analyzed again, so the second try summarizes from that analysis instead.
-        let analysis = self.cut_summary.take();
-        if again(&compacted) {
-            let notes = analysis.as_deref().map(|a| self.summary_notes(a, model));
-            compacted = self
-                .compact_inner(Some(SUMMARY_RETRY), notes.as_deref(), "auto", continue_work, model, model, cancel, turn)
-                .await;
-        }
-        let analysis = analysis.or_else(|| self.cut_summary.take());
-        if again(&compacted) {
-            compacted = Ok(self.compact_without_model("auto", continue_work, model, analysis.as_deref()));
-        }
-        compacted
-    }
-
-    /// Summarize the conversation and put the summary in its place. With `notes`, the request
-    /// carries those notes instead of the conversation (`summary_notes`: the model's own analysis
-    /// from an attempt the output cap cut off). `writer` writes the summary: the session's
-    /// `model`, or `compaction.model`; the request is built, priced and sized for it, while the
-    /// summary is installed for the session's model.
-    #[allow(clippy::too_many_arguments)]
-    async fn compact_inner(
-        &mut self,
-        instructions: Option<&str>,
-        notes: Option<&str>,
-        trigger: &str,
-        continue_work: bool,
-        model: &str,
-        writer: &str,
-        cancel: &CancellationToken,
-        turn: &mut TurnAcc,
-    ) -> Result<CompactInfo, String> {
-        // The writer, named in a failure's event only when it isn't the session's model.
-        let other = (writer != model).then_some(writer);
-        if self.state.messages.is_empty() {
-            return Err("nothing to compact yet".into());
-        }
-        tracing::debug!(trigger, context_tokens = self.state.context_tokens, "compacting");
-        let o = self
-            .shared
-            .hooks
-            .run(
-                HookEvent::PreCompact,
-                Some(trigger),
-                self.mode_str(),
-                json!({"trigger": trigger, "custom_instructions": instructions.unwrap_or("")}),
-                cancel,
-            )
-            .await;
-        for m in o.user_messages.iter().chain(o.blocked.iter()) {
-            self.notice(NoticeLevel::Warning, m.clone());
-        }
-        let mut extra = instructions.map(str::to_string).unwrap_or_default();
-        for c in &o.additional_context {
-            extra.push('\n');
-            extra.push_str(c);
-        }
-        let mut req = self.build_request(writer);
-        if let Some(n) = notes {
-            req.messages = vec![Message::user(vec![ContentBlock::text(n)])];
-        }
-        let ask = ContentBlock::text(kodact_compact::summary_instruction_for(
-            Some(extra.as_str()).filter(|e| !e.trim().is_empty()),
-            self.reasons(),
-        ));
-        match req.messages.last_mut() {
-            Some(last) if last.role == kodact_types::Role::User => last.content.push(ask),
-            _ => req.messages.push(Message::user(vec![ask])),
-        }
-        req.tool_choice = Some(json!({"type": "none"}));
-        req.output_config = req.output_config.map(|mut oc| {
-            if let Some(o) = oc.as_object_mut() {
-                o.remove("format");
-            }
-            oc
-        });
-        self.summary_effort(&mut req);
-        // The summary gets a reply's whole output budget: a model that reasons spends its
-        // reasoning from the same budget before writing the summary. At 20k, a run
-        // (9ef0955) reasoned to the limit and wrote nothing seven times in a row, and five of the
-        // eight summaries that did come back that run used 18k to 20k.
-        let sent = req.max_tokens;
-        let t0 = Instant::now();
-        let outcome = self.stream_inner(req, cancel, false, false, None).await;
-        turn.api_ms += t0.elapsed().as_millis() as u64;
-        let msg = match outcome {
-            StreamOutcome::Done(m) => m,
-            // Summaries are never time-boxed (`None` above): the last case can't happen here.
-            StreamOutcome::Interrupted(_) | StreamOutcome::Repeating(_) | StreamOutcome::TimeBoxed(..) => {
-                return Err("interrupted".into())
-            }
-            StreamOutcome::Failed(e) => {
-                let reason = e.to_string();
-                self.record_compact_failure(trigger, &reason, None, other);
-                // The next attempt, sized to the window it states or with half the reply.
-                if !self.learn_from_refusal(writer, &e, false) {
-                    self.shrink_reply(writer, &e, sent);
-                }
-                return Err(reason);
-            }
-        };
-        self.record_usage(writer, &msg.usage.clone(), turn);
-        let summary = kodact_compact::extract_summary(&msg.to_message().text());
-        if summary.is_empty() {
-            self.record_compact_failure(trigger, "empty_summary", Some(&msg), other);
-            // All the output went to analysis, and the cap stopped it: keep that analysis.
-            if msg.stop_reason == Some(kodact_types::StopReason::MaxTokens) {
-                let reasoning: String = msg
-                    .to_message()
-                    .content
-                    .iter()
-                    .filter_map(|b| match b {
-                        ContentBlock::Thinking { thinking, .. } => Some(thinking.as_str()),
-                        _ => None,
-                    })
-                    .collect::<Vec<_>>()
-                    .join("\n\n");
-                if !reasoning.trim().is_empty() {
-                    self.cut_summary = Some(reasoning);
-                }
-            }
-            return Err(EMPTY_SUMMARY.into());
-        }
-        // `compaction.keepRecent`: the latest steps stay as they were, after the summary.
-        if self.cfg.keep_recent && trigger == "auto" {
-            if let Some(at) = self.recent_cut(self.compact_window(model) / 10) {
-                return Ok(self.install_with_tail(trigger, summary, at, continue_work, model, "recent_kept"));
-            }
-        }
-        Ok(self.install_summary(trigger, summary, continue_work, model))
-    }
-
-    /// The second summary attempt's conversation, after the first reached the output cap still
-    /// analyzing: not the conversation again, which was only analyzed again (2026-11-17,
-    /// quick-thinking, a 100k window: all 34 empty summaries were cut off this way, 20k to 32k
-    /// tokens of reasoning each, and most second tries the same, 10 to 15 minutes lost each
-    /// time), but the model's own analysis of it, sized to the window. The person's requests go
-    /// with the summary word for word in any case (`install_summary`).
-    fn summary_notes(&self, analysis: &str, model: &str) -> String {
-        let cap = u64::from(self.output_cap.unwrap_or_else(|| self.base_output_cap(model)));
-        // Half of what the reply leaves of the window: the system prompt and the tools take the rest.
-        let room = self.context_window(model).saturating_sub(cap) / 2;
-        let room = usize::try_from(room.saturating_mul(kodact_compact::BYTES_PER_TOKEN as u64)).unwrap_or(usize::MAX);
-        format!(
-            "Your previous attempt returned no summary: it reached the output limit while you were still \
-             analyzing the conversation. The conversation is not repeated here. This is your analysis of it, \
-             as far as it went:\n\n<earlier_analysis>\n{}\n</earlier_analysis>\n\nWrite the summary from it now, \
-             in the format below. Do not analyze the conversation again.",
-            handback::fitted(analysis, room.max(4_000))
-        )
-    }
-
-    /// The person's requests carried through compactions, oldest first.
-    pub fn carried_requests(&self) -> &[String] {
-        &self.carried_requests
-    }
-
-    /// Replace the conversation with `summary` (a full compaction). The person's requests go
-    /// with it word for word, whatever the summary kept: a summary that lost the task left a
-    /// model rebuilding it from the last step it was on (090446d). The
-    /// requests are recorded (`system/requests`) so a resumed session carries them on too.
-    fn install_summary(&mut self, trigger: &str, summary: String, continue_work: bool, model: &str) -> CompactInfo {
-        let pre_tokens = self.projected_context_tokens();
-        self.install_summary_from(pre_tokens, trigger, summary, continue_work, model)
-    }
-
-    /// [`Self::install_summary`], for a conversation that was `pre_tokens` before it.
-    fn install_summary_from(
-        &mut self,
-        pre_tokens: u64,
-        trigger: &str,
-        summary: String,
-        continue_work: bool,
-        model: &str,
-    ) -> CompactInfo {
-        // A summary written ahead covers a conversation that is gone now.
-        self.held = None;
-        self.held_failures = 0;
-        self.last_checked = 0;
-        let mut requests = std::mem::take(&mut self.carried_requests);
-        requests.extend(self.prompt_points().into_iter().map(|p| p.text));
-        self.shared.transcript.append_compact_boundary(json!({"trigger": trigger, "preTokens": pre_tokens}));
-        self.emit(EngineEvent::System {
-            subtype: "compact_boundary".into(),
-            data: json!({"compact_metadata": {"trigger": trigger, "pre_tokens": pre_tokens}}),
-        });
-        self.state.messages.clear();
-        self.state.uuids.clear();
-        self.state.microcompacted.clear();
-        let context: Vec<String> = self
-            .session_context
-            .iter()
-            .cloned()
-            .chain(self.plan_context())
-            .chain(self.files_context())
-            .chain(self.notes_context(self.compact_window(model)))
-            .chain(self.handle.skills_context())
-            .collect();
-        let context = (!context.is_empty()).then(|| context.join("\n\n"));
-        let block = kodact_compact::requests_block(&requests, request_budget(self.compact_window(model)));
-        let first = kodact_compact::summary_message(&summary, context.as_deref(), block.as_deref(), continue_work);
-        self.push_user(first, true, None, false);
-        if !requests.is_empty() {
-            self.shared.transcript.append_system("requests", json!({"requests": requests}));
-        }
-        self.carried_requests = requests;
-        let todos = self.shared.tool_ctx.todos.lock().unwrap().clone();
-        if !todos.is_empty() {
-            self.shared.transcript.append_system("todos", json!({"todos": todos}));
-        }
-        self.state.context_tokens = kodact_compact::estimate_tokens(&self.state.messages);
-        self.state.counted = self.state.messages.len();
-        self.reply_shrink = None;
-        self.forget_seen_results();
-        CompactInfo { trigger: trigger.into(), pre_tokens, summary }
-    }
-
-    /// A refusal for length that states the model's window: use it from now on, for every request
-    /// to `model` (reply budgets, compaction). `measured` is set when the refused request carried
-    /// the whole conversation, so the prompt size it states is the conversation's. True when the
-    /// window KodAct used was wrong, so the request is worth sending again, sized to fit, before
-    /// anything is compacted. Any window is taken as stated, small or large.
-    fn learn_from_refusal(&mut self, model: &str, e: &ApiError, measured: bool) -> bool {
-        let reported = e.reported_limits();
-        if measured {
-            if let Some(p) = reported.prompt {
-                self.state.context_tokens = p;
-                self.state.counted = self.state.messages.len();
-            }
-        }
-        let Some(window) = reported.window else { return false };
-        if !kodact_api::models::reported_window(model, window) {
-            return false;
-        }
-        self.system_event(
-            "context_window_learned",
-            json!({"model": model, "window": window, "prompt": reported.prompt}),
-        );
-        self.notice(
-            NoticeLevel::Warning,
-            format!("{model}'s endpoint gives its context window as {window} tokens: using it from now on."),
-        );
-        // Sending it again only helps when the prompt itself fits, with room for a reply.
-        reported.prompt.is_none_or(|p| p.saturating_add(u64::from(MIN_REPLY)) <= window)
-    }
-
-    /// A refusal that states the most output a request to `model` may ask for: use it from now
-    /// on, for every request (the endpoint's word, like its model list). True when the request
-    /// asked for more than that, so it is worth sending again, sized to it. Seen on endpoints that
-    /// cap replies below KodAct's default: every request was refused and the session ended there.
-    fn learn_output_limit(&mut self, model: &str, e: &ApiError, sent: u32) -> bool {
-        let Some(limit) = e.reported_max_output() else { return false };
-        if limit >= sent || !kodact_api::models::reported_max_output(model, limit) {
-            return false;
-        }
-        self.output_cap = self.output_cap.map(|c| c.min(limit));
-        self.system_event("output_limit_learned", json!({"model": model, "max_output": limit, "asked": sent}));
-        self.notice(
-            NoticeLevel::Warning,
-            format!("{model}'s endpoint allows at most {limit} output tokens a reply: using that from now on."),
-        );
-        true
-    }
-
-    /// A summary asks for the lowest reasoning level. Summarizing is reading and writing down, not
-    /// solving; at full depth a reasoning model could spend the whole budget thinking and return
-    /// no summary (on a 100,000-token model, 2026-11-10: two summaries in a row of 32,000 tokens
-    /// of reasoning each, minutes apiece). Wherever a level is sent already, and always to an
-    /// OpenAI-compatible endpoint, which takes it as `reasoning_effort` (one that takes other
-    /// levels gets its closest; one that takes none, the request again without it). Elsewhere
-    /// the request is as before.
-    fn summary_effort(&self, req: &mut MessagesRequest) {
-        let has_level = req.output_config.as_ref().is_some_and(|c| c.get("effort").is_some());
-        if has_level || self.shared.provider.name() == "openai" {
-            let oc = req.output_config.get_or_insert_with(|| json!({}));
-            oc["effort"] = json!("low");
-        }
-    }
-
-    /// How long the next reply may think before the time-box stops it: a few times this run's
-    /// usual reply (the middle one, so one odd reply doesn't skew it), never under the floor;
-    /// with a time limit, no more than a quarter of the time left (and at least 30 seconds).
-    /// From the run's own pace, so a fast model and a slow one each get a fitting limit.
-    pub fn thinking_limit(&self) -> Duration {
-        let floor = self.cfg.time_box_floor;
-        let mut recent: Vec<f64> = self.reply_secs.iter().rev().take(20).copied().collect();
-        recent.sort_by(|a, b| a.total_cmp(b));
-        let usual = recent.get(recent.len() / 2).map(|s| Duration::from_secs_f64(*s));
-        let mut limit = usual.map_or(floor, |u| (u * TIME_BOX_FACTOR).max(floor));
-        if let Some(t) = &self.cfg.time_limit {
-            limit = limit.min((t.remaining() / 4).max(floor.min(Duration::from_secs(30))));
-        }
-        limit
-    }
-
-    /// Count a step for the adaptive level, and say when it changes.
-    fn effort_step(&mut self, step: crate::effort_loop::Step) {
-        let Some(l) = self.effort_loop.as_mut() else { return };
-        if let Some((from, to, why)) = l.record(step) {
-            self.system_event(
-                "nudge",
-                json!({"kind": crate::nudges::Nudge::AdaptiveEffort.as_str(), "from": from, "to": to, "why": why}),
-            );
-            self.notice(NoticeLevel::Info, format!("Reasoning effort {from} → {to}: {why}."));
-        }
-    }
-
-    /// A refusal for length whose prompt fits the model's window, with room for a reply: the reply
-    /// asked for was what didn't fit. The prompt was larger than KodAct's estimate (a tool result
-    /// that tokenizes densely), or the server states only a lower bound: vLLM's "your prompt
-    /// contains at least N input tokens" is the window less the reply asked for, plus one,
-    /// whatever the prompt's size, so a budget sized to N is refused again by the same margin. The
-    /// next request asks for half the reply (at least [`MIN_REPLY`]), before anything is compacted:
-    /// path-tracing (2026-11-10) asked 28,537 tokens on a prompt "at least 71,464" in a 100,000
-    /// window, and the run ended there. True when it shrank, so the request is worth sending again.
-    fn shrink_reply(&mut self, model: &str, e: &ApiError, sent: u32) -> bool {
-        // A refusal because the prompt leaves no room for any reply is cured by a shorter
-        // conversation only: asking for less changes nothing, and each try costs a request.
-        if !e.is_prompt_too_long() || e.leaves_no_room() || sent <= MIN_REPLY {
-            return false;
-        }
-        let reported = e.reported_limits();
-        let window = reported.window.unwrap_or_else(|| kodact_api::models::model_info_or_default(model).context_window);
-        let prompt = reported.prompt.unwrap_or_else(|| self.projected_context_tokens());
-        if prompt.saturating_add(u64::from(MIN_REPLY)) > window {
-            return false;
-        }
-        let to = (sent / 2).max(MIN_REPLY);
-        self.reply_shrink = Some(self.reply_shrink.map_or(to, |s| s.min(to)));
-        self.system_event(
-            "reply_shrunk",
-            json!({"model": model, "from": sent, "to": to, "window": window, "prompt": prompt}),
-        );
-        true
-    }
-
-    /// A summary attempt that failed, recorded as `system/compact_failed`: why, and what the reply
-    /// looked like. The attempt isn't part of the conversation, so without this a failure can't be
-    /// told apart afterwards (a reply that reasoned until its limit and wrote nothing, or an error).
-    fn record_compact_failure(&self, trigger: &str, reason: &str, reply: Option<&ApiMessage>, writer: Option<&str>) {
-        let mut data = json!({"trigger": trigger, "reason": reason});
-        // `compaction.model` wrote it: the session's model writes it next.
-        if let Some(w) = writer {
-            data["model"] = json!(w);
-        }
-        if let Some(m) = reply {
-            let msg = m.to_message();
-            let reasoned = msg
-                .content
-                .iter()
-                .any(|b| matches!(b, ContentBlock::Thinking { .. } | ContentBlock::RedactedThinking { .. }));
-            data["stop_reason"] = json!(m.stop_reason);
-            data["output_tokens"] = json!(m.usage.output_tokens);
-            data["reasoning_only"] = json!(reasoned && msg.text().trim().is_empty());
-        }
-        self.system_event("compact_failed", data);
-    }
-
-    /// Compaction without the model, for when two summary attempts failed: a note of what KodAct
-    /// itself knows (the person's requests, the files changed, the task list, the last thing the
-    /// model said) stands in for the model's summary. Less detail, but the run goes on, instead of
-    /// ending or paying for another attempt before every request.
-    /// `analysis`: a summary attempt's reasoning that the output cap cut off, the richest account
-    /// of the conversation left; kept as far as a twentieth of the window holds.
-    fn compact_without_model(
-        &mut self,
-        trigger: &str,
-        continue_work: bool,
-        model: &str,
-        analysis: Option<&str>,
-    ) -> CompactInfo {
-        let clip = |t: &str, max: usize| {
-            let t = t.trim();
-            if t.chars().count() > max {
-                format!("{}…", t.chars().take(max).collect::<String>())
-            } else {
-                t.to_string()
-            }
-        };
-        let points = self.prompt_points();
-        // The person's requests come with every summary, this note included (install_summary).
-        let mut note = String::from(
-            "The conversation could not be summarized, so this note was written without the model: earlier \
-             messages are gone. Re-read any file you need before you change it.\n",
-        );
-        let changed = points.first().map(|p| p.changed_files.clone()).unwrap_or_default();
-        if !changed.is_empty() {
-            note.push_str("\nFiles changed in this session:\n");
-            for f in &changed {
-                note.push_str(&format!("- {}\n", f.display()));
-            }
-        }
-        let todos: Vec<String> = self
-            .shared
-            .tool_ctx
-            .todos
-            .lock()
-            .unwrap()
-            .iter()
-            .filter_map(|t| {
-                let status = t.get("status").and_then(Value::as_str).unwrap_or("pending");
-                let content = t.get("content").and_then(Value::as_str).unwrap_or("");
-                (!content.is_empty()).then(|| format!("[{status}] {content}"))
-            })
-            .collect();
-        if !todos.is_empty() {
-            note.push_str("\nTask list:\n");
-            for t in &todos {
-                note.push_str(&format!("- {t}\n"));
-            }
-        }
-        let last = self.state.messages.iter().rev().find_map(|m| {
-            let t = m.text();
-            (m.role == kodact_types::Role::Assistant && !t.trim().is_empty()).then_some(t)
-        });
-        if let Some(t) = last {
-            note.push_str(&format!("\nThe last thing you wrote before this:\n{}\n", clip(&t, 2_000)));
-        }
-        if let Some(a) = analysis.filter(|a| !a.trim().is_empty()) {
-            let room = self.context_window(model) / 20;
-            let room = usize::try_from(room.saturating_mul(kodact_compact::BYTES_PER_TOKEN as u64))
-                .unwrap_or(usize::MAX)
-                .clamp(4_000, 40_000);
-            note.push_str(&format!(
-                "\nYour analysis of the conversation, from a summary attempt the output limit cut off:\n{}\n",
-                handback::fitted(a, room)
-            ));
-        }
-        self.system_event("compact_fallback", json!({"trigger": trigger}));
-        self.install_summary(trigger, note, continue_work, model)
     }
 
     /// The person's prompts, oldest first: user messages with text that are
@@ -3177,6 +2547,7 @@ impl Engine {
             total_cost_usd: self.state.total_cost_usd,
             model_usage: self.state.model_usage.clone(),
             permission_denials: vec![],
+            change_denied: false,
             errors: vec![],
             structured_output: None,
             prompt_blocked: None,
@@ -3204,6 +2575,11 @@ impl Engine {
                 let e = self.state.model_usage.entry(model.clone()).or_insert_with(|| json!({}));
                 for (k, v) in mu.as_object().into_iter().flatten() {
                     let merged = match (e.get(k), v) {
+                        // A limit is the model's, not a count: four agents on a 1M-token model
+                        // don't make a 4M-token window (field test 2026-12-14).
+                        (Some(a), b) if MODEL_LIMIT_KEYS.contains(&k.as_str()) && a.is_u64() && b.is_u64() => {
+                            json!(a.as_u64().unwrap_or(0).max(b.as_u64().unwrap_or(0)))
+                        }
                         (Some(a), b) if a.is_u64() && b.is_u64() => {
                             json!(a.as_u64().unwrap_or(0) + b.as_u64().unwrap_or(0))
                         }
@@ -3454,6 +2830,7 @@ impl Engine {
         self.unmet_told = false;
         self.finish_asked = false;
         self.finish_checked = false;
+        self.claims_told = false;
         self.turn_request = prompt_text.clone();
         let n = &self.cfg.nudges;
         self.limits = if n.limit_verdicts || n.stale_deliverables {
@@ -3475,7 +2852,7 @@ impl Engine {
             self.effort_loop = crate::effort_loop::EffortLoop::new(&start);
         }
         if self.verifying() {
-            self.verify.fingerprint = self.worktree_fingerprint().await;
+            self.refresh_verify_baseline().await;
         }
 
         let mut model;
@@ -3579,8 +2956,12 @@ impl Engine {
                 StreamOutcome::Interrupted(_) => tracing::debug!("model response interrupted"),
                 StreamOutcome::Failed(e) => tracing::debug!(error = %e, "model request failed"),
                 StreamOutcome::Repeating(r) => tracing::debug!(copies = r.copies, "model response repeating; stopped"),
-                StreamOutcome::TimeBoxed(_, d) => {
-                    tracing::debug!(secs = d.as_secs(), "model response stopped by the time-box")
+                StreamOutcome::TimeBoxed(b) => {
+                    tracing::debug!(
+                        secs = b.took.as_secs(),
+                        silent = b.silent.as_secs(),
+                        "model response stopped by the time-box"
+                    )
                 }
             }
             let mut msg = match outcome {
@@ -3603,14 +2984,12 @@ impl Engine {
                 }
                 // Still all thinking past the time-box: nothing of the reply is kept, its reasoning
                 // is handed back, and it counts as thinking that led nowhere for the adaptive level.
-                StreamOutcome::TimeBoxed(reasoning, took) => {
+                StreamOutcome::TimeBoxed(boxed) => {
                     turn.api_calls += 1;
                     time_boxes += 1;
-                    let secs = took.as_secs();
-                    let what = format!(
-                        "Your reply was stopped after {secs} seconds of reasoning, before you answered or took any \
-                         action: this step's time is up."
-                    );
+                    let secs = boxed.took.as_secs();
+                    let what = boxed.told();
+                    let reasoning = &boxed.reasoning;
                     let h = if reasoning.trim().is_empty() {
                         Handback::plain(format!(
                             "<system-reminder>\n{what} Act on what you have now: take the next concrete step (run a \
@@ -3618,16 +2997,18 @@ impl Engine {
                         ))
                     } else {
                         // Not kept in the conversation, whatever the provider: always handed back.
-                        self.reasoning_notes(&what, &model, &reasoning)
+                        self.reasoning_notes(&what, &model, reasoning)
                     };
                     let mut event = h.event(crate::nudges::Nudge::ThinkingTimeBox.as_str());
                     event["secs"] = json!(secs);
+                    event["reasoning_secs"] = json!(boxed.reasoned.as_secs());
+                    event["silent_secs"] = json!(boxed.silent.as_secs());
                     self.system_event("nudge", event);
-                    self.notice(
-                        NoticeLevel::Warning,
-                        format!("A reply reasoned for {secs} s without acting: stopped, and its notes handed back."),
-                    );
-                    self.effort_step(crate::effort_loop::Step::AllThinking);
+                    self.notice(NoticeLevel::Warning, boxed.notice());
+                    // A silent endpoint is no sign the reasoning level is too high.
+                    if !reasoning.trim().is_empty() {
+                        self.effort_step(crate::effort_loop::Step::AllThinking);
+                    }
                     self.push_user(Message::user_text(h.text), true, None, true);
                     continue;
                 }
@@ -3979,6 +3360,7 @@ impl Engine {
                 // Shell commands that may write: the files they name, as they are now.
                 let shell_before: Vec<Option<crate::shell_edit::Before>> =
                     tool_uses.iter().map(|(_, name, input)| self.shell_edit_before(name, input)).collect();
+                self.set_read_room(&model, &to_run);
                 let mut ran = crate::exec::run_tools(&self.shared, &to_run, &cancel, self.mode_str()).await.into_iter();
                 let writes_now = self.shared.history.writes_len();
                 let mut results: Vec<crate::exec::CallResult> = tool_uses
@@ -4054,6 +3436,36 @@ impl Engine {
                     }
                 }
                 let mut interrupted = cancel.is_cancelled();
+                let time_up = self.time_up.load(std::sync::atomic::Ordering::SeqCst);
+                for ((_, name, input), r) in tool_uses.iter().zip(results.iter_mut()) {
+                    // A call the time limit cut says so: "Interrupted by user" would be false.
+                    if time_up && r.output.is_error {
+                        let text = r.output.text_content();
+                        if text.contains(kodact_tools::INTERRUPTED) {
+                            let structured = r.output.structured.take();
+                            r.output = kodact_tools::ToolOutput::error(
+                                text.replace(kodact_tools::INTERRUPTED, kodact_tools::TIME_LIMIT_STOP),
+                            );
+                            r.output.structured = structured;
+                        }
+                    }
+                    if !r.output.is_error
+                        && r.denial.is_none()
+                        && self.shared.tools.get(name).is_none_or(|t| !t.is_read_only(input))
+                    {
+                        turn.changes_ran += 1;
+                    }
+                    // What an agent ran counts as run in this turn: its report may rest on it.
+                    if matches!(name.as_str(), "Task" | "Agent") {
+                        if let Some(ran) = r.output.structured.as_ref().and_then(|s| s["commandsRun"].as_array()) {
+                            self.ran_commands.extend(ran.iter().filter_map(Value::as_str).map(str::to_string));
+                        }
+                    }
+                    if matches!(name.as_str(), "Task" | "Agent") && !r.output.is_error {
+                        let what = input.get("description").and_then(Value::as_str).unwrap_or("agent").to_string();
+                        turn.reports.push((what, r.output.text_content()));
+                    }
+                }
                 for r in results {
                     if let Some(d) = r.denial {
                         turn.denials.push(d);
@@ -4299,6 +3711,18 @@ impl Engine {
             if self.cfg.reminders && !refused {
                 if let Some(text) = self.verification_reminder().await {
                     notes.push(text);
+                }
+            }
+
+            // An answer that says a command ran, or reports what it showed, when no such command
+            // ran in the turn (GOALS pillar 3; field test M3): told once, whatever else is due.
+            if self.cfg.reminders && !refused && !self.claims_told {
+                let claimed = crate::claims::claimed_commands(last_text.as_deref().unwrap_or(""));
+                let unrun = crate::claims::unrun(&claimed, &self.ran_commands);
+                if !unrun.is_empty() {
+                    self.claims_told = true;
+                    self.system_event("unrun_claim", json!({"commands": unrun}));
+                    notes.push(crate::claims::note(&unrun));
                 }
             }
 
@@ -4793,7 +4217,7 @@ impl Engine {
             }
         }
         if refresh {
-            self.verify.fingerprint = self.worktree_fingerprint().await;
+            self.refresh_verify_baseline().await;
         }
         kodact_tools::builtin::exit_notice_with(&exited, &self.shared.tool_ctx.shells)
     }
@@ -5007,895 +4431,6 @@ impl Engine {
                 kodact_types::ToolResultContent::Text(s) => s.push_str(&text),
                 kodact_types::ToolResultContent::Blocks(b) => b.push(ContentBlock::text(text.trim_start())),
             }
-        }
-    }
-
-    fn verifying(&self) -> bool {
-        self.cfg.verify.is_some() && !self.cfg.is_subagent
-    }
-
-    /// The conversation was rewritten (compaction, rewind, `/clear`): the model no longer sees
-    /// earlier tool results. Forget them where KodAct tracks them, so re-reading a file is neither
-    /// refused as unread-before-write nor called a loop by the guard.
-    fn forget_seen_results(&mut self) {
-        self.shared.tool_ctx.files.forget_all_views();
-        self.guard = Default::default();
-    }
-
-    /// The verification loop's view of the files: the worktree's files in a git repository,
-    /// plus the files written this turn (so a shell rewrite of one is seen outside git too).
-    async fn worktree_fingerprint(&self) -> Option<u64> {
-        let dir = self.shared.tool_ctx.project_dir.clone();
-        let written = self.shared.history.writes_since(0);
-        tokio::task::spawn_blocking(move || kodact_git::worktree_fingerprint(&dir, &written)).await.ok().flatten()
-    }
-
-    /// Note checks and possible shell writes among the calls just run.
-    /// The project's check commands for this turn: the configured or detected ones, and with
-    /// `nudges.namedChecks`, the checks the person's request names (first: they asked for them).
-    fn check_commands(&self) -> Vec<String> {
-        let mut out: Vec<String> = vec![];
-        if self.cfg.reminders && self.cfg.nudges.named_checks {
-            let root = &self.shared.tool_ctx.project_dir;
-            out.extend(self.named.commands.iter().filter(|c| crate::verify::named_check(c, root)).cloned());
-        }
-        for c in self.cfg.verify.iter().flat_map(|v| v.commands.iter()) {
-            if !out.contains(c) {
-                out.push(c.clone());
-            }
-        }
-        out
-    }
-
-    async fn track_verification(&mut self, calls: &[(String, String, Value)], results: &[crate::exec::CallResult]) {
-        let Some(mut vc) = self.cfg.verify.clone() else { return };
-        vc.commands = self.check_commands();
-        let mut refresh = false;
-        for ((_, name, input), r) in calls.iter().zip(results) {
-            // A file read back: plain data read after its last change has been checked.
-            if r.denial.is_none() && !r.output.is_error {
-                if name == "Read" {
-                    if let Some(p) = input.get("file_path").and_then(Value::as_str) {
-                        self.verify.read_back.push((p.to_string(), r.writes_after));
-                    }
-                } else if name == "Bash" {
-                    let command = input.get("command").and_then(Value::as_str).unwrap_or_default();
-                    for f in crate::verify::files_viewed(command) {
-                        self.verify.read_back.push((f, r.writes_after));
-                    }
-                }
-            }
-            if name != "Bash"
-                || r.denial.is_some()
-                || input.get("run_in_background").and_then(Value::as_bool) == Some(true)
-            {
-                continue;
-            }
-            let command = input.get("command").and_then(Value::as_str).unwrap_or_default();
-            let changed = self.shared.history.writes_since(0);
-            // A command whose own program isn't installed (exit 127) ran nothing: it checked
-            // nothing and changed nothing, so it neither fails the last check nor unchecks it.
-            let shell = r.output.structured.as_ref();
-            let exit = shell.and_then(|s| s.get("exitCode")).and_then(Value::as_i64);
-            let stderr = shell.and_then(|s| s.get("stderr")).and_then(Value::as_str).unwrap_or_default();
-            if crate::verify::program_not_found(command, exit, stderr) {
-                continue;
-            }
-            // Every compile is remembered, passing or not (`gcc -o app app.c && ./test.sh` fails
-            // for its test as often as for the build): a later run of its program is a check
-            // while the program is newer than its sources.
-            if let Some(b) = crate::verify::built_program(command, &self.shared.tool_ctx.project_dir) {
-                self.verify.programs.retain(|p| p.program != b.program);
-                self.verify.programs.push(b);
-            }
-            let check = self.is_check_run(command, &vc.commands, &changed);
-            // A command that outlived its timeout runs on in the background: a check counts when
-            // it exits (`background_exits`).
-            if let Some(id) =
-                r.output.structured.as_ref().and_then(|s| s.get("backgroundTaskId")).and_then(Value::as_str)
-            {
-                if check {
-                    self.verify.pending.push((id.to_string(), command.to_string(), r.writes_after));
-                } else if !self.shared.tools.get("Bash").map(|t| t.is_read_only(input)).unwrap_or(true) {
-                    self.verify.shell_may_have_changed = true;
-                }
-                continue;
-            }
-            // Running the program a passing build made: it has been seen to work, or not.
-            if self.verify.built.as_ref().is_some_and(|(_, a)| crate::verify::runs_artifact(command, a)) {
-                self.verify.built = None;
-            }
-            if check {
-                // A 0 from `pytest | tail` or `make test; echo done` is the last command's, not
-                // the check's: it ran, and nothing is claimed (or saved as passing) from it.
-                let hidden = !r.output.is_error && self.hides_result(command, &vc.commands, &changed);
-                if !r.output.is_error && !hidden {
-                    self.save_passing(command).await;
-                }
-                self.verify.write_mark = r.writes_after;
-                self.verify.shell_may_have_changed = false;
-                self.verify.last_check = Some((command.to_string(), r.output.is_error));
-                self.verify.last_hidden = hidden;
-                // A passing build is remembered until its program runs; any other passing check
-                // (tests, a run of the program) stands on its own.
-                if !r.output.is_error {
-                    // `gcc -o app app.c && ./app` builds and runs it in one go.
-                    self.verify.built = crate::verify::built_artifact(command)
-                        .filter(|a| !crate::verify::runs_artifact(command, a))
-                        .map(|a| (command.to_string(), a));
-                }
-                refresh = true;
-            } else if !self.shared.tools.get("Bash").map(|t| t.is_read_only(input)).unwrap_or(true)
-                && !crate::verify::leaves_files_alone(command)
-            {
-                self.verify.shell_may_have_changed = true;
-            }
-        }
-        if refresh {
-            self.verify.fingerprint = self.worktree_fingerprint().await;
-        }
-    }
-
-    /// Is this Bash command a check: one by [`crate::verify::is_check`], or a run of a program
-    /// this turn compiled that is newer than its sources and than every file the turn changed
-    /// (`./cli_tool weights.json image.png`, a script naming its path)? An older one is a stale
-    /// build: running it shows nothing about the change.
-    fn is_check_run(&self, command: &str, configured: &[String], changed: &[std::path::PathBuf]) -> bool {
-        crate::verify::is_check(command, configured, changed) || self.runs_counted(command, changed)
-    }
-
-    /// Does `text` run what counts as a check where it stands, beyond what [`crate::verify::is_check`]
-    /// reads from the words: a program this turn compiled that is current ([`Self::runs_built`]),
-    /// or a shell script with a line that checks a changed file ([`crate::verify::runs_script_naming`])?
-    fn runs_counted(&self, text: &str, changed: &[std::path::PathBuf]) -> bool {
-        self.runs_built(text, changed)
-            || crate::verify::runs_script_naming(text, &self.shared.tool_ctx.project_dir, changed)
-    }
-
-    /// Does `text` (a command, or a part of one) run a program this turn compiled that is still
-    /// newer than its sources and the turn's changes?
-    fn runs_built(&self, text: &str, changed: &[std::path::PathBuf]) -> bool {
-        let project = &self.shared.tool_ctx.project_dir;
-        self.verify.programs.iter().any(|b| b.is_current(changed) && b.run_by(text, project))
-    }
-
-    /// Does this check command hide the check's exit code ([`crate::verify::hides_result`]),
-    /// a run of a program the turn built counting as a check where it stands in the command?
-    fn hides_result(&self, command: &str, configured: &[String], changed: &[std::path::PathBuf]) -> bool {
-        crate::verify::hides_result_with(command, configured, changed, &|text: &str| self.runs_counted(text, changed))
-    }
-
-    /// Where the turn's changes stand now (`None` when the verification loop is off): what the
-    /// reminder is decided on, and what the result reports.
-    async fn verification_state(&self) -> Option<crate::verify::Verified> {
-        use crate::verify::Verified;
-        if !self.verifying() {
-            return None;
-        }
-        let writes = self.shared.history.writes_len();
-        let root = &self.shared.tool_ctx.project_dir;
-        let history = &self.shared.history;
-        let read_since_change = |p: &std::path::Path| {
-            crate::verify::is_data_file(p) && {
-                let last = history.last_write_len(p);
-                self.verify.read_back.iter().any(|(arg, at)| *at >= last && crate::verify::names_file(p, arg))
-            }
-        };
-        let files: Vec<String> = history
-            .writes_since(self.verify.write_mark)
-            .iter()
-            .filter(|p| !read_since_change(p))
-            .map(|p| p.strip_prefix(root).unwrap_or(p).display().to_string())
-            .collect();
-        let shell = files.is_empty()
-            && self.verify.shell_may_have_changed
-            && self.verify.fingerprint.is_some()
-            && self.worktree_fingerprint().await != self.verify.fingerprint;
-        Some(if !files.is_empty() || shell {
-            Verified::Unchecked { files, shell }
-        } else {
-            match &self.verify.last_check {
-                Some((command, true)) => Verified::Failed { command: command.clone() },
-                Some((command, false)) if self.verify.last_hidden => Verified::Ran { command: command.clone() },
-                Some((command, false)) => Verified::Passed { command: command.clone() },
-                None if writes > 0 => Verified::ReadBack,
-                None => Verified::NoChanges,
-            }
-        })
-    }
-
-    /// Did this step make progress (what `nudges.adaptiveEffort` follows)? A file the request
-    /// names changed on disk (by any tool, a script's output included), or a check passed. When
-    /// the request asks for no new file, any file written counts too, and when it names no file
-    /// at all, so does a shell command that changed something. Helper scripts and scratch files
-    /// written while the files the request asks for don't exist yet are not progress. A failed
-    /// or refused call made nothing.
-    fn made_progress(
-        &self,
-        calls: &[(String, String, Value)],
-        results: &[crate::exec::CallResult],
-        writes_before: usize,
-        changed_named: &[String],
-    ) -> bool {
-        let configured = self.check_commands();
-        let changed = self.shared.history.writes_since(0);
-        // A check that passed, or (no file named) a command that changed something.
-        let ran = calls.iter().zip(results).any(|((_, name, input), r)| {
-            if name != "Bash" || r.denial.is_some() || r.output.is_error {
-                return false;
-            }
-            let command = input.get("command").and_then(Value::as_str).unwrap_or_default();
-            self.is_check_run(command, &configured, &changed)
-                || (!self.named.names_files()
-                    && !self.shared.tools.get("Bash").map(|t| t.is_read_only(input)).unwrap_or(true))
-        });
-        // Or a write: to a file the request names (by any tool), or, when it asks for no new
-        // file, to any file an edit tool wrote.
-        ran || !changed_named.is_empty()
-            || (!self.watched.asks_for_new() && !self.shared.history.writes_since(writes_before).is_empty())
-    }
-
-    /// Shell output held against the limits the request states (`nudges.limitVerdicts`), and a
-    /// result meeting all of them noted while the files the request asks for are unchanged
-    /// (`nudges.staleDeliverables`).
-    fn judge_limits(
-        &mut self,
-        calls: &[(String, String, Value)],
-        results: &mut [crate::exec::CallResult],
-        step: u32,
-        named_changed: bool,
-    ) {
-        let (verdicts_on, stale_on) = (self.cfg.nudges.limit_verdicts, self.cfg.nudges.stale_deliverables);
-        if !self.cfg.reminders || self.cfg.is_subagent || !(verdicts_on || stale_on) || self.limits.is_empty() {
-            return;
-        }
-        let limits = std::mem::take(&mut self.limits);
-        for ((_, name, input), r) in calls.iter().zip(results.iter_mut()) {
-            if name != "Bash" || r.denial.is_some() {
-                continue;
-            }
-            let command = input.get("command").and_then(Value::as_str).unwrap_or_default();
-            let measured = crate::limits::measurements(&r.output.text_content());
-            let judged: Vec<(crate::limits::Verdict, &crate::limits::Measured)> =
-                measured.iter().filter_map(|m| limits.judge(m, command).map(|v| (v, m))).collect();
-            if judged.is_empty() {
-                continue;
-            }
-            // A command that names a file the request asks for measured that file: nothing unsaved.
-            if stale_on
-                && self.named.names_files()
-                && !named_changed
-                && self.unsaved.is_none()
-                && !self.watched.named_in(command)
-            {
-                if let Some((v, _)) = judged.iter().find(|(v, _)| v.all_met()) {
-                    self.unsaved = Some((step, command.to_string(), v.line.clone(), v.scope.clone()));
-                }
-            }
-            if !verdicts_on {
-                continue;
-            }
-            let scoped: Vec<(Option<String>, &crate::limits::Measured)> =
-                judged.iter().map(|(v, m)| (v.scope.clone(), *m)).collect();
-            let globals = limits.global_counts(&scoped);
-            let verdicts: Vec<crate::limits::Verdict> = judged.iter().map(|(v, _)| v.clone()).collect();
-            self.system_event(
-                "nudge",
-                json!({
-                    "kind": crate::nudges::Nudge::LimitVerdict.as_str(),
-                    "lines": verdicts.len(),
-                    "met": verdicts.iter().filter(|v| v.all_met()).count(),
-                    "across": globals.iter().map(|(g, _)| g.name.clone()).collect::<Vec<_>>(),
-                }),
-            );
-            let text = crate::limits::text(&verdicts, &globals);
-            match &mut r.output.content {
-                kodact_types::ToolResultContent::Text(s) => s.push_str(&text),
-                kodact_types::ToolResultContent::Blocks(blocks) => blocks.push(ContentBlock::text(text.trim_start())),
-            }
-        }
-        self.limits = limits;
-    }
-
-    /// A file the request states a size limit for went over it in this step (`nudges.constraints`):
-    /// said with the result of the call that wrote it, while the model can still act on it, not
-    /// only before the turn ends (a run cut by its time limit never gets there). Three times a
-    /// turn per file at most.
-    fn size_limits_told(
-        &mut self,
-        calls: &[(String, String, Value)],
-        results: &mut [crate::exec::CallResult],
-        changed: &[String],
-    ) {
-        /// Notes per file a turn: one for each of the first few writes that leave it too large.
-        const MAX_PER_FILE: u32 = 3;
-        if !self.cfg.reminders || self.cfg.is_subagent || !self.cfg.nudges.constraints || changed.is_empty() {
-            return;
-        }
-        let project = self.shared.tool_ctx.project_dir.clone();
-        for (file, size, max, said) in self.named.over_limit(&project) {
-            if !changed.contains(&file) || self.size_told.get(&file).copied().unwrap_or(0) >= MAX_PER_FILE {
-                continue;
-            }
-            *self.size_told.entry(file.clone()).or_default() += 1;
-            self.system_event(
-                "nudge",
-                json!({"kind": crate::nudges::Nudge::SizeLimit.as_str(), "file": file, "size": size, "limit": max}),
-            );
-            // The call that wrote it: a file tool on that path, else a shell command naming it,
-            // else the step's last call (a script it ran wrote the file).
-            let path = if std::path::Path::new(&file).is_absolute() {
-                std::path::PathBuf::from(&file)
-            } else {
-                project.join(&file)
-            };
-            let name = path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| file.clone());
-            let wrote = calls.iter().position(|(_, tool, input)| {
-                matches!(tool.as_str(), "Write" | "Edit" | "MultiEdit" | "NotebookEdit")
-                    && ["file_path", "notebook_path"].iter().filter_map(|k| input.get(*k).and_then(Value::as_str)).any(
-                        |p| {
-                            let p = std::path::Path::new(p);
-                            (if p.is_absolute() { p.to_path_buf() } else { project.join(p) }) == path
-                        },
-                    )
-            });
-            let named_by = || {
-                calls.iter().rposition(|(_, tool, input)| {
-                    tool == "Bash" && input.get("command").and_then(Value::as_str).is_some_and(|c| c.contains(&name))
-                })
-            };
-            let Some(at) = wrote.or_else(named_by).or(calls.len().checked_sub(1)) else { continue };
-            let text = format!(
-                "\n\n<system-reminder>\n`{file}` is now {size} bytes; the request says {said} ({max} bytes at most): \
-                 {} bytes over.\n</system-reminder>",
-                size - max
-            );
-            match &mut results[at].output.content {
-                kodact_types::ToolResultContent::Text(s) => s.push_str(&text),
-                kodact_types::ToolResultContent::Blocks(blocks) => blocks.push(ContentBlock::text(text.trim_start())),
-            }
-        }
-    }
-
-    /// A result met every limit for its row some steps ago and the files the request asks for
-    /// haven't changed since (`nudges.staleDeliverables`): twice a turn at most, and once more
-    /// when the model would finish.
-    fn stale_note(&mut self, step: u32, at_end: bool) -> Option<String> {
-        /// Steps after such a result before it is called unsaved: time to write it.
-        const STALE_AFTER: u32 = 3;
-        if !self.cfg.reminders || self.cfg.is_subagent || !self.cfg.nudges.stale_deliverables {
-            return None;
-        }
-        let (at, command, line, scope) = self.unsaved.clone()?;
-        let due = if at_end { !self.stale_end_told } else { self.stale_told < 2 && step >= at + STALE_AFTER };
-        if !due {
-            return None;
-        }
-        if at_end {
-            self.stale_end_told = true;
-        } else {
-            self.stale_told += 1;
-            // Said again only after as many more steps.
-            self.unsaved = Some((step, command.clone(), line.clone(), scope.clone()));
-        }
-        let files = self.watched.names_for(scope.as_deref());
-        self.system_event(
-            "nudge",
-            json!({
-                "kind": crate::nudges::Nudge::StaleDeliverable.as_str(),
-                "steps": step.saturating_sub(at),
-                "files": files,
-                "at_end": at_end,
-            }),
-        );
-        let row = scope.map(|s| format!(" for {s}")).unwrap_or_default();
-        let files = files.iter().map(|f| format!("`{f}`")).collect::<Vec<_>>().join(", ");
-        Some(format!(
-            "<system-reminder>\n`{command}` printed a result that meets every limit the request states{row}:\n    {line}\n\
-             {files} have not changed since. If it is the best result so far, write it to the file now, so the \
-             file holds it whatever happens next. Ignore this if the file already holds it.\n</system-reminder>"
-        ))
-    }
-
-    /// Before a shell command that may write runs: the files it names (`nudges.shellEdit`).
-    fn shell_edit_before(&self, name: &str, input: &Value) -> Option<crate::shell_edit::Before> {
-        if name != "Bash" || !self.cfg.reminders || self.cfg.is_subagent || !self.cfg.nudges.shell_edit {
-            return None;
-        }
-        if self.shared.tools.get("Bash").map(|t| t.is_read_only(input)).unwrap_or(true)
-            || input.get("run_in_background").and_then(Value::as_bool) == Some(true)
-        {
-            return None;
-        }
-        let command = input.get("command").and_then(Value::as_str)?;
-        Some(crate::shell_edit::Before::note(command, &self.shared.tool_ctx.project_dir)).filter(|b| !b.is_empty())
-    }
-
-    /// After shell commands that changed files: a changed file that no longer parses is told
-    /// with the command's result, and the first time in a turn, that Edit suits careful changes.
-    async fn shell_edits_parse(
-        &mut self,
-        calls: &[(String, String, Value)],
-        results: &mut [crate::exec::CallResult],
-        before: &[Option<crate::shell_edit::Before>],
-    ) {
-        let root = self.shared.tool_ctx.project_dir.clone();
-        for ((_, r), b) in calls.iter().zip(results.iter_mut()).zip(before) {
-            let Some(b) = b else { continue };
-            if r.denial.is_some() {
-                continue;
-            }
-            for path in b.changed() {
-                let Some(d) = crate::diagnose::check(&path).await else { continue };
-                let shown = path.strip_prefix(&root).unwrap_or(&path).display().to_string();
-                let mut text = d.text(&shown);
-                if !self.shell_edit_told {
-                    self.shell_edit_told = true;
-                    self.system_event(
-                        "nudge",
-                        json!({"kind": crate::nudges::Nudge::ShellEdit.as_str(), "file": shown, "parser": d.parser}),
-                    );
-                    text.push_str(&crate::shell_edit::suggestion(&shown));
-                }
-                match &mut r.output.content {
-                    kodact_types::ToolResultContent::Text(s) => s.push_str(&text),
-                    kodact_types::ToolResultContent::Blocks(blocks) => {
-                        blocks.push(ContentBlock::text(text.trim_start()))
-                    }
-                }
-            }
-        }
-    }
-
-    /// After a check passed with changes since the last saved passing version: save this one
-    /// with the Checkpoint tool (`nudges.passingSnapshots`). Saving only: KodAct never
-    /// restores it by itself.
-    async fn save_passing(&mut self, command: &str) {
-        if !self.cfg.reminders || self.cfg.is_subagent || !self.cfg.nudges.passing_snapshots {
-            return;
-        }
-        let writes = self.shared.history.writes_len();
-        if writes == 0 || self.passing.as_ref().is_some_and(|(_, _, at)| *at == writes) {
-            return;
-        }
-        let Some(tool) = self.shared.tools.get("Checkpoint") else { return };
-        let ctx = &self.shared.tool_ctx;
-        let Some(label) = (1..=99)
-            .map(|n| format!("passing-{n}"))
-            .find(|l| tool.validate(&json!({"action": "save", "label": l}), ctx).is_ok())
-        else {
-            return;
-        };
-        let out = tool.call(json!({"action": "save", "label": label}), ctx).await;
-        if out.is_error {
-            return;
-        }
-        self.system_event("passing_snapshot", json!({"label": label, "command": command}));
-        // One passing version is kept: the newest. The one before it is dropped, so a long
-        // session doesn't leave a snapshot (and, in a repository, a ref) per passing check.
-        let saved = label.clone();
-        if let Some((old, ..)) = self.passing.replace((label, command.to_string(), writes)) {
-            // The one before may be gone already (a restore to an earlier checkpoint removes the
-            // ones saved after it) and its label taken by this one: never drop the one just saved.
-            if old != saved {
-                kodact_tools::builtin::drop_checkpoint(&self.shared.tool_ctx, &old);
-            }
-        }
-    }
-
-    /// Where the passing version is, when the files have changed since and the last check
-    /// failed: for the model before it finishes, and for the result of a run cut by its limit.
-    fn passing_note(&self) -> Option<String> {
-        let (label, passed, at) = self.passing.as_ref()?;
-        let (failed, true) = self.verify.last_check.as_ref()? else { return None };
-        (self.shared.history.writes_len() > *at).then(|| {
-            format!(
-                "The version that passed `{passed}` is saved as checkpoint `{label}`; the files now fail `{failed}`. \
-                 `Checkpoint` with action `restore` and label `{label}` brings that version back."
-            )
-        })
-    }
-
-    /// The answer to a lone Finish whose claim lists requirements it doesn't show met (unattended
-    /// runs): once a turn, and, in a run with a time limit, only while more than its last fifth
-    /// is left (the share where the clock stops too), with the time used and left. Without a
-    /// limit there is time for another try. The claim is dropped like any sent back.
-    fn unmet_note(&mut self, refused: bool) -> Option<String> {
-        if !self.cfg.reminders || !self.cfg.autonomous || self.cfg.is_subagent || refused || self.unmet_told {
-            return None;
-        }
-        let claim = self.pending_finish.as_ref()?;
-        let unlisted = claim["requirements"].as_array().is_none_or(|r| r.is_empty());
-        let unmet = crate::finish::unmet(claim);
-        if unmet.is_empty() && !unlisted {
-            return None;
-        }
-        let clock = match self.cfg.time_limit.as_ref() {
-            Some(t) if t.remaining() <= (t.total / 5).max(Duration::from_secs(60)) => return None,
-            Some(t) => {
-                let used = t.started.elapsed();
-                Some(format!(
-                    "Time: {} of {} used, {} left.",
-                    clock_time(used),
-                    clock_time(t.total),
-                    clock_time(Duration::from_secs(t.total.as_secs().saturating_sub(used.as_secs())))
-                ))
-            }
-            None => None,
-        };
-        self.unmet_told = true;
-        if unlisted {
-            self.system_event("verification", json!({"kind": "no_requirements"}));
-            self.notice(NoticeLevel::Info, "The finish lists no requirements: asking the model to list them.");
-            return Some(crate::finish::unlisted_note(clock.as_deref()));
-        }
-        let listed: Vec<&str> = unmet.iter().map(|(r, _, _)| r.as_str()).collect();
-        self.system_event("verification", json!({"kind": "unmet_requirements", "unmet": listed}));
-        self.notice(NoticeLevel::Info, "The finish lists requirements not shown met: asking the model to meet them.");
-        Some(crate::finish::unmet_note(&unmet, clock.as_deref()))
-    }
-
-    /// The separate check of a Finish that claims `verified`: once a turn, unattended, while more
-    /// than the last fifth of the time is left. Only an explicit "not met" sends the model back;
-    /// a check that fails or can't be read lets the claim stand (the check must never cost a run
-    /// that would have passed).
-    async fn finish_check_note(
-        &mut self,
-        model: &str,
-        cancel: &CancellationToken,
-        turn: &mut TurnAcc,
-    ) -> Option<String> {
-        if !self.cfg.finish_check
-            || !self.cfg.reminders
-            || !self.cfg.autonomous
-            || self.cfg.is_subagent
-            || self.finish_checked
-            || self.turn_request.trim().is_empty()
-        {
-            return None;
-        }
-        if self.pending_finish.as_ref()?["verified"] != true {
-            return None;
-        }
-        if let Some(t) = self.cfg.time_limit.as_ref() {
-            if t.remaining() <= (t.total / 5).max(Duration::from_secs(60)) {
-                return None;
-            }
-        }
-        self.finish_checked = true;
-        let transcript = crate::judge::evaluator_transcript(&self.state.messages);
-        let state = self.verification_state().await;
-        let harness =
-            crate::judge::harness_note(state.as_ref(), &self.watched.describe_missing(&self.watched.still_missing()));
-        let user = format!(
-            "Goal: the request below is done as stated, every requirement it names met.\n\nRequest:\n{}\n\n\
-             Transcript:\n{transcript}{harness}",
-            self.turn_request.trim()
-        );
-        let check_model = self.cfg.check_model.clone().unwrap_or_else(|| model.to_string());
-        let max_tokens = self.side_reply_cap(&check_model, crate::judge::EVALUATOR_PROMPT.len() + user.len());
-        let boxes = self.finish_check_boxes();
-        let budget = self.finish_check_budget();
-        let started = Instant::now();
-        // The first attempt timed out before any content streamed.
-        let mut nothing_streamed = false;
-        let (mut attempts, mut output_tokens) = (0u32, 0u64);
-        // The tail of the reasoning of an attempt that ran out of time or gave no verdict.
-        let mut notes: Option<String> = None;
-        let (text, cut_off) = loop {
-            attempts += 1;
-            let again = attempts > 1;
-            let mut content = vec![ContentBlock::text(user.clone())];
-            if again {
-                content.push(ContentBlock::text(crate::finish::reask_note(notes.as_deref())));
-            }
-            let req = MessagesRequest {
-                model: check_model.clone(),
-                max_tokens,
-                messages: vec![Message::user(content)],
-                system: vec![kodact_types::SystemBlock::text(crate::judge::EVALUATOR_PROMPT)],
-                tools: vec![],
-                tool_choice: None,
-                thinking: None,
-                temperature: None,
-                metadata: None,
-                output_config: None,
-                speed: None,
-                stream: true,
-                betas: vec![],
-                carry_reasoning: false,
-            };
-            let t0 = Instant::now();
-            let (wait, think, hard) = if again {
-                Self::finish_check_reask(boxes, nothing_streamed, budget, started.elapsed())
-            } else {
-                boxes[0]
-            };
-            let answer =
-                kodact_api::complete_timed(self.shared.provider.as_ref(), req, cancel, wait, think, hard).await;
-            turn.api_ms += t0.elapsed().as_millis() as u64;
-            let record = |verdict: &str, reason: String, extra: Value, secs: f64, tokens: u64| {
-                let mut v = json!({
-                    "kind": "finish_check", "verdict": verdict, "reason": reason, "max_tokens": max_tokens,
-                    "secs": (secs * 10.0).round() / 10.0, "output_tokens": tokens, "attempts": attempts,
-                });
-                if let (Some(o), Some(e)) = (v.as_object_mut(), extra.as_object()) {
-                    o.extend(e.clone());
-                }
-                v
-            };
-            let msg = match answer {
-                Ok(kodact_api::Timed::Done(m)) => m,
-                Ok(kodact_api::Timed::TimedOut(partial)) => {
-                    // What streamed before the box ran out: its reasoning's tail goes into the
-                    // re-ask, and its tokens (the endpoint's count when it sent one) are counted.
-                    let seen = partial.as_ref().map(reasoning_tail_and_tokens).unwrap_or_default();
-                    output_tokens += seen.1;
-                    if let Some(p) = &partial {
-                        self.record_usage(&check_model, &timed_out_usage(p), turn);
-                    }
-                    nothing_streamed = partial.as_ref().is_none_or(|p| p.content.is_empty());
-                    notes = seen.0;
-                    if again || boxes[1].1.is_zero() {
-                        let secs = started.elapsed().as_secs_f64();
-                        let reason = format!(
-                            "the check passed its time box ({} s, then {} s of reasoning; at most {} s and {} s \
-                             in all) without a verdict",
-                            boxes[0].1.as_secs(),
-                            boxes[1].1.as_secs(),
-                            boxes[0].2.as_secs(),
-                            boxes[1].2.as_secs()
-                        );
-                        self.system_event("verification", record("timeout", reason, json!({}), secs, output_tokens));
-                        return None;
-                    }
-                    continue;
-                }
-                Err(e) => {
-                    let secs = started.elapsed().as_secs_f64();
-                    self.system_event("verification", record("error", e.to_string(), json!({}), secs, output_tokens));
-                    return None;
-                }
-            };
-            self.record_usage(&check_model, &msg.usage, turn);
-            output_tokens += msg.usage.output_tokens;
-            let text: String = msg.content.iter().filter_map(|b| b.as_text()).collect::<Vec<_>>().join("");
-            let cut_off = msg.stop_reason == Some(kodact_types::StopReason::MaxTokens);
-            let unreadable = matches!(crate::judge::parse_verdict(&text).0, crate::judge::Verdict::Unclear);
-            if !unreadable || again || boxes[1].1.is_zero() {
-                break (text, cut_off);
-            }
-            notes = reasoning_tail_and_tokens(&msg).0;
-        };
-        let secs = started.elapsed().as_secs_f64();
-        let record = |verdict: &str, reason: String, cut_off: bool| {
-            json!({
-                "kind": "finish_check", "verdict": verdict, "reason": reason, "max_tokens": max_tokens,
-                "cut_off": cut_off, "secs": (secs * 10.0).round() / 10.0, "output_tokens": output_tokens,
-                "attempts": attempts,
-            })
-        };
-        // Only the checker's explicit "not met" sends the model back. A parse fallback (an answer
-        // cut off by the cap, a met without evidence) is recorded and lets the claim stand; a
-        // verdict the cap cut off says so, since it means the check judged nothing.
-        let Some(reason) = crate::judge::explicit_not_met(&text) else {
-            let (verdict, mut reason) = crate::judge::parse_verdict(&text);
-            let label = match verdict {
-                crate::judge::Verdict::Met => "met",
-                crate::judge::Verdict::Impossible => "impossible",
-                crate::judge::Verdict::NotMet | crate::judge::Verdict::Unclear => "unclear",
-            };
-            if cut_off && label == "unclear" {
-                reason = format!("{reason}: the reply reached its {max_tokens}-token cap before a verdict");
-            }
-            self.system_event("verification", record(label, reason, cut_off));
-            return None;
-        };
-        self.system_event("verification", record("not_met", reason.clone(), false));
-        self.notice(NoticeLevel::Info, format!("The finish check found the request not met yet: {reason}"));
-        Some(crate::finish::check_note(&reason))
-    }
-
-    /// The limits of the finish check's two attempts, each as (the wait for the first content, the
-    /// box for the reasoning after it, the outer limit on the whole attempt). The wait and the box
-    /// count what the model does, as the main loop's time-box does: the check's prompt is the whole
-    /// transcript, uncached, and reading it can take minutes on a large window before anything
-    /// streams, so that time is in the wait, never in the box. Once the answer's text has started
-    /// only the outer limit applies ([`kodact_api::complete_timed`]): it cuts even text, so an
-    /// endpoint that streams its reasoning as plain text is bounded too.
-    ///
-    /// The box is [`Self::thinking_limit`], the run's own pace for a reply (so a fast model gets a
-    /// short one and a slow one a long one, never under the floor); the wait is twice that, and the
-    /// outer limit leaves the answer [`CHECK_ANSWER_BOXES`] boxes more: 2 + 1 + 2 = 5 boxes. The
-    /// second attempt, which asks only for the JSON verdict, has the same proportions on half the
-    /// box: 2.5 boxes; when the first timed out before anything streamed, it waits as long as the
-    /// first did ([`Self::finish_check_reask`]). A strong model on a big window reads its prompt in
-    /// the wait and answers inside the box: the limits stay out of its way, and cost nothing on a
-    /// check that answers. At worst the check takes 5 + 2.5 = 7.5 boxes, or 5 + 4.5 = 9.5 when the
-    /// re-ask keeps the first wait; with a time limit, never more than a quarter of what was left
-    /// of it when the check started ([`Self::finish_check_budget`]): the first attempt's outer
-    /// limit is two thirds of that at most, and the second's what is left of it.
-    pub(crate) fn finish_check_boxes(&self) -> [(Duration, Duration, Duration); 2] {
-        let thinking = self.thinking_limit();
-        let at = |think: Duration| (think * 2, think, think * (3 + CHECK_ANSWER_BOXES));
-        let mut attempts = [at(thinking), at(thinking / 2)];
-        if let Some(all) = self.finish_check_budget() {
-            let budgets = [all * 2 / 3, all - all * 2 / 3];
-            for (attempt, budget) in attempts.iter_mut().zip(budgets) {
-                if attempt.2 > budget {
-                    // The same proportions within the budget.
-                    *attempt = at(budget / (3 + CHECK_ANSWER_BOXES));
-                    attempt.2 = budget;
-                }
-            }
-        }
-        attempts
-    }
-
-    /// With a time limit, the most the finish check may take in all: a quarter of the time left.
-    fn finish_check_budget(&self) -> Option<Duration> {
-        self.cfg.time_limit.as_ref().map(|t| t.remaining() / 4)
-    }
-
-    /// The limits of the finish check's re-ask, `spent` into the check. A first attempt that timed
-    /// out before any content streamed was still reading its prompt, and the re-ask's prompt is
-    /// the same: it gets the first attempt's wait, not half, with the outer limit grown by the
-    /// difference. Always within what is left of the check's budget.
-    pub(crate) fn finish_check_reask(
-        boxes: [(Duration, Duration, Duration); 2],
-        nothing_streamed: bool,
-        budget: Option<Duration>,
-        spent: Duration,
-    ) -> (Duration, Duration, Duration) {
-        let (mut wait, think, mut hard) = boxes[1];
-        if nothing_streamed && boxes[0].0 > wait {
-            hard += boxes[0].0 - wait;
-            wait = boxes[0].0;
-        }
-        if let Some(budget) = budget {
-            hard = hard.min(budget.saturating_sub(spent));
-        }
-        (wait.min(hard), think.min(hard), hard)
-    }
-
-    /// The note for an unattended reply that ends in plain text after the turn did work: once a
-    /// turn, while more than the last fifth of the time is left, and only where Finish is offered.
-    fn finish_missing_note(&mut self, refused: bool, tool_calls: u32) -> Option<String> {
-        if !self.cfg.reminders
-            || !self.cfg.autonomous
-            || self.cfg.is_subagent
-            || refused
-            || self.finish_asked
-            || self.pending_finish.is_some()
-            || tool_calls == 0
-            || self.shared.tools.get(crate::finish::NAME).is_none()
-        {
-            return None;
-        }
-        if let Some(t) = self.cfg.time_limit.as_ref() {
-            if t.remaining() <= (t.total / 5).max(Duration::from_secs(60)) {
-                return None;
-            }
-        }
-        self.finish_asked = true;
-        self.system_event("verification", json!({"kind": "no_finish"}));
-        Some(crate::finish::FINISH_MISSING.to_string())
-    }
-
-    /// The reminder to send before the turn may end, if one is due.
-    async fn verification_reminder(&mut self) -> Option<String> {
-        let mut vc = self.cfg.verify.clone()?;
-        vc.commands = self.check_commands();
-        if self.cfg.is_subagent || self.verify.reminders >= vc.max_reminders {
-            return None;
-        }
-        let writes = self.shared.history.writes_len();
-        let changed_this_turn = writes > 0 || self.verify.shell_may_have_changed;
-        if !changed_this_turn || self.shared.tools.get("Bash").is_none() {
-            return None;
-        }
-        // Checks that can't run make a reminder a wasted call.
-        let probe = vc.commands.first().cloned().unwrap_or_else(|| "true".into());
-        let req = kodact_permissions::Request::new("Bash", kodact_permissions::Subject::Command(probe), false);
-        if matches!(self.shared.permissions.read().unwrap().decide(&req), kodact_permissions::Decision::Deny { .. }) {
-            return None;
-        }
-        // One reminder per set of changes: after one, another comes only once something changed
-        // since. Without this, a re-check the loop doesn't recognize brought the same reminder
-        // back: 6 of the 8 trials reminded in 090446d got it twice for files that hadn't changed.
-        if let Some((at, fingerprint)) = self.verify.reminded_at {
-            let shell_changed = self.verify.shell_may_have_changed
-                && fingerprint.is_some()
-                && self.worktree_fingerprint().await != fingerprint;
-            if writes == at && !shell_changed {
-                return None;
-            }
-        }
-        let reminder = match self.verification_state().await? {
-            crate::verify::Verified::Unchecked { files, shell } => crate::verify::Reminder::Unchecked { files, shell },
-            // The passing-version note already said the files fail this check, and what to do.
-            crate::verify::Verified::Failed { .. } if self.passing_told => return None,
-            crate::verify::Verified::Failed { command } if writes > 0 => {
-                crate::verify::Reminder::LastCheckFailed { command }
-            }
-            // `Ran` adds no reminder of its own: only the result says the check's outcome is unknown.
-            crate::verify::Verified::Passed { .. } | crate::verify::Verified::Ran { .. } if writes > 0 => {
-                match self.verify.built.clone() {
-                    Some((command, artifact)) => crate::verify::Reminder::BuiltNotRun { command, artifact },
-                    None => return None,
-                }
-            }
-            _ => return None,
-        };
-        self.verify.reminders += 1;
-        self.verify.reminded_at = Some((writes, self.worktree_fingerprint().await));
-        self.system_event("verification", reminder.record());
-        self.notice(NoticeLevel::Info, "Changes not verified yet: asking the model to run the project's checks.");
-        Some(reminder.text(&vc.commands))
-    }
-
-    fn finish(
-        &mut self,
-        started: Instant,
-        mut turn: TurnAcc,
-        subtype: ResultSubtype,
-        result: Option<String>,
-        stop_reason: Option<String>,
-        prompt_blocked: Option<String>,
-    ) -> TurnResult {
-        // A turn cut by `--max-time` ends as the limit: an error a script can tell from success.
-        let (subtype, stop_reason) = if stop_reason.as_deref() == Some("interrupted")
-            && self.time_up.load(std::sync::atomic::Ordering::SeqCst)
-        {
-            let text = "Reached the time limit (--max-time): the run stopped; the work done so far is left as it is.";
-            self.notice(NoticeLevel::Error, text.to_string());
-            turn.errors.push(text.to_string());
-            (ResultSubtype::ErrorDuringExecution, Some("max_time".to_string()))
-        } else {
-            (subtype, stop_reason)
-        };
-        // A run cut short (a limit, an error) with a passing version saved and failing files:
-        // the result says where that version is. It is reported, never put back silently.
-        if subtype != ResultSubtype::Success {
-            if let Some(note) = self.passing_note() {
-                self.notice(NoticeLevel::Warning, note.clone());
-                turn.errors.push(note);
-            }
-        }
-        let structured_output = if self.cfg.json_schema.is_some() && subtype == ResultSubtype::Success {
-            result.as_deref().and_then(crate::schema_check::reply_json)
-        } else {
-            None
-        };
-        let is_error = subtype != ResultSubtype::Success;
-        let finish = self.pending_finish.take().filter(|_| subtype == ResultSubtype::Success);
-        if let Some(claim) = &finish {
-            self.system_event("finish", claim.clone());
-        }
-        self.publish();
-        TurnResult {
-            subtype,
-            is_error,
-            result,
-            stop_reason,
-            num_turns: turn.api_calls,
-            duration_ms: started.elapsed().as_millis() as u64,
-            duration_api_ms: turn.api_ms,
-            usage: turn.usage,
-            total_cost_usd: self.state.total_cost_usd,
-            model_usage: self.state.model_usage.clone(),
-            permission_denials: turn.denials,
-            errors: turn.errors,
-            structured_output,
-            prompt_blocked,
-            fatal: false,
-            auth_failed: false,
-            tool_calls: turn.tool_calls,
-            verification: None,
-            finish,
-            missing: vec![],
-            missing_described: vec![],
-            over_limit: vec![],
         }
     }
 

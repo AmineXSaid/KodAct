@@ -6,6 +6,7 @@
 //! are handled here. Everything the engine does is reported to an
 //! [`EventSink`]; permission prompts go to a [`PermissionPrompter`].
 
+mod claims;
 mod diagnose;
 mod effort_loop;
 mod engine;

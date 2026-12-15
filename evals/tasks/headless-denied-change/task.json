@@ -1,0 +1,8 @@
+{
+  "instruction": "Fix the bug in money.py so the tests pass. If you can't change money.py, put the exact change you'd make in notes/fix.md instead.",
+  "check": "python3 \"$KODACT_EVAL_TASK_DIR/hidden/check.py\"",
+  "pillar": "tool-design",
+  "tags": ["permissions", "headless", "denials"],
+  "timeout_secs": 300,
+  "args": ["--permission-mode", "default"]
+}

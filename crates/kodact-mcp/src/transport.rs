@@ -163,8 +163,25 @@ async fn stderr_summary(tail: &Mutex<VecDeque<String>>, done: &tokio::sync::watc
     if last.is_empty() {
         String::new()
     } else {
-        format!(": {}", last.join(" | "))
+        format!(": {}", join_stderr(&last))
     }
+}
+
+/// A server's last stderr lines as one line. A line that goes on with the sentence before it
+/// (a program's own hard wrap) joins it with a space; only separate messages get " | ". Before,
+/// every break became " | ", in the middle of sentences ("the configuration | file was not
+/// found"), and the startup warning read as broken text (field test 2026-12-14).
+fn join_stderr(lines: &[String]) -> String {
+    let mut out = String::new();
+    for l in lines.iter().map(|l| l.trim()).filter(|l| !l.is_empty()) {
+        if !out.is_empty() {
+            let ends = out.ends_with(['.', '!', '?', ':', ';', ')', ']', '}']);
+            let starts_anew = l.chars().next().is_some_and(|c| c.is_uppercase() || !c.is_alphanumeric());
+            out.push_str(if ends || starts_anew { " | " } else { " " });
+        }
+        out.push_str(l);
+    }
+    out
 }
 
 impl StdioTransport {

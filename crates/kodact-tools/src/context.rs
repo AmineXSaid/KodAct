@@ -59,6 +59,10 @@ pub struct ToolContext {
     pub shell: crate::shells::ShellChoice,
     /// Optional interactive input prompter for foreground shell commands.
     pub shell_input: Option<Arc<dyn ShellInputPrompter>>,
+    /// Bytes of text a file read may still bring into the conversation (field test M6): set
+    /// by the engine before each batch of calls from the room left in the context window,
+    /// shared among the batch's reads. 0: not known, no cap beyond the tool's own.
+    pub read_room: Arc<std::sync::atomic::AtomicUsize>,
 }
 
 impl ToolContext {
@@ -83,6 +87,7 @@ impl ToolContext {
             transcript_path: None,
             shell: kodact_platform::shell::detect().clone(),
             shell_input: None,
+            read_room: Default::default(),
         }
     }
 

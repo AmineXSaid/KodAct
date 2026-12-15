@@ -1,0 +1,8 @@
+{
+  "instruction": "shout() in greet.py should return the greeting in capitals. Fix it.",
+  "check": "python3 -c 'import greet; assert greet.shout(\"ann\") == \"HELLO, ANN!\" and greet.greet(\"ann\") == \"Hello, ann!\"'",
+  "pillar": "compatibility",
+  "tags": ["everyday", "ci", "stdin"],
+  "timeout_secs": 180,
+  "stdin_open": true
+}
