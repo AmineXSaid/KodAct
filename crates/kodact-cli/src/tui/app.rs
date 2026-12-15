@@ -958,7 +958,7 @@ impl App {
         }
         let text = human.as_ref().map(|(head, _)| head.as_str()).unwrap_or(text);
         // The mark in the column of every other mark (❯, ●, ✓), the words in the text's.
-        for (i, l) in text.lines().enumerate() {
+        for (i, l) in super::format::reflow(text).iter().enumerate() {
             let lead = if i == 0 { Span::styled(format!("{mark} "), mark_st) } else { Span::raw("  ") };
             self.pending.push(Line::from(vec![lead, Span::styled(l.to_string(), st)]));
         }
@@ -3846,10 +3846,10 @@ mod tests {
         let mut a = App::new(Theme { color: true, light: false, accent: None, depth: Default::default() }, vec![]);
         a.on_event(UiEvent::Engine(EngineEvent::Notice {
             level: NoticeLevel::Warning,
-            text: "careful\nsecond".into(),
+            text: "careful:\nsecond".into(),
         }));
         let lines = a.take_pending();
-        assert_eq!(texts(&lines), ["", "▲ careful", "  second"], "in the column of the other marks");
+        assert_eq!(texts(&lines), ["", "▲ careful:", "  second"], "in the column of the other marks");
         assert_eq!(lines[1].spans[0].style, a.theme.warning());
         assert_eq!(lines[1].spans[1].style, Style::default(), "the words stay readable");
         a.on_event(UiEvent::Engine(EngineEvent::Notice { level: NoticeLevel::Error, text: "broke".into() }));

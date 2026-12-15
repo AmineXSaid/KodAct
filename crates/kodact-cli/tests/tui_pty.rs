@@ -367,3 +367,33 @@ async fn a_reply_with_its_own_bullet_glyphs_shows_one_bullet_per_item() {
         assert!(row.trim_start().starts_with("• "), "{row:?}");
     }
 }
+
+/// Field test 2026-12-14: startup warnings wrapped raggedly, with hard breaks inside the text.
+/// A server's error output wrapped by the server itself reads as one sentence, wrapped once at
+/// the window's width, its rows lined up under the text.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_startup_warning_reads_as_one_sentence_wrapped_once() {
+    let d = dirs();
+    std::fs::create_dir_all(d.home.join(".kodact")).unwrap();
+    std::fs::write(d.home.join(".kodact/settings.json"), r#"{"enableAllProjectMcpServers": true}"#).unwrap();
+    let script = "echo 'Error: could not start the server because the configuration\nfile was not found in \
+                  the expected place, see the docs at\nexample.com/setup for how to fix it' >&2; exit 1";
+    let mcp = serde_json::json!({"mcpServers": {"broken": {"command": "sh", "args": ["-c", script]}}});
+    std::fs::write(d.cwd.join(".mcp.json"), mcp.to_string()).unwrap();
+    let api = MockApi::start(vec![]).await;
+    let tui = Pty::spawn(&kodact_bin(), &d.cwd, &d.home, &api.url, &[], 90, 30);
+    let screen = tui.wait_for("how to fix it", WAIT).unwrap_or_else(|s| panic!("no warning:\n{s}"));
+    let rows: Vec<&str> = screen.lines().skip_while(|l| !l.contains("▲ MCP server broken")).collect();
+    let end = rows.iter().position(|l| l.contains("how to fix it")).unwrap();
+    let text = rows[..=end].iter().map(|l| l.trim()).collect::<Vec<_>>().join(" ");
+    assert!(
+        text.contains("the configuration file was not found in the expected place, see the docs at example.com/setup"),
+        "{text}"
+    );
+    assert!(!text.contains(" | "), "{text}");
+    let indent = |l: &str| l.len() - l.trim_start().len();
+    let first = indent(rows[0]) + "▲ ".chars().count();
+    for r in &rows[1..=end] {
+        assert_eq!(indent(r), first, "a row out of line with the text:\n{}", rows[..=end].join("\n"));
+    }
+}
