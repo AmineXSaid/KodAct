@@ -12,6 +12,10 @@ pub const USAGE: i32 = 2;
 pub const CONFIG: i32 = 3;
 /// A limit stopped the run: --max-turns or --max-budget-usd.
 pub const LIMIT: i32 = 4;
+/// A change the run needed was denied (nobody to approve it in `-p`, a deny rule, a hook) and
+/// it changed no file: the run "succeeded" at doing nothing, which a script must not take for a
+/// fix.
+pub const DENIED: i32 = 5;
 /// Interrupted (Ctrl-C), following the shell convention 128 + SIGINT.
 pub const INTERRUPTED: i32 = 130;
 
@@ -94,4 +98,10 @@ pub fn for_result(r: &kodact_engine::TurnResult) -> i32 {
         ErrorMaxTurns | ErrorMaxBudgetUsd => LIMIT,
         ErrorDuringExecution | ErrorMaxStructuredOutputRetries => FAILED,
     }
+}
+
+/// A turn that ended as a success with a change denied and none made (field test 2026-12-14,
+/// run 03: all edits denied, `subtype: success`, exit 0).
+pub fn changed_nothing_denied(r: &kodact_engine::TurnResult) -> bool {
+    r.subtype == kodact_types::sdk::ResultSubtype::Success && !r.is_error && r.change_denied
 }

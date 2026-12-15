@@ -523,6 +523,56 @@ async fn a_message_sent_mid_turn_reaches_the_model_at_its_next_step() {
     h.wait().await;
 }
 
+/// Field test 2026-12-14, should-fix "a run that did nothing exits success": in `-p` with every
+/// edit denied and no file changed, the exit status is 5 (the result's subtype stays `success`
+/// for SDK hosts) and stderr says what was denied; a run that changed a file still exits 0.
+#[tokio::test]
+async fn a_print_run_whose_edits_were_all_denied_does_not_exit_zero() {
+    let e = env();
+    std::fs::write(e.cwd.join("money.py"), "def cents(a):\n    return int(a * 100)\n").unwrap();
+    let edit = || {
+        MockTurn::tool(
+            "Edit",
+            json!({"file_path": e.cwd.join("money.py"), "old_string": "int(", "new_string": "round("}),
+        )
+    };
+    let api = MockApi::start(vec![
+        MockTurn::tool("Read", json!({"file_path": e.cwd.join("money.py")})),
+        edit(),
+        MockTurn::tool("Bash", json!({"command": "sed -i 's/int(/round(/' money.py"})),
+        MockTurn::text("I couldn't change money.py."),
+    ])
+    .await;
+    let (code, out, err) = run(&e, &api, &["-p", "fix cents"], None).await;
+    assert_eq!(code, 5, "stdout: {out}\nstderr: {err}");
+    assert!(out.contains("I couldn't change money.py."), "{out}");
+    assert!(err.contains("nothing was changed: 2 call(s) were denied") && err.contains("Bash, Edit"), "{err}");
+    assert!(std::fs::read_to_string(e.cwd.join("money.py")).unwrap().contains("int("));
+
+    // JSON keeps the SDK's subtype and carries the status.
+    let api = MockApi::start(vec![
+        MockTurn::tool("Read", json!({"file_path": e.cwd.join("money.py")})),
+        edit(),
+        MockTurn::text("couldn't"),
+    ])
+    .await;
+    let (code, out, _) = run(&e, &api, &["-p", "--output-format", "json", "fix cents"], None).await;
+    let v: Value = serde_json::from_str(out.trim()).unwrap();
+    assert_eq!((code, v["subtype"].as_str(), v["exit_code"].as_i64()), (5, Some("success"), Some(5)), "{v}");
+
+    // A denial beside a change that went through is a success.
+    let api = MockApi::start(vec![
+        MockTurn::tool("Read", json!({"file_path": e.cwd.join("money.py")})),
+        edit(),
+        MockTurn::tool("Bash", json!({"command": "rm -rf /tmp/never-allowed-here"})),
+        MockTurn::text("fixed"),
+    ])
+    .await;
+    let (code, _, err) = run(&e, &api, &["-p", "fix cents", "--allowedTools", "Edit"], None).await;
+    assert_eq!(code, 0, "{err}");
+    assert!(std::fs::read_to_string(e.cwd.join("money.py")).unwrap().contains("round("));
+}
+
 #[tokio::test]
 async fn headless_denies_and_reports() {
     let e = env();
@@ -532,7 +582,7 @@ async fn headless_denies_and_reports() {
     ])
     .await;
     let (code, out, _) = run(&e, &api, &["-p", "--output-format", "json", "write x"], None).await;
-    assert_eq!(code, 0);
+    assert_eq!(code, 5, "nothing changed and the write was denied");
     let v: Value = serde_json::from_str(out.trim()).unwrap();
     assert_eq!(v["permission_denials"][0]["tool_name"], "Write");
     assert!(!e.cwd.join("x.txt").exists());
@@ -1442,7 +1492,7 @@ async fn http_hook_from_settings_blocks_a_tool_call() {
         None,
     )
     .await;
-    assert_eq!(code, 0, "{err}");
+    assert_eq!(code, 5, "the file wasn't made: the hook denied it ({err})");
     assert!(out.contains("understood"), "{out}");
     assert!(!e.cwd.join("hooked.txt").exists(), "a denied call ran");
     assert!(seen.lock().unwrap().iter().any(|r| r.contains(r#""tool_name":"Bash""#)), "the hook was never called");

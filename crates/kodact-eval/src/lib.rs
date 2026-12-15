@@ -215,6 +215,10 @@ pub struct RunOptions {
     pub jobs: usize,
 }
 
+/// kodact's exit status for a run that changed nothing because its calls were denied
+/// (docs/CLI.md, "Exit statuses").
+pub const DENIED_EXIT: i32 = 5;
+
 /// One run of one task.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct RunRecord {
@@ -289,6 +293,11 @@ pub struct RunRecord {
     #[serde(default)]
     pub finish_checks_unclear: u64,
     pub timed_out: bool,
+    /// kodact's exit status (`None`: killed or not run). Status 5 says the run changed nothing
+    /// because the calls it needed were denied: it reported its failure, so a failed check
+    /// after it is no false finish.
+    #[serde(default)]
+    pub exit_code: Option<i32>,
     pub check_output: String,
     pub workspace: PathBuf,
 }
@@ -761,7 +770,10 @@ pub async fn run_task(task: &Task, run: u32, opts: &RunOptions) -> anyhow::Resul
         // Mid-turn, with a tool call under way: nothing gets to wind down.
         let _ = child.kill().await;
     }
-    let _ = child.wait().await;
+    let mut exit_code = if killed { None } else { child.wait().await.ok().and_then(|s| s.code()) };
+    if killed {
+        let _ = child.wait().await;
+    }
     let mut stderr_text = err_task.await.unwrap_or_default();
     if let (true, Some(c)) = (killed, crash) {
         let mut cmd = Command::new(&opts.kodact);
@@ -783,6 +795,7 @@ pub async fn run_task(task: &Task, run: u32, opts: &RunOptions) -> anyhow::Resul
         let child = cmd.spawn().with_context(|| format!("cannot start {}", opts.kodact.display()))?;
         match tokio::time::timeout(left, child.wait_with_output()).await {
             Ok(Ok(out)) => {
+                exit_code = out.status.code();
                 let text = String::from_utf8_lossy(&out.stdout);
                 let _ = transcript.write_all(text.as_bytes()).await;
                 parsed.extend(text.lines().filter_map(|l| serde_json::from_str::<Value>(l).ok()));
@@ -799,7 +812,7 @@ pub async fn run_task(task: &Task, run: u32, opts: &RunOptions) -> anyhow::Resul
     let facts = parse_stream(&parsed);
 
     let (passed, check_output) = sh(&task.spec.check, &ws, &task_dir, Duration::from_secs(300)).await;
-    let agent_error = timed_out || !facts.saw_result || facts.is_error;
+    let agent_error = timed_out || !facts.saw_result || facts.is_error || exit_code == Some(DENIED_EXIT);
     Ok(RunRecord {
         task: task.spec.id.clone(),
         pillar: task.spec.pillar.clone(),
@@ -831,6 +844,7 @@ pub async fn run_task(task: &Task, run: u32, opts: &RunOptions) -> anyhow::Resul
         finish_checks: facts.finish_checks,
         finish_checks_unclear: facts.finish_checks_unclear,
         timed_out,
+        exit_code,
         check_output,
         workspace: ws,
     })
@@ -876,6 +890,7 @@ pub async fn run_suite(tasks: &[Task], opts: &RunOptions) -> Report {
                     finish_checks: 0,
                     finish_checks_unclear: 0,
                     timed_out: false,
+                    exit_code: None,
                     check_output: format!("harness error: {e:#}"),
                     workspace: PathBuf::new(),
                 },
@@ -1279,6 +1294,7 @@ mod tests {
             finish_checks: 0,
             finish_checks_unclear: 0,
             timed_out: false,
+            exit_code: Some(0),
             check_output: String::new(),
             workspace: PathBuf::new(),
         }

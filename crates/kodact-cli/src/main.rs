@@ -491,6 +491,7 @@ async fn run_print(cli_prompt: Option<String>, o: Opts) -> Result<i32, Fail> {
         code: exit::OK,
         last_json: None,
         limit_hit: false,
+        nobody_approves: !host_prompts,
     };
     let mut closed = false;
     // Changes each time a subtask finishes (C20).
@@ -677,11 +678,17 @@ struct Reporter {
     last_json: Option<Value>,
     /// A turn or budget limit ended a turn (whatever the exit status already was).
     limit_hit: bool,
+    /// No host answers permission prompts: a denial is "nobody could approve", not someone's no.
+    nobody_approves: bool,
 }
 
 impl Reporter {
     fn report(&mut self, r: &kodact_engine::TurnResult) {
-        let c = exit::for_result(r);
+        let mut c = exit::for_result(r);
+        let denied = c == exit::OK && self.nobody_approves && exit::changed_nothing_denied(r);
+        if denied {
+            c = exit::DENIED;
+        }
         if c == exit::LIMIT {
             self.limit_hit = true;
         }
@@ -711,6 +718,18 @@ impl Reporter {
                     eprintln!("{} {msg}", term::red("kodact:"));
                 } else if let Some(t) = &r.result {
                     outln!("{t}");
+                }
+                if denied {
+                    let mut tools: Vec<&str> = r.permission_denials.iter().map(|d| d.tool_name.as_str()).collect();
+                    tools.sort_unstable();
+                    tools.dedup();
+                    eprintln!(
+                        "{} nothing was changed: {} call(s) were denied ({}). Calls nobody could approve can be allowed \
+                         with --allowedTools, a --permission-mode, or an allow rule in settings.",
+                        term::yellow("kodact:"),
+                        r.permission_denials.len(),
+                        tools.join(", ")
+                    );
                 }
             }
         }

@@ -932,6 +932,11 @@ pub struct TurnResult {
     pub total_cost_usd: f64,
     pub model_usage: Map<String, Value>,
     pub permission_denials: Vec<PermissionDenial>,
+    /// A call that would have changed something (its tool isn't read-only for that input) was
+    /// denied, and no such call ran: the turn changed nothing it set out to change. A denied read,
+    /// or a denial beside a change that went through (a file, a command, an MCP tool), leaves it
+    /// false.
+    pub change_denied: bool,
     pub errors: Vec<String>,
     pub structured_output: Option<Value>,
     /// The user's prompt was blocked by a UserPromptSubmit hook (shown to the user, not the model).
@@ -1117,6 +1122,8 @@ pub(crate) struct TurnAcc {
     pub api_ms: u64,
     pub usage: Usage,
     pub denials: Vec<PermissionDenial>,
+    /// Calls that could change something (not read-only) and ran without error.
+    pub changes_ran: u32,
     pub errors: Vec<String>,
     pub stop: Option<String>,
     /// Reports sub-agents finished in this turn, by their task's description: a turn cut short
@@ -3290,6 +3297,7 @@ impl Engine {
             total_cost_usd: self.state.total_cost_usd,
             model_usage: self.state.model_usage.clone(),
             permission_denials: vec![],
+            change_denied: false,
             errors: vec![],
             structured_output: None,
             prompt_blocked: None,
@@ -4185,6 +4193,12 @@ impl Engine {
                             );
                             r.output.structured = structured;
                         }
+                    }
+                    if !r.output.is_error
+                        && r.denial.is_none()
+                        && self.shared.tools.get(name).is_none_or(|t| !t.is_read_only(input))
+                    {
+                        turn.changes_ran += 1;
                     }
                     // What an agent ran counts as run in this turn: its report may rest on it.
                     if matches!(name.as_str(), "Task" | "Agent") {
@@ -6093,6 +6107,11 @@ impl Engine {
             usage: turn.usage,
             total_cost_usd: self.state.total_cost_usd,
             model_usage: self.state.model_usage.clone(),
+            change_denied: turn.changes_ran == 0
+                && turn
+                    .denials
+                    .iter()
+                    .any(|d| self.shared.tools.get(&d.tool_name).is_none_or(|t| !t.is_read_only(&d.tool_input))),
             permission_denials: turn.denials,
             errors: turn.errors,
             structured_output,
