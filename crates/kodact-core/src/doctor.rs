@@ -265,6 +265,31 @@ pub async fn probe(cwd: &Path) -> Check {
 }
 
 /// Checks that need no session: settings files, credentials, tools on PATH, directories.
+/// The OS sandbox for shell commands. None here is worth a note, not an `ok` (field test
+/// 2026-12-14: "unavailable" was labelled ok); one that was asked for (KODACT_SANDBOX, or
+/// `sandbox.mode` in settings) and can't be had is a failure, since commands then run unconfined.
+fn sandbox_check(settings: &kodact_config::LoadedSettings) -> Check {
+    use kodact_tools::sandbox::{backend, unavailable_reason, SandboxMode};
+    let wanted = crate::env_nonempty("KODACT_SANDBOX")
+        .or_else(|| settings.str("/sandbox/mode").map(str::to_string))
+        .and_then(|m| SandboxMode::parse(&m).flatten());
+    let (ok, note, detail) = match (backend(), wanted) {
+        (Some(b), Some(m)) => (true, false, format!("{} via {b:?}: shell commands run confined", m.as_str())),
+        (Some(b), None) => (true, false, format!("{b:?} available, off (use --sandbox workspace-write)")),
+        (None, Some(m)) => (
+            false,
+            false,
+            format!(
+                "{} is set but no sandbox is available: {}. Shell commands ask for approval instead",
+                m.as_str(),
+                unavailable_reason()
+            ),
+        ),
+        (None, None) => (true, true, format!("none available: {}", unavailable_reason())),
+    };
+    Check { ok, note, name: "sandbox", detail }
+}
+
 pub fn checks(cwd: &Path) -> Vec<Check> {
     let mut out = vec![];
     let settings = kodact_config::load_settings(&kodact_config::SettingsOptions::new(cwd));
@@ -291,15 +316,7 @@ pub fn checks(cwd: &Path) -> Vec<Check> {
         detail: if git { "found".into() } else { "not found: git status and worktrees are unavailable".into() },
     });
     out.push(shell_check(&settings));
-    out.push(Check {
-        note: false,
-        ok: true,
-        name: "sandbox",
-        detail: match kodact_tools::sandbox::backend() {
-            Some(b) => format!("{b:?} available (use --sandbox workspace-write)"),
-            None => format!("unavailable: {}", kodact_tools::sandbox::unavailable_reason()),
-        },
-    });
+    out.push(sandbox_check(&settings));
     out.push(Check {
         note: false,
         ok: true,
