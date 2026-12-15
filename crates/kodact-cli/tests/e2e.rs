@@ -2263,6 +2263,33 @@ async fn a_session_is_listed_under_the_prompt_not_the_ide_context() {
     assert_eq!(list[0]["firstPrompt"], "rename the meter", "{list}");
 }
 
+/// Field test 2026-12-14: `sessions list` printed a multi-line prompt across several lines, so
+/// rows no longer began with their ids. Each session is one line; a long prompt is cut.
+#[tokio::test]
+async fn sessions_list_keeps_each_session_on_one_line() {
+    let e = env();
+    let api = MockApi::start(vec![MockTurn::text("ok"), MockTurn::text("ok")]).await;
+    let long = format!("Fix the parser.\n\nSteps:\n- read lexer.rs\n- {}", "then check every case ".repeat(10));
+    let (code, _, err) = run(&e, &api, &["-p", &long], None).await;
+    assert_eq!(code, 0, "{err}");
+    let (code, _, err) = run(&e, &api, &["-p", "short one"], None).await;
+    assert_eq!(code, 0, "{err}");
+    let (code, out, err) = run(&e, &api, &["sessions", "list"], None).await;
+    assert_eq!(code, 0, "{err}");
+    let lines: Vec<&str> = out.lines().collect();
+    assert_eq!(lines.len(), 2, "{out}");
+    for l in &lines {
+        let id = l.split_whitespace().next().unwrap();
+        assert_eq!(id.len(), 36, "a row that doesn't start with its id: {l:?}");
+    }
+    let row = lines.iter().find(|l| l.contains("Fix the parser.")).unwrap();
+    assert!(row.contains("Fix the parser. Steps: - read lexer.rs") && row.ends_with('…'), "{row}");
+    assert!(row.chars().count() <= 36 + 2 + 100, "{row}");
+    // --json keeps the prompt as written.
+    let (_, out, _) = run(&e, &api, &["sessions", "list", "--json"], None).await;
+    assert!(out.contains("Steps:\\n- read lexer.rs"), "{out}");
+}
+
 /// Field test M2: a run cut by `--max-time` while agents work returns the reports that
 /// finished, and the agent the limit cut is told so, not "Interrupted by user".
 #[tokio::test]

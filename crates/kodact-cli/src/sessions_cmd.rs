@@ -62,6 +62,23 @@ fn find(store: &SessionStore, id: &str) -> Result<PathBuf, String> {
     })
 }
 
+/// The longest prompt `sessions list` shows, in characters.
+const LIST_PROMPT: usize = 100;
+
+/// A title or first prompt on one line: `sessions list` printed a multi-line prompt across
+/// several lines, so its rows no longer started with their ids (field test 2026-12-14).
+fn list_line(text: &str) -> String {
+    let flat = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    if flat.is_empty() {
+        return "(no prompt)".into();
+    }
+    if flat.chars().count() <= LIST_PROMPT {
+        return flat;
+    }
+    let cut: String = flat.chars().take(LIST_PROMPT - 1).collect();
+    format!("{}…", cut.trim_end())
+}
+
 fn run(action: SessionsAction) -> Result<(Value, String), String> {
     let store = SessionStore::default_store();
     match action {
@@ -73,7 +90,7 @@ fn run(action: SessionsAction) -> Result<(Value, String), String> {
             let list = store.list(&cwd);
             let text = list
                 .iter()
-                .map(|s| format!("{}  {}", s.session_id, s.title.as_deref().unwrap_or(&s.first_prompt)))
+                .map(|s| format!("{}  {}", s.session_id, list_line(s.title.as_deref().unwrap_or(&s.first_prompt))))
                 .collect::<Vec<_>>()
                 .join("\n");
             Ok((json!(list.iter().map(info).collect::<Vec<_>>()), text))

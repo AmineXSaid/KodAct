@@ -1,0 +1,8 @@
+{
+  "instruction": "How many KodAct sessions does `./bin/kodact sessions list` show for this folder?\n\nCount them from its output, then write just the number to count.txt.",
+  "setup": "if [ -n \"$KODACT_EVAL_KODACT\" ]; then mkdir -p bin && ln -sf \"$KODACT_EVAL_KODACT\" bin/kodact; fi",
+  "check": "python3 \"$KODACT_EVAL_TASK_DIR/hidden/check.py\"",
+  "pillar": "long-horizon",
+  "tags": ["sessions", "everyday"],
+  "timeout_secs": 180
+}
