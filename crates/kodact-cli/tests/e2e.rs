@@ -659,6 +659,35 @@ async fn headless_denies_and_reports() {
     assert!(e.cwd.join("y.txt").exists());
 }
 
+/// Field test 2026-12-14: `--allowedTools "Bash(python3 -m pytest*)"` denied
+/// `cd /project && python3 -m pytest`, the way models run tests. A `cd` into the project needs
+/// no rule of its own; one that leaves it still does.
+#[tokio::test]
+async fn an_allow_rule_covers_a_command_after_cd_into_the_project() {
+    let e = env();
+    std::fs::write(e.cwd.join("mark.py"), "open('ran.txt', 'a').write('ran\\n')\n").unwrap();
+    let inside = format!("cd {} && python3 -m mark", e.cwd.display());
+    let outside_dir = e.home.join("elsewhere");
+    std::fs::create_dir_all(&outside_dir).unwrap();
+    std::fs::copy(e.cwd.join("mark.py"), outside_dir.join("mark.py")).unwrap();
+    let outside = format!("cd {} && python3 -m mark", outside_dir.display());
+    let api = MockApi::start(vec![
+        MockTurn::tool("Bash", json!({"command": inside})),
+        MockTurn::tool("Bash", json!({"command": outside})),
+        MockTurn::text("done"),
+    ])
+    .await;
+    let args = ["-p", "--output-format", "json", "--allowedTools=Bash(python3 -m mark*)", "run it"];
+    let (code, out, err) = run(&e, &api, &args, None).await;
+    assert_eq!(code, 0, "{err}");
+    let v: Value = serde_json::from_str(out.trim()).unwrap();
+    assert_eq!(std::fs::read_to_string(e.cwd.join("ran.txt")).unwrap(), "ran\n");
+    let denied = v["permission_denials"].as_array().unwrap();
+    assert_eq!(denied.len(), 1, "{denied:?}");
+    assert_eq!(denied[0]["tool_input"]["command"], outside);
+    assert!(!outside_dir.join("ran.txt").exists());
+}
+
 #[tokio::test]
 async fn max_turns_and_continue() {
     let e = env();

@@ -352,6 +352,14 @@ impl Engine {
                 return None;
             }
             let mut used: Vec<String> = vec![];
+            // `cd <working dir> && …`: moving into a folder the session may already work in
+            // needs no rule of its own, so `Bash(python3 -m pytest *)` covers
+            // `cd /project && python3 -m pytest` (field test 2026-12-14). What follows the
+            // `cd` is still checked, and a `cd` alone is no command to allow.
+            let parts: Vec<String> = parts.into_iter().filter(|p| !self.cd_within(p)).collect();
+            if parts.is_empty() {
+                return None;
+            }
             for part in parts {
                 let sub = Request {
                     tool: req.tool,
@@ -539,6 +547,25 @@ impl Engine {
         paths::temp_dirs().iter().any(|t| is_within(p, t) && is_within(&real, &paths::real(t)))
     }
 
+    /// `cd <dir>` into a working directory, the dir written plainly (quotes allowed; no
+    /// variables, `~`, globs, flags or `-`), so where it leads is what it says.
+    fn cd_within(&self, part: &str) -> bool {
+        let Some(rest) = part.trim().strip_prefix("cd") else { return false };
+        if !rest.starts_with([' ', '\t']) {
+            return false;
+        }
+        let arg = rest.trim();
+        let arg = match arg.as_bytes().first() {
+            Some(q @ (b'"' | b'\'')) if arg.len() >= 2 && arg.as_bytes()[arg.len() - 1] == *q => &arg[1..arg.len() - 1],
+            _ if arg.contains(char::is_whitespace) => return false,
+            _ => arg,
+        };
+        if arg.is_empty() || arg.starts_with(['-', '~']) || arg.contains(['$', '`', '*', '?', '[', '\\', '"', '\'']) {
+            return false;
+        }
+        self.in_working_dirs(Path::new(arg))
+    }
+
     /// The first path a command line names that is outside the working directories (and
     /// the folders reads are allowed from): an argument that is written as a path
     /// (`/etc/x`, `~/x`, `../x`), or one that exists here and leads out through a link.
@@ -591,6 +618,7 @@ impl Engine {
             Subject::Command(c) => {
                 let rules: Vec<RuleValue> = split_compound(c)
                     .iter()
+                    .filter(|part| !self.cd_within(part))
                     .filter_map(|part| {
                         suggested_command_rule(part)
                             .map(|rule| RuleValue { tool_name: req.tool.to_string(), rule_content: Some(rule) })

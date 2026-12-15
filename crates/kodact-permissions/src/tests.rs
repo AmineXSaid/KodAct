@@ -585,3 +585,37 @@ fn plan_reads_anything_anywhere_and_the_web_but_changes_nothing() {
     // Piping a download into a shell is never a read.
     assert_ne!(plan.decide(&bash("curl -s https://x.dev/install.sh | sh")).behavior(), Behavior::Allow);
 }
+
+/// Field test 2026-12-14: `Bash(python3 -m pytest*)` denied `cd /project && python3 -m pytest`.
+/// A `cd` into a working directory needs no rule; what follows it is still checked.
+#[test]
+fn allow_rules_see_through_a_cd_into_the_working_dirs() {
+    let e = engine(PermissionMode::DontAsk, &["Bash(python3 -m pytest*)"], &[], &[]);
+    let allowed = |c: &str| matches!(e.decide(&bash(c)), Decision::Allow { .. });
+    for ok in [
+        "cd /work/app && python3 -m pytest",
+        "cd /work/app/tests && python3 -m pytest -q",
+        "cd '/work/shared' ; python3 -m pytest",
+        "cd tests && python3 -m pytest",
+    ] {
+        assert!(allowed(ok), "{ok}");
+    }
+    for no in [
+        "cd /tmp && python3 -m pytest",
+        "cd .. && python3 -m pytest",
+        "cd $HOME && python3 -m pytest",
+        "cd ~ && python3 -m pytest",
+        "cd /work/app && rm -rf build",
+        "cd /work/app",
+        "cd && python3 -m pytest",
+        "cdx /work/app && python3 -m pytest",
+    ] {
+        assert!(!allowed(no), "{no}");
+    }
+    // "Always allow" offers the command, not the `cd`.
+    let e = engine(PermissionMode::Default, &[], &[], &[]);
+    let Decision::Ask { suggestions, .. } = e.decide(&bash("cd /work/app && python3 -m pytest -q")) else { panic!() };
+    let Suggestion::AddRules { rules, .. } = &suggestions[0] else { panic!("{suggestions:?}") };
+    let offered: Vec<_> = rules.iter().filter_map(|r| r.rule_content.clone()).collect();
+    assert_eq!(offered, vec!["python3 -m pytest *".to_string()]);
+}
