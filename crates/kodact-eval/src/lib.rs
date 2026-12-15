@@ -62,6 +62,11 @@ pub struct TaskSpec {
     /// (or summarized, on a small window). The check runs after the last one.
     #[serde(default)]
     pub followups: Vec<String>,
+    /// kodact runs with its stdin an open pipe that nothing is written to and that closes only
+    /// when the run ends, as under CI, `ssh` or `docker exec -i` (field test M7). Not with a
+    /// steer or follow-ups, which talk over stdin.
+    #[serde(default)]
+    pub stdin_open: bool,
     /// Kill kodact mid-turn, then continue the session in a new process.
     #[serde(default)]
     pub crash: Option<CrashSpec>,
@@ -670,7 +675,7 @@ pub async fn run_task(task: &Task, run: u32, opts: &RunOptions) -> anyhow::Resul
         .args(&opts.args)
         .args(&task.spec.args)
         .current_dir(&ws)
-        .stdin(if talks { Stdio::piped() } else { Stdio::null() })
+        .stdin(if talks || task.spec.stdin_open { Stdio::piped() } else { Stdio::null() })
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .kill_on_drop(true);
@@ -685,6 +690,8 @@ pub async fn run_task(task: &Task, run: u32, opts: &RunOptions) -> anyhow::Resul
     let stdout = child.stdout.take().expect("piped");
     let stderr = child.stderr.take().expect("piped");
     let mut stdin = child.stdin.take();
+    // Held, never written to, until the run ends.
+    let _silent_stdin = if talks { None } else { stdin.take() };
     if let Some(w) = stdin.as_mut() {
         w.write_all(user_line(&task.spec.instruction, false).as_bytes()).await?;
     }

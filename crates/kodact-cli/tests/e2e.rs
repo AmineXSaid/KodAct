@@ -2210,3 +2210,24 @@ async fn always_allow_keeps_the_flag_and_never_offers_a_bare_interpreter() {
     h.send(json!({"type": "control_response", "response": {"subtype": "success", "request_id": id, "response": {"behavior": "deny", "message": "no"}}})).await;
     h.until_type("result").await;
 }
+
+/// Field test M7: `kodact -p "prompt"` with a stdin pipe that never closes (CI, `ssh`, `docker
+/// exec -i`) runs after a short wait, says why on stderr, and doesn't hang.
+#[tokio::test]
+async fn print_mode_with_a_prompt_does_not_wait_on_an_open_silent_stdin() {
+    let e = env();
+    let api = MockApi::start(vec![MockTurn::text("PONG")]).await;
+    let mut c = command(&kodact_bin(), &e.cwd, &e.home, &api.url, &["-p", "Reply PONG"]);
+    c.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    let mut child = c.spawn().unwrap();
+    let _open = child.stdin.take().unwrap(); // held open, never written, until the test ends
+    let started = std::time::Instant::now();
+    let out = tokio::time::timeout(Duration::from_secs(20), child.wait_with_output())
+        .await
+        .expect("kodact -p waited on stdin")
+        .unwrap();
+    assert!(started.elapsed() < Duration::from_secs(10));
+    assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "PONG");
+    assert!(String::from_utf8_lossy(&out.stderr).contains("nothing came on stdin"));
+    assert_eq!(api.requests()[0]["messages"][0]["content"].to_string().matches("Reply PONG").count(), 1);
+}

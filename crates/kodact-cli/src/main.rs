@@ -226,17 +226,80 @@ impl std::io::Write for SwitchWriter {
     }
 }
 
-/// The prompt for print mode: the argument and/or piped stdin.
+/// How long `-p "prompt"` waits for stdin to say something (field test M7).
+const STDIN_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// The prompt for print mode: the argument and/or piped stdin. With no argument, stdin is the
+/// prompt and is read to its end. With one, piped input is added when it comes: a pipe that
+/// stays open and silent (CI, `ssh`, `docker exec -i`, a parent that never closes it) doesn't
+/// hold the run, which goes on after [`STDIN_WAIT`] with the argument alone, said on stderr.
 fn print_prompt(arg: Option<String>) -> String {
     let mut piped = String::new();
     if !term::get().stdin_tty {
-        std::io::stdin().read_to_string(&mut piped).ok();
+        if arg.is_none() {
+            std::io::stdin().read_to_string(&mut piped).ok();
+        } else {
+            let (complete, text) = read_stdin_while_it_talks(STDIN_WAIT);
+            piped = text;
+            if !complete {
+                eprintln!(
+                    "{}",
+                    if piped.is_empty() {
+                        format!(
+                            "kodact: nothing came on stdin in {}s: going on with the prompt argument alone \
+                             (stdin is still open; use `< /dev/null` to skip the wait).",
+                            STDIN_WAIT.as_secs()
+                        )
+                    } else {
+                        format!(
+                            "kodact: stdin went quiet for {}s without closing: going on with what came.",
+                            STDIN_WAIT.as_secs()
+                        )
+                    }
+                );
+            }
+        }
     }
     match (arg, piped.trim().is_empty()) {
         (Some(a), true) => a,
         (Some(a), false) => format!("{}\n\n{a}", piped.trim_end()),
         (None, false) => piped,
         (None, true) => String::new(),
+    }
+}
+
+/// Stdin as it comes, until it closes (true) or says nothing for `quiet` (false). The reading
+/// thread is left behind in the second case; the process doesn't wait for it.
+fn read_stdin_while_it_talks(quiet: std::time::Duration) -> (bool, String) {
+    let (tx, rx) = std::sync::mpsc::channel::<Option<Vec<u8>>>();
+    std::thread::spawn(move || {
+        let mut stdin = std::io::stdin();
+        let mut buf = vec![0u8; 64 << 10];
+        loop {
+            match std::io::Read::read(&mut stdin, &mut buf) {
+                Ok(0) | Err(_) => {
+                    let _ = tx.send(None);
+                    return;
+                }
+                Ok(n) => {
+                    if tx.send(Some(buf[..n].to_vec())).is_err() {
+                        return;
+                    }
+                }
+            }
+        }
+    });
+    let mut bytes = vec![];
+    loop {
+        match rx.recv_timeout(quiet) {
+            Ok(Some(chunk)) => bytes.extend(chunk),
+            Ok(None) | Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+                return (true, String::from_utf8_lossy(&bytes).into_owned())
+            }
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                return (false, String::from_utf8_lossy(&bytes).into_owned())
+            }
+        }
     }
 }
 
