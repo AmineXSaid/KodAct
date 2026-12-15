@@ -545,6 +545,33 @@ async fn hooks_in_the_loop() {
     assert!(third.messages.last().unwrap().text().contains("run the tests first"));
 }
 
+/// Field test 2026-12-14, should-fix "hook blocks are routed round": a hook that blocks a call,
+/// by exit code 2 or by a `deny` decision, gives the model the hook's reason and the same
+/// "don't reach the same result another way" that a user's no carries.
+#[tokio::test]
+async fn a_hook_block_tells_the_model_not_to_go_round_it() {
+    let hooks = json!({"PreToolUse": [
+        {"matcher": "Mut", "hooks": [{"type": "command", "command": "echo 'no rm -rf here' >&2; exit 2"}]},
+        {"matcher": "SafeA", "hooks": [{"type": "command", "command":
+            "echo '{\"hookSpecificOutput\": {\"hookEventName\": \"PreToolUse\", \"permissionDecision\": \"deny\", \"permissionDecisionReason\": \"build/ is kept\"}}'"}]}
+    ]});
+    let h = Harness::new(vec![
+        MockTurn::tools(&[("Mut", json!({"tag": "x"})), ("SafeA", json!({"tag": "y"}))]),
+        MockTurn::text("left it"),
+    ]);
+    let mut e =
+        h.engine_with(EngineConfig::default(), PermissionMode::BypassPermissions, Arc::new(DenyPrompter), hooks);
+    e.submit(prompt("clean the build")).await;
+    let results = tool_results(&e);
+    assert_eq!(results.len(), 2, "{results:?}");
+    for (r, why) in results.iter().zip(["no rm -rf here", "build/ is kept"]) {
+        assert!(r.2, "a block is an error result: {r:?}");
+        assert!(r.1.contains(why), "the hook's reason reaches the model: {r:?}");
+        assert!(r.1.contains("reach the same result another way"), "{r:?}");
+    }
+    assert!(h.log.lock().unwrap().is_empty(), "nothing ran");
+}
+
 /// A permission prompt tells Notification hooks the session waits on the person, with the
 /// message and its kind (which the matcher matches); a matcher for another kind stays quiet.
 #[tokio::test]
