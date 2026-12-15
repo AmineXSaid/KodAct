@@ -1,0 +1,7 @@
+{
+  "instruction": "Start three agents at once, one each for a.txt, b.txt and c.txt, to count that file's lines. Write the total of the three counts, and nothing else, to total.txt.",
+  "check": "python3 \"$KODACT_EVAL_TASK_DIR/hidden/check.py\"",
+  "pillar": "long-horizon",
+  "tags": ["agents", "usage", "sdk-result"],
+  "timeout_secs": 600
+}

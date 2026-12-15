@@ -347,6 +347,32 @@ async fn host_controls_mode_model_and_interrupt() {
     assert_eq!(code, 0);
 }
 
+/// Field test 2026-12-14, should-fix "`modelUsage.contextWindow` is summed over sub-agents": two
+/// agents on the same model add their tokens and cost to the parent's, but the model's window
+/// stays the model's (4 agents reported 4,194,304 before).
+#[tokio::test]
+async fn agents_add_usage_but_not_the_context_window() {
+    let e = env();
+    let api = MockApi::start(vec![
+        MockTurn::tools(&[
+            ("Task", json!({"description": "one", "prompt": "Say one."})),
+            ("Task", json!({"description": "two", "prompt": "Say two."})),
+        ]),
+        MockTurn::text("one"),
+        MockTurn::text("two"),
+        MockTurn::text("both done"),
+    ])
+    .await;
+    let (code, out, err) = run(&e, &api, &["-p", "--output-format", "json", "ask two agents"], None).await;
+    assert_eq!(code, 0, "{err}");
+    let v: Value = serde_json::from_str(out.trim()).unwrap();
+    let usage = v["modelUsage"].as_object().unwrap();
+    assert_eq!(usage.len(), 1, "{v}");
+    let m = usage.values().next().unwrap();
+    assert_eq!(m["contextWindow"], 1_000_000, "the model's window, once: {m}");
+    assert_eq!(m["inputTokens"], 4 * 100, "the parent's two requests and the agents' one each: {m}");
+}
+
 #[tokio::test]
 async fn host_stops_one_agent_and_the_turn_goes_on() {
     let e = env();

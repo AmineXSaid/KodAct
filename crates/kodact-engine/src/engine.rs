@@ -90,6 +90,9 @@ impl Drop for AbortOnDrop {
 /// it is, and a refusal for length compacts the conversation and tries again.
 pub(crate) const MIN_REPLY: u32 = 4_096;
 
+/// `modelUsage` fields that describe the model, not what was used: kept, never added up.
+const MODEL_LIMIT_KEYS: &[&str] = &["contextWindow", "maxOutputTokens"];
+
 /// Times a turn's request is sent again with half the reply budget, after refusals for length
 /// whose prompt fits the window: 32,000 → 16,000 → 8,000 → 4,096, then the conversation is
 /// compacted.
@@ -3325,6 +3328,11 @@ impl Engine {
                 let e = self.state.model_usage.entry(model.clone()).or_insert_with(|| json!({}));
                 for (k, v) in mu.as_object().into_iter().flatten() {
                     let merged = match (e.get(k), v) {
+                        // A limit is the model's, not a count: four agents on a 1M-token model
+                        // don't make a 4M-token window (field test 2026-12-14).
+                        (Some(a), b) if MODEL_LIMIT_KEYS.contains(&k.as_str()) && a.is_u64() && b.is_u64() => {
+                            json!(a.as_u64().unwrap_or(0).max(b.as_u64().unwrap_or(0)))
+                        }
                         (Some(a), b) if a.is_u64() && b.is_u64() => {
                             json!(a.as_u64().unwrap_or(0) + b.as_u64().unwrap_or(0))
                         }
