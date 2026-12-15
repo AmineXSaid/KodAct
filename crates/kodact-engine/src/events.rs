@@ -184,11 +184,19 @@ impl PermissionPrompter for DenyPrompter {
         if let Some(message) = message {
             return PermissionAnswer::Deny { message, interrupt: false };
         }
+        // The denial is of the whole class of change, not this one call: in the field test (run 03)
+        // "rerun with --allowedTools" read as a per-tool hurdle, and the model tried Edit, then sed
+        // through Bash, then Write for the same edit.
         PermissionAnswer::Deny {
             message: format!(
-                "Permission to use {} was denied: running non-interactively and nobody can approve it ({}). To allow it, \
-                 rerun with --allowedTools \"{}\", choose a --permission-mode, or add an allow rule to settings.",
-                p.tool_name, p.reason, p.tool_name
+                "Permission to use {tool} was denied ({reason}). This run is non-interactive: nobody can approve \
+                 anything in it, so every call that needs approval is denied, whatever the tool. Don't try the same \
+                 change another way (Edit, Write, NotebookEdit, or a shell command such as sed, tee or a redirect): it \
+                 is denied too, or goes round the person's settings. Do what you can without it, and end by saying \
+                 what still needs permission; the person can allow it by rerunning with --allowedTools \"{tool}\", \
+                 a --permission-mode, or an allow rule in settings.",
+                tool = p.tool_name,
+                reason = p.reason,
             ),
             interrupt: false,
         }

@@ -572,6 +572,24 @@ async fn a_hook_block_tells_the_model_not_to_go_round_it() {
     assert!(h.log.lock().unwrap().is_empty(), "nothing ran");
 }
 
+/// Field test 2026-12-14, should-fix "headless denials invite workarounds": with nobody to ask,
+/// a denied change tells the model that every call needing approval is denied, whatever the tool,
+/// so it doesn't try the same edit with sed or Write.
+#[tokio::test]
+async fn a_headless_denial_covers_the_change_not_just_the_tool() {
+    let h = Harness::new(vec![MockTurn::tool("Mut", json!({"tag": "edit"})), MockTurn::text("needs permission")]);
+    let mut e = h.engine_with(EngineConfig::default(), PermissionMode::Default, Arc::new(DenyPrompter), json!({}));
+    e.submit(prompt("fix the bug")).await;
+    let results = tool_results(&e);
+    assert_eq!(results.len(), 1);
+    let text = &results[0].1;
+    assert!(results[0].2, "{text}");
+    assert!(text.contains("every call that needs approval is denied, whatever the tool"), "{text}");
+    assert!(text.contains("Don't try the same change another way"), "{text}");
+    assert!(text.contains("--allowedTools \"Mut\""), "the person's way to allow it is kept: {text}");
+    assert!(h.log.lock().unwrap().is_empty());
+}
+
 /// A permission prompt tells Notification hooks the session waits on the person, with the
 /// message and its kind (which the matcher matches); a matcher for another kind stays quiet.
 #[tokio::test]
