@@ -629,7 +629,11 @@ async fn nemotron_and_unknown_models_get_a_reply_cap_not_the_endpoint_ceiling() 
     };
     assert_eq!(max_tokens(&["-p", "--model", nemotron, "hi"]).await, 65_000, "the table's reply limit");
     assert_eq!(max_tokens(&["-p", "--model", "acme/big-model", "hi"]).await, 262_144, "a quarter of the window");
-    assert_eq!(max_tokens(&["-p", "--model", "acme/other-model", "hi"]).await, 250_000, "the same rule, guessed window");
+    assert_eq!(
+        max_tokens(&["-p", "--model", "acme/other-model", "hi"]).await,
+        250_000,
+        "the same rule, guessed window"
+    );
 }
 
 #[tokio::test]
@@ -769,12 +773,64 @@ async fn autonomous_runs_have_no_question_tools_and_attempt_first() {
         );
     }
 
-    // Without the flag the question tools stay and nothing is added.
+    // Without the flag nothing is added, and the scheduling tools stay.
     let api = MockApi::start(vec![MockTurn::text("hi")]).await;
     run(&e, &api, &["-p", "hello"], None).await;
     let req = &api.requests()[0];
-    assert!(req["tools"].as_array().unwrap().iter().any(|t| t["name"] == "AskUserQuestion"));
+    assert!(req["tools"].as_array().unwrap().iter().any(|t| t["name"] == "ScheduleWakeup"));
     assert!(!req["system"].to_string().contains("Running unattended"));
+}
+
+fn tool_names(req: &Value) -> Vec<String> {
+    req["tools"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap().to_string()).collect()
+}
+
+/// Field test 2026-12-14: 8,140 input tokens to answer "PONG". `-p` with its prompt up front
+/// sent the question and plan tools with every request, though nobody can answer a question or
+/// approve a plan in it. They go; a host that answers, a hook that could, and plan mode keep
+/// what they use.
+#[tokio::test]
+async fn print_mode_sends_no_tools_that_need_someone_to_answer() {
+    let e = env();
+    let asks = ["AskUserQuestion", "EnterPlanMode", "ExitPlanMode"];
+    let api = MockApi::start(vec![MockTurn::text("PONG")]).await;
+    let (code, out, err) = run(&e, &api, &["-p", "say PONG"], None).await;
+    assert_eq!((code, out.trim()), (0, "PONG"), "{err}");
+    let req = &api.requests()[0];
+    let tools = tool_names(req);
+    for gone in asks {
+        assert!(!tools.contains(&gone.to_string()), "{gone} in {tools:?}");
+    }
+    assert!(tools.contains(&"Edit".to_string()) && tools.contains(&"Task".to_string()));
+    let lean = req["tools"].to_string().len();
+
+    // A host on stream-json can answer: everything stays.
+    let api = MockApi::start(vec![MockTurn::text("PONG")]).await;
+    let mut h = Host::spawn(command(&kodact_bin(), &e.cwd, &e.home, &api.url, &stream_args(&[])));
+    h.send_user("say PONG").await;
+    h.until(|v| v["type"] == "result").await;
+    let full = &api.requests()[0];
+    let tools = tool_names(full);
+    for kept in asks {
+        assert!(tools.contains(&kept.to_string()), "{kept} missing with a host");
+    }
+    assert!(full["tools"].to_string().len() > lean + 1500, "the three descriptions are what was saved");
+
+    // Plan mode presents its plan with ExitPlanMode.
+    let api = MockApi::start(vec![MockTurn::text("plan")]).await;
+    run(&e, &api, &["-p", "--permission-mode", "plan", "plan it"], None).await;
+    let tools = tool_names(&api.requests()[0]);
+    assert!(tools.contains(&"ExitPlanMode".to_string()) && !tools.contains(&"EnterPlanMode".to_string()));
+
+    // A PreToolUse hook can answer a question.
+    let dir = e.cwd.join(".kodact");
+    std::fs::create_dir_all(&dir).unwrap();
+    let hooks = json!({"hooks": {"PreToolUse": [{"matcher": "AskUserQuestion",
+        "hooks": [{"type": "command", "command": "true"}]}]}});
+    std::fs::write(dir.join("settings.json"), hooks.to_string()).unwrap();
+    let api = MockApi::start(vec![MockTurn::text("ok")]).await;
+    run(&e, &api, &["-p", "ask me"], None).await;
+    assert!(tool_names(&api.requests()[0]).contains(&"AskUserQuestion".to_string()));
 }
 
 #[tokio::test]
