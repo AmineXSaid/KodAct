@@ -348,3 +348,22 @@ async fn terminal_setup_install_writes_the_shift_enter_binding() {
     let sent = prompt_sent(&api);
     assert!(sent.contains("first line\\nsecond line"), "{sent}");
 }
+
+/// Field test 2026-12-14: a reply showed `• •`, a model's own bullet glyph after a `-`. One
+/// bullet per item, whether the model writes `-`, `- •` or `•`.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_reply_with_its_own_bullet_glyphs_shows_one_bullet_per_item() {
+    let d = dirs();
+    let reply = "Done:\n\n- • fixed the parser\n• added a test\n- kept the docs";
+    let api = MockApi::start(vec![MockTurn::text(reply)]).await;
+    let mut tui = Pty::spawn(&kodact_bin(), &d.cwd, &d.home, &api.url, &[], 100, 30);
+    tui.wait_for("What shall we build?", WAIT).unwrap_or_else(|s| panic!("no front page:\n{s}"));
+    tui.keys("fix it\r");
+    let screen = tui.wait_for("kept the docs", WAIT).unwrap_or_else(|s| panic!("no answer:\n{s}"));
+    assert!(!screen.contains("• •"), "a double bullet:\n{screen}");
+    for item in ["fixed the parser", "added a test", "kept the docs"] {
+        let row = screen.lines().find(|l| l.contains(item)).unwrap();
+        assert_eq!(row.matches('•').count(), 1, "{row:?}");
+        assert!(row.trim_start().starts_with("• "), "{row:?}");
+    }
+}
