@@ -573,6 +573,39 @@ async fn a_print_run_whose_edits_were_all_denied_does_not_exit_zero() {
     assert!(std::fs::read_to_string(e.cwd.join("money.py")).unwrap().contains("round("));
 }
 
+/// Field test 2026-12-14, should-fix "Nemotron 3 Ultra is missing from the model table": named
+/// with its maker (`--model nvidia/...`) it gets its own reply limit, and an endpoint's ceiling
+/// as large as the window (NVIDIA's "max tokens must not exceed 1048576", kept from an earlier
+/// session) is never taken for a reply size, for it or for a model KodAct doesn't know.
+#[tokio::test]
+async fn nemotron_and_unknown_models_get_a_reply_cap_not_the_endpoint_ceiling() {
+    let e = env();
+    let nemotron = "nvidia/nemotron-3-ultra-550b-a55b";
+    let api = MockApi::start(vec![MockTurn::text("a"), MockTurn::text("b"), MockTurn::text("c")]).await;
+    let learned = json!({format!("messages {}", api.url): {
+        nemotron: {"maxOutputTokens": 1_048_576, "learned": std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH).unwrap().as_secs()},
+        "acme/big-model": {"maxOutputTokens": 1_048_576, "learned": std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH).unwrap().as_secs()}
+    }});
+    std::fs::create_dir_all(e.home.join(".kodact/cache")).unwrap();
+    std::fs::write(e.home.join(".kodact/cache/learned-limits.json"), learned.to_string()).unwrap();
+    let max_tokens = |args: &[&str]| {
+        let (e, api) = (&e, &api);
+        let args: Vec<String> = args.iter().map(|a| a.to_string()).collect();
+        async move {
+            let args: Vec<&str> = args.iter().map(String::as_str).collect();
+            let (code, _, err) = run(e, api, &args, None).await;
+            assert_eq!(code, 0, "{err}");
+            // The turn's own request (a model whose window isn't known is probed first).
+            api.requests().last().unwrap()["max_tokens"].as_u64().unwrap()
+        }
+    };
+    assert_eq!(max_tokens(&["-p", "--model", nemotron, "hi"]).await, 65_000, "the table's reply limit");
+    assert_eq!(max_tokens(&["-p", "--model", "acme/big-model", "hi"]).await, 262_144, "a quarter of the window");
+    assert_eq!(max_tokens(&["-p", "--model", "acme/other-model", "hi"]).await, 250_000, "the same rule, guessed window");
+}
+
 #[tokio::test]
 async fn headless_denies_and_reports() {
     let e = env();

@@ -221,6 +221,22 @@ pub const MODELS: &[ModelInfo] = &[
         default_effort: None,
         supports_fast_mode: false,
     },
+    // NVIDIA's model card: a 1,048,576-token window; replies up to 65,000 tokens and list prices
+    // as an AI gateway states them (Vercel, 2026-12). Thinking is on unless the chat template
+    // turns it off (`requestParams`), as for any model KodAct doesn't know.
+    ModelInfo {
+        id: "nemotron-3-ultra-550b-a55b",
+        display_name: "Nemotron 3 Ultra",
+        context_window: 1_048_576,
+        max_output: 65_000,
+        input_price: 0.50,
+        output_price: 2.20,
+        cache_read_price: 0.50,
+        thinking: ThinkingStyle::Adaptive { off: OffMode::Disabled },
+        effort_levels: &[],
+        default_effort: None,
+        supports_fast_mode: false,
+    },
     gemini("gemini-3.1-pro", "Gemini 3.1 Pro", 65_536, (2.0, 12.0, 0.20)),
     gemini("gemini-3-pro", "Gemini 3 Pro", 65_536, (2.0, 12.0, 0.20)),
     gemini("gemini-3-flash", "Gemini 3 Flash", 65_536, (0.50, 3.0, 0.05)),
@@ -263,10 +279,14 @@ pub fn resolve_model(name: &str) -> String {
 
 /// Look up a model by id (or a dated / prefixed variant of one).
 pub fn model_info(id: &str) -> Option<&'static ModelInfo> {
-    MODELS
-        .iter()
-        .find(|m| m.id == id)
-        .or_else(|| MODELS.iter().filter(|m| id.starts_with(m.id)).max_by_key(|m| m.id.len()))
+    let find = |id: &str| {
+        MODELS
+            .iter()
+            .find(|m| m.id == id)
+            .or_else(|| MODELS.iter().filter(|m| id.starts_with(m.id)).max_by_key(|m| m.id.len()))
+    };
+    // Gateways name a model under its maker (`nvidia/nemotron-3-...`, `google/gemini-...`).
+    find(id).or_else(|| id.rsplit_once('/').and_then(|(_, base)| find(base)))
 }
 
 /// Limits set for a model from outside the built-in table: the `modelLimits`
@@ -449,23 +469,30 @@ fn info_with_fallback_window(id: &str, fallback: Option<u64>) -> ModelInfo {
             info.effort_levels = levels;
         }
     }
-    if let Some((l, _)) = limit_map().read().unwrap().get(id) {
+    let mut reply_stated = false;
+    if let Some((l, src)) = limit_map().read().unwrap().get(id) {
         if let Some(w) = l.context_window {
             info.context_window = w;
         }
         if let Some(o) = l.max_output {
-            info.max_output = o;
             // The window only guessed: an endpoint that takes a reply this long has a window
             // at least as long (NVIDIA's API states only "max tokens must not exceed 1048576").
             if model_info(id).is_none() && fallback.is_none() && l.context_window.is_none() {
                 info.context_window = info.context_window.max(u64::from(o));
+            }
+            // A bound as large as the whole window is the endpoint's ceiling on `max_tokens`,
+            // not a reply size (field test 2026-12-14: Nemotron 3 Ultra was asked for 1,048,576
+            // reply tokens, so no reply was ever cut). Only the user's own figure stands as is.
+            if *src == LimitsSource::Configured || u64::from(o) < info.context_window {
+                info.max_output = o;
+                reply_stated = true;
             }
         }
     }
     // A model nothing states a reply limit for: a share of its window, not a fixed figure. A
     // small model is never asked for more than it holds; a large one isn't cut to a small
     // guess. An endpoint that takes less says so when it refuses, and KodAct keeps its word.
-    if model_info(id).is_none() && stated_max_output(id).is_none() {
+    if model_info(id).is_none() && !reply_stated {
         info.max_output = guessed_max_output(info.context_window);
     }
     info
