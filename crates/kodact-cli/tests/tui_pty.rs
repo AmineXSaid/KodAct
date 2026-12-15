@@ -43,6 +43,22 @@ async fn a_typed_prompt_reaches_the_model_and_its_answer_is_shown() {
     assert!(prompt_sent(&api).contains("say hello"));
 }
 
+/// A prompt typed and sent while KodAct is still starting is sent, not left in the box with a
+/// new line under it (field test 2026-12-14: the terminal turned that Enter into a line feed
+/// before the UI took the keyboard).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_prompt_typed_while_kodact_starts_is_sent_on_enter() {
+    let d = dirs();
+    let api = MockApi::start(vec![MockTurn::text("Typed ahead and answered")]).await;
+    let mut tui = Pty::spawn(&kodact_bin(), &d.cwd, &d.home, &api.url, &[], 100, 30);
+    tui.keys("say hello\r");
+    let screen =
+        tui.wait_for("Typed ahead and answered", WAIT).unwrap_or_else(|s| panic!("the prompt was not sent:\n{s}"));
+    assert!(screen.contains("say hello"), "the prompt stays on screen:\n{screen}");
+    assert_eq!(api.requests().len(), 1);
+    assert!(prompt_sent(&api).contains("say hello"));
+}
+
 /// A pasted block is one prompt: its newlines are part of it, not Enter presses. (The baseline
 /// for a paste guard: an Enter that arrives with or right after a paste.)
 #[tokio::test(flavor = "multi_thread")]

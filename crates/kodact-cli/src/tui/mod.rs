@@ -859,6 +859,31 @@ fn restore() {
     let _ = out.flush();
 }
 
+/// The keys typed while KodAct started, before the UI took the terminal. Until then the
+/// terminal was in its ordinary mode, which turns Enter into a line feed: read now, that is
+/// Ctrl+J, a new line, and a prompt typed and sent at once sat in the box unsent (field test
+/// 2026-12-14). In these keys a line feed is Enter again.
+fn typeahead() -> Vec<Event> {
+    let mut out = vec![];
+    while crossterm::event::poll(Duration::ZERO).unwrap_or(false) {
+        match crossterm::event::read() {
+            Ok(ev) => out.push(cooked_enter(ev)),
+            Err(_) => break,
+        }
+    }
+    out
+}
+
+/// A line feed read from keys typed in the terminal's ordinary mode is the Enter key.
+fn cooked_enter(ev: Event) -> Event {
+    match ev {
+        Event::Key(k) if k.code == KeyCode::Char('j') && k.modifiers == KeyModifiers::CONTROL => {
+            Event::Key(crossterm::event::KeyEvent { code: KeyCode::Enter, modifiers: KeyModifiers::NONE, ..k })
+        }
+        other => other,
+    }
+}
+
 /// Restores the terminal when dropped, on every exit path.
 struct Guard;
 
@@ -1148,6 +1173,7 @@ pub async fn run(prompt: Option<String>, o: Opts) -> Result<i32, Fail> {
     // ends, the UI sees the channel close.
     let task = tokio::spawn(session::run(driver, rx, ui_tx));
     let guard = setup(full).map_err(|e| Fail::config(format!("cannot set up the terminal: {e}")))?;
+    let typed_ahead = typeahead();
     let draw_fail = |e: std::io::Error| Fail::config(format!("cannot draw on the terminal: {e}"));
     if full {
         app.transcript_indent = TRANSCRIPT_INDENT as usize;
@@ -1199,7 +1225,9 @@ pub async fn run(prompt: Option<String>, o: Opts) -> Result<i32, Fail> {
     let mut exiting = false;
     let mut stop = StopSignals::new();
     let mut stopped_by = None;
-    let mut pending_ev: Option<Event> = None;
+    // Events read but not handled yet: keys typed while KodAct started, and the one a burst of
+    // scroll keys stopped at.
+    let mut pending_ev: std::collections::VecDeque<Event> = typed_ahead.into();
     loop {
         // The conversation was replaced (/clear, /resume, /rewind): the screen starts
         // over before the conversation as it is now is written.
@@ -1290,7 +1318,7 @@ pub async fn run(prompt: Option<String>, o: Opts) -> Result<i32, Fail> {
             }
         }
         let now = Instant::now();
-        if pending_ev.is_none() && app.dirty && now.duration_since(last_draw) >= FRAME {
+        if pending_ev.is_empty() && app.dirty && now.duration_since(last_draw) >= FRAME {
             match &mut screen {
                 Display::Inline(screen) => {
                     app.input_width = (screen.width() as usize).saturating_sub(2).max(1);
@@ -1326,7 +1354,7 @@ pub async fn run(prompt: Option<String>, o: Opts) -> Result<i32, Fail> {
         let frame_wait = (last_draw + FRAME).saturating_duration_since(Instant::now());
         tokio::select! {
             ev = async {
-                if let Some(ev) = pending_ev.take() {
+                if let Some(ev) = pending_ev.pop_front() {
                     Some(Ok(ev))
                 } else {
                     events.next().await
@@ -1403,7 +1431,7 @@ pub async fn run(prompt: Option<String>, o: Opts) -> Result<i32, Fail> {
                                     ticks += 1;
                                 }
                                 other => {
-                                    pending_ev = Some(other);
+                                    pending_ev.push_front(other);
                                     break;
                                 }
                             }
