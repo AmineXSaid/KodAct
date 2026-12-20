@@ -2103,6 +2103,35 @@ mod tests {
         }
     }
 
+    /// An outage retried several times: its first retry is written with what KodAct is doing
+    /// ("waits and retries", not "try again"), the next ones only move the spinner's count, and
+    /// the last failure is written (test report 2026-12-20: two lines a retry, "try again in a
+    /// moment" while KodAct was retrying).
+    #[test]
+    fn an_outages_retries_are_written_once() {
+        let mut a = app(false);
+        a.busy = true;
+        let err = |tail: &str| {
+            UiEvent::Engine(kodact_engine::EngineEvent::Notice {
+                level: kodact_engine::NoticeLevel::Warning,
+                text: format!(
+                    "API Error: HTTP 500 (error) from http://gw.example.com/v1/chat/completions: boom.{tail}"
+                ),
+            })
+        };
+        a.on_event(err(" Retrying in 6s (attempt 1 of 10)."));
+        a.on_event(err(" Retrying in 12s (attempt 2 of 10)."));
+        a.on_event(err(" Retrying in 21s (attempt 3 of 10)."));
+        let lines: Vec<String> = a.take_pending().iter().map(crate::tui::text::plain).collect();
+        let text = lines.join("\n");
+        assert_eq!(text.matches("had an error").count(), 1, "{text}");
+        assert!(text.contains("KodAct waits and retries") && !text.contains("try again"), "{text}");
+        a.on_event(err(""));
+        let lines: Vec<String> = a.take_pending().iter().map(crate::tui::text::plain).collect();
+        let text = lines.join("\n");
+        assert!(text.contains("had an error") && text.contains("try again in a moment"), "the end is written: {text}");
+    }
+
     /// `/help` in a panel: a line too long for the box wraps under its indent, whole, instead of
     /// being cut with "…" (test report 2026-12-20: "(also /b…" then "/share)"), and End scrolls
     /// to the last wrapped row.

@@ -109,7 +109,13 @@ pub fn human_api_error(text: &str, model: &str, endpoint: &str) -> Option<(Strin
         };
         (format!("{host} is limiting requests"), next)
     } else if status.is_some_and(|c| c >= 500) {
-        (format!("{host} had an error"), format!("try again in a moment · {detail}"))
+        // Still being retried, it says so; "try again" is for the last failure, after the retries.
+        let next = if retry.is_some() {
+            format!("KodAct waits and retries · {detail}")
+        } else {
+            format!("try again in a moment · {detail}")
+        };
+        (format!("{host} had an error"), next)
     } else if lower.contains("could not connect")
         || lower.contains("unreachable")
         || lower.contains("lookup address")

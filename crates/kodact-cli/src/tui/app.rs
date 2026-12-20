@@ -331,6 +331,8 @@ pub struct App {
     ran_on: std::collections::HashMap<String, RanOn>,
     /// Calls the person refused in the permission dialog: shown as refused, not as failed runs.
     denied: std::collections::HashSet<String>,
+    /// An outage's first retry is in the scrollback: the next ones are counted on the spinner.
+    retry_noted: bool,
     /// Every sub-agent of the session, in the order started, for `/manager`.
     pub agent_log: Vec<AgentRecord>,
     /// Where the latest turn's agents start in [`agent_log`](Self::agent_log): the sidebar's
@@ -522,6 +524,7 @@ impl App {
             calls: Default::default(),
             ran_on: Default::default(),
             denied: Default::default(),
+            retry_noted: false,
             agent_log: Vec::new(),
             agents_from: 0,
             summary_named: None,
@@ -966,6 +969,14 @@ impl App {
 
     fn notice(&mut self, level: NoticeLevel, text: &str) {
         let t = self.theme;
+        // An outage's retries: the first goes into the scrollback, the next ones only move the
+        // spinner's count ("retry 3 of 10 in 21s"), instead of two lines each. The last failure,
+        // and a new outage after the model answered, are written again.
+        let retrying = text.starts_with("API Error") && text.contains(". Retrying in ");
+        if retrying && self.retry_noted {
+            return;
+        }
+        self.retry_noted = retrying;
         // A mark in the level's colour; the words stay readable.
         let (mark, mark_st, st) = match level {
             NoticeLevel::Info => ("·", t.dim(), t.dim()),
@@ -979,7 +990,6 @@ impl App {
             self.model_down = true;
         }
         let text = human.as_ref().map(|(head, _)| head.as_str()).unwrap_or(text);
-        // The mark in the column of every other mark (❯, ●, ✓), the words in the text's.
         // A shell command's transcript (`!git status`: `$ cmd` then its output) keeps its lines; prose
         // is reflowed, which would join the command with its output's first lines.
         let rows: Vec<String> = if text.starts_with("$ ") {
@@ -987,6 +997,7 @@ impl App {
         } else {
             super::format::reflow(text)
         };
+        // The mark in the column of every other mark (❯, ●, ✓), the words in the text's.
         for (i, l) in rows.iter().enumerate() {
             let lead = if i == 0 { Span::styled(format!("{mark} "), mark_st) } else { Span::raw("  ") };
             self.pending.push(Line::from(vec![lead, Span::styled(l.to_string(), st)]));
@@ -1207,6 +1218,7 @@ impl App {
             EngineEvent::Stream { parent_tool_use_id: None, .. } => {
                 self.last_data = Some(Instant::now());
                 self.retry = None;
+                self.retry_noted = false;
             }
             EngineEvent::Assistant { parent_tool_use_id: None, .. }
             | EngineEvent::User { parent_tool_use_id: None, .. }

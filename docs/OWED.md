@@ -72,6 +72,7 @@ known to help until it is measured.
 | A call refused in the permission dialog shows as `✗ Denied <command>` / "You said no; nothing was run", not as a failed run over the note written for the model | this commit | tool design / the transcript says what happened | none: TUI display only; covered by `tui::render::tests::a_refused_command_is_shown_as_denied_not_as_a_failed_run` | none owed: nothing a model run measures | — |
 | `!command` output keeps its lines: the command on its own line, the output under it | this commit | tool design / shell output readable as a terminal shows it | none: TUI display only; covered by `tui::render::tests::a_shell_commands_output_keeps_its_lines` | none owed: nothing a model run measures | — |
 | A panel (`/help`, a long command answer) wraps its text at the box's own width, keeping the indent, and scrolls to its last wrapped row; nothing is cut with "…" | this commit | tool design / help readable at any terminal width | none: TUI display only; covered by `tui::render::tests::help_wraps_in_its_panel_and_scrolls_to_the_end` | none owed: nothing a model run measures | — |
+| An outage's retries are written once (the first, saying KodAct waits and retries); the next ones move the spinner's count; the last failure is written | this commit | failure recovery / a readable transcript through an outage | none: TUI display only; covered by `tui::render::tests::an_outages_retries_are_written_once` | none owed: nothing a model run measures | — |
 
 ## Done
 
