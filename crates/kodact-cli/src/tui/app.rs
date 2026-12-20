@@ -1551,10 +1551,13 @@ impl App {
                 }
                 DialogKind::Plan
             }
-            _ => DialogKind::Permission {
-                always: prompt.suggestions.first().and_then(rule_text),
-                danger: danger_of(&prompt.tool_name, &prompt.input, &self.status.cwd),
-            },
+            _ => {
+                let danger = danger_of(&prompt.tool_name, &prompt.input, &self.status.cwd);
+                // What can't be undone is allowed once or not at all: an "always" rule for
+                // `rm -rf ./*` would run every later deletion like it without a question.
+                let always = if danger.is_some() { None } else { prompt.suggestions.first().and_then(rule_text) };
+                DialogKind::Permission { always, danger }
+            }
         };
         // A destructive command starts on Deny, so a stray Enter never runs it.
         let selected = match &kind {

@@ -1445,6 +1445,55 @@ mod tests {
         });
     }
 
+    /// A destructive command is never offered as an "always" rule, even when the permission
+    /// engine suggests one: its prompt has Allow once and Deny, and `a` allows nothing.
+    #[test]
+    fn a_destructive_command_offers_no_always_rule() {
+        use kodact_permissions::{Behavior, RuleValue, Suggestion};
+        let mut a = app(false);
+        a.busy = true;
+        let (tx, mut rx) = tokio::sync::oneshot::channel();
+        let rule = |c: &str| Suggestion::AddRules {
+            rules: vec![RuleValue { tool_name: "Bash".into(), rule_content: Some(c.into()) }],
+            behavior: Behavior::Allow,
+            destination: "localSettings".into(),
+        };
+        a.on_event(UiEvent::Ask {
+            prompt: PermissionPrompt {
+                tool_name: "Bash".into(),
+                tool_use_id: "t".into(),
+                input: json!({"command": "rm -rf ./*"}),
+                reason: String::new(),
+                suggestions: vec![rule("rm -rf ./* *")],
+                blocked_path: None,
+            },
+            reply: tx,
+        });
+        let (rows, _) = draw(&live_view(&a, 80, 40), 80);
+        let text = rows.join("\n");
+        assert!(text.contains("It can't be undone."), "{text}");
+        assert!(!text.contains("Always allow"), "no always rule for a deletion: {text}");
+        assert!(text.contains("❯ 2. Deny") && text.contains("y to allow · Enter, n or Esc to deny"), "{text}");
+        a.on_key(KeyEvent::new(KeyCode::Char('a'), KeyModifiers::NONE));
+        assert!(a.dialog.is_some() && rx.try_recv().is_err(), "`a` answers nothing");
+        // A routine command keeps its "always" option.
+        let (tx, _rx) = tokio::sync::oneshot::channel();
+        a.dialog = None;
+        a.on_event(UiEvent::Ask {
+            prompt: PermissionPrompt {
+                tool_name: "Bash".into(),
+                tool_use_id: "t2".into(),
+                input: json!({"command": "cargo test"}),
+                reason: String::new(),
+                suggestions: vec![rule("cargo test *")],
+                blocked_path: None,
+            },
+            reply: tx,
+        });
+        let (rows, _) = draw(&live_view(&a, 80, 40), 80);
+        assert!(rows.join("\n").contains("Always allow Bash(cargo test *)"), "{rows:?}");
+    }
+
     /// A Bash prompt is open and the person switches to Auto. A routine command is answered here
     /// at once; one Auto still asks about stays while the engine waits, and closes once the engine
     /// withdraws it (a later switch decided the call).
