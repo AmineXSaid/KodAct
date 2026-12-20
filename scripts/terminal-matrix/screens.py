@@ -107,7 +107,9 @@ def fan_out(stub, slow=8.0):
         quick = i in (0, 1, 4)
         stub.rules[f"{tag}: do"] = [
             {"text": f"Looking at {d}.", "tools": [("Read", {"file_path": "notes.txt"})], "delay": 0.3},
-            {"text": f"found: expiry compared in ms vs seconds ({d})", "delay": 0.5 if quick else slow},
+            # The Plan agent's model goes quiet for 50 s: the board flags it after 30.
+            {"text": f"found: expiry compared in ms vs seconds ({d})",
+             "delay": 50.0 if kind == "Plan" else 0.5 if quick else slow},
         ]
 
 
@@ -124,7 +126,10 @@ def scene_agents(out, cols, rows):
         t.wait(lambda s: "done" in s and ("agents" in s or "Agents" in s), timeout=30)
         t.pump(2.5)
         shoot(t, os.path.join(out, "tui-agents-board.png"))
-        t.wait(lambda s: "patched and checked" in s, timeout=40)
+        t.wait(lambda s: "no data for" in s, timeout=45)
+        t.pump(0.5)
+        shoot(t, os.path.join(out, "tui-agents-silent.png"))
+        t.wait(lambda s: "patched and checked" in s, timeout=60)
         t.pump(1.0)
         shoot(t, os.path.join(out, "tui-agents-done.png"))
     finally:
