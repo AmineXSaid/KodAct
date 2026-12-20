@@ -21,6 +21,7 @@ mod output;
 mod relay;
 mod repl;
 mod sessions_cmd;
+mod stdin_writer;
 mod term;
 mod tui;
 
@@ -226,37 +227,49 @@ impl std::io::Write for SwitchWriter {
     }
 }
 
-/// How long `-p "prompt"` waits for stdin to say something (field test M7).
+/// How long `-p "prompt"` waits for stdin to say something when it can't tell who writes to it
+/// (field test M7).
 const STDIN_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
+/// The wait for a pipe the programs that started kodact hold open: what they write comes at once
+/// (`subprocess.run(input=...)`), and most never write (a CI runner, an IDE, `ssh`).
+const INHERITED_STDIN_WAIT: std::time::Duration = std::time::Duration::from_millis(250);
 
 /// The prompt for print mode: the argument and/or piped stdin. With no argument, stdin is the
-/// prompt and is read to its end. With one, piped input is added when it comes: a pipe that
-/// stays open and silent (CI, `ssh`, `docker exec -i`, a parent that never closes it) doesn't
-/// hold the run, which goes on after [`STDIN_WAIT`] with the argument alone, said on stderr.
+/// prompt and is read to its end. With one, piped input is added when it comes, by who writes it
+/// ([`stdin_writer`]): a command piped in from a shell is waited for to its end, however slow (`make
+/// 2>&1 | kodact -p "why did it fail"`); a pipe the parent holds open and silent (CI, `ssh`, a
+/// script's subprocess) is read for a moment and not waited on; one that can't be told holds the
+/// run for [`STDIN_WAIT`], said on stderr.
 fn print_prompt(arg: Option<String>) -> String {
     let mut piped = String::new();
     if !term::get().stdin_tty {
         if arg.is_none() {
             std::io::stdin().read_to_string(&mut piped).ok();
         } else {
-            let (complete, text) = read_stdin_while_it_talks(STDIN_WAIT);
-            piped = text;
-            if !complete {
-                eprintln!(
-                    "{}",
-                    if piped.is_empty() {
-                        format!(
-                            "kodact: nothing came on stdin in {}s: going on with the prompt argument alone \
-                             (stdin is still open; use `< /dev/null` to skip the wait).",
-                            STDIN_WAIT.as_secs()
-                        )
-                    } else {
-                        format!(
-                            "kodact: stdin went quiet for {}s without closing: going on with what came.",
-                            STDIN_WAIT.as_secs()
-                        )
+            match stdin_writer::stdin_writer() {
+                stdin_writer::Writer::Producer => piped = read_stdin(STDIN_WAIT, true).1,
+                stdin_writer::Writer::Ancestors => piped = read_stdin(INHERITED_STDIN_WAIT, false).1,
+                stdin_writer::Writer::Unknown => {
+                    let (complete, text) = read_stdin(STDIN_WAIT, false);
+                    piped = text;
+                    if !complete {
+                        eprintln!(
+                            "{}",
+                            if piped.is_empty() {
+                                format!(
+                                    "kodact: nothing came on stdin in {}s: going on with the prompt argument alone \
+                                     (stdin is still open; use `< /dev/null` to skip the wait).",
+                                    STDIN_WAIT.as_secs()
+                                )
+                            } else {
+                                format!(
+                                    "kodact: stdin went quiet for {}s without closing: going on with what came.",
+                                    STDIN_WAIT.as_secs()
+                                )
+                            }
+                        );
                     }
-                );
+                }
             }
         }
     }
@@ -268,9 +281,10 @@ fn print_prompt(arg: Option<String>) -> String {
     }
 }
 
-/// Stdin as it comes, until it closes (true) or says nothing for `quiet` (false). The reading
-/// thread is left behind in the second case; the process doesn't wait for it.
-fn read_stdin_while_it_talks(quiet: std::time::Duration) -> (bool, String) {
+/// Stdin as it comes, until it closes (true) or says nothing for `quiet` (false). With
+/// `to_the_end`, a quiet spell is said once on stderr and the reading goes on until it closes.
+/// The reading thread is left behind when it returns early; the process doesn't wait for it.
+fn read_stdin(quiet: std::time::Duration, to_the_end: bool) -> (bool, String) {
     let (tx, rx) = std::sync::mpsc::channel::<Option<Vec<u8>>>();
     std::thread::spawn(move || {
         let mut stdin = std::io::stdin();
@@ -290,11 +304,18 @@ fn read_stdin_while_it_talks(quiet: std::time::Duration) -> (bool, String) {
         }
     });
     let mut bytes = vec![];
+    let mut said = false;
     loop {
         match rx.recv_timeout(quiet) {
             Ok(Some(chunk)) => bytes.extend(chunk),
             Ok(None) | Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
                 return (true, String::from_utf8_lossy(&bytes).into_owned())
+            }
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) if to_the_end => {
+                if !said {
+                    eprintln!("kodact: waiting for the command piped in to finish (Ctrl-C to stop).");
+                    said = true;
+                }
             }
             Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
                 return (false, String::from_utf8_lossy(&bytes).into_owned())

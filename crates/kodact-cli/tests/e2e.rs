@@ -2537,6 +2537,37 @@ async fn print_mode_with_a_prompt_does_not_wait_on_an_open_silent_stdin() {
         .unwrap();
     assert!(started.elapsed() < Duration::from_secs(10));
     assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "PONG");
-    assert!(String::from_utf8_lossy(&out.stderr).contains("nothing came on stdin"));
     assert_eq!(api.requests()[0]["messages"][0]["content"].to_string().matches("Reply PONG").count(), 1);
+    // The pipe is the parent's (this test's), as a CI runner's or a script's is: on Linux, where
+    // that can be seen, it isn't waited on, and nothing is said.
+    if cfg!(target_os = "linux") {
+        assert!(started.elapsed() < Duration::from_millis(1500), "{:?}", started.elapsed());
+        assert!(!String::from_utf8_lossy(&out.stderr).contains("nothing came on stdin"));
+    } else {
+        assert!(String::from_utf8_lossy(&out.stderr).contains("nothing came on stdin"));
+    }
+}
+
+/// A command piped in from a shell is waited for to its end, however long it is silent:
+/// `make 2>&1 | kodact -p "why did it fail"` (test report 2026-12-20: after 2 s of quiet the run
+/// went on without the build's output).
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn print_mode_waits_for_a_slow_command_piped_in() {
+    let e = env();
+    let api = MockApi::start(vec![MockTurn::text("read it")]).await;
+    let mut producer = std::process::Command::new("sh")
+        .args(["-c", "sleep 3; echo BUILD-FAILED-AT-LINE-9"])
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let pipe = producer.stdout.take().unwrap();
+    let mut c = command(&kodact_bin(), &e.cwd, &e.home, &api.url, &["-p", "why did it fail"]);
+    c.stdin(Stdio::from(pipe)).stdout(Stdio::piped()).stderr(Stdio::piped());
+    let out = tokio::time::timeout(Duration::from_secs(30), c.output()).await.unwrap().unwrap();
+    let _ = producer.wait();
+    assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "read it");
+    let sent = api.requests()[0]["messages"][0]["content"].to_string();
+    assert!(sent.contains("BUILD-FAILED-AT-LINE-9") && sent.contains("why did it fail"), "{sent}");
+    assert!(String::from_utf8_lossy(&out.stderr).contains("waiting for the command piped in"));
 }
