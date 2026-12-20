@@ -188,7 +188,12 @@ pub async fn execute(d: &mut Driver, text: &str) -> Exec {
     let cwd = d.info.cwd.clone();
     let (id, args) = match parse(text, &d.catalog) {
         Invocation::NotACommand => return Exec::Submit(MessageContent::Text(text.to_string())),
-        Invocation::Unknown(name) => return err(format!("Unknown command: /{name}")),
+        Invocation::Unknown(name) => {
+            return err(match d.catalog.closest(name, d.surface) {
+                Some(near) => format!("Unknown command: /{name}. Did you mean /{near}?"),
+                None => format!("Unknown command: /{name}"),
+            })
+        }
         Invocation::Custom { def, args } => {
             let def = def.clone();
             let args = args.to_string();

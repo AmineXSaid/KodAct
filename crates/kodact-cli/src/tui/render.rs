@@ -359,7 +359,7 @@ fn status(app: &App, w: usize, now: Instant) -> Line<'static> {
         vec![Span::styled(left, left_style)]
     };
     // While a turn runs, readouts in brackets take the folder's place, as a dashboard's
-    // footer: `opus [ working ]  agents [ 2 live ]  ctx [ 8.7k ]`.
+    // footer: `opus [ working ]  agents [ 2 live ]  context [ 8.7k ]`.
     let left_spans = if folder && app.busy && w >= 60 { readouts_line(app).unwrap_or(left_spans) } else { left_spans };
     let left: String = left_spans.iter().map(|s| s.content.as_ref()).collect();
     let room = w.saturating_sub(text_width(&left) + 2 * lead + 2);
@@ -390,7 +390,10 @@ fn readouts_line(app: &App) -> Option<Vec<Span<'static>>> {
     if s.model.is_empty() {
         return None;
     }
-    let live = app.running.iter().filter(|r| is_agent(&r.name)).count();
+    // The agents at work, as the board counts them: one that has finished isn't live, though
+    // its result waits for its batch's.
+    let calls = app.running.iter().filter(|r| is_agent(&r.name)).count();
+    let live = if calls > 0 { super::board::counts(app).0 } else { 0 };
     let doing = if live > 0 { "orchestrating" } else { "working" };
     let field = |label: String, label_style: Style, value: String, tone: Style| -> Vec<Span<'static>> {
         vec![
@@ -409,7 +412,7 @@ fn readouts_line(app: &App) -> Option<Vec<Span<'static>>> {
     if s.context_tokens > 0 {
         out.push(Span::raw("  "));
         let held = tokens(s.context_tokens).replace(" tokens", "");
-        out.extend(field("ctx".into(), t.subtle(), held, t.role(palette::RETURN)));
+        out.extend(field("context".into(), t.subtle(), held, t.role(palette::RETURN)));
     }
     Some(out)
 }
@@ -862,7 +865,12 @@ fn live_view_inner(app: &App, width: u16, max_height: u16, now: Instant, front_b
         } else {
             // What it is doing, in words: waiting on its agents, running a step, writing,
             // thinking; the default style keeps the esc key on the status line only.
-            let agents = app.running.iter().filter(|r| is_agent(&r.name)).count();
+            // The agents at work and finished, as the board counts them: one whose last message
+            // ended its turn is finished, though its result waits for its batch's.
+            let calls = app.running.iter().filter(|r| is_agent(&r.name)).count();
+            let (agents, agents_done) = if calls > 0 { super::board::counts(app) } else { (0, 0) };
+            let (agents, agents_done) =
+                if agents + agents_done == 0 { (calls, app.agents_done) } else { (agents, agents_done) };
             // The endpoint has been silent a while, or a failed call waits to be sent again:
             // say that, with how long, rather than a verb that reads as the model at work.
             let waiting = (app.running.is_empty()).then(|| endpoint_wait(app, now)).flatten();
@@ -888,16 +896,25 @@ fn live_view_inner(app: &App, width: u16, max_height: u16, now: Instant, front_b
                 }
                 None => verb,
             };
+            // Under the board, the totals its rows leave out: how many are done, and what the
+            // agents have read in their own contexts.
             let done = if agents > 0 {
-                format!("{} of {} done · ", app.agents_done, agents + app.agents_done)
+                let read = super::board::read_tokens(app);
+                let read = if read > 0 { format!("read {} · ", tokens(read)) } else { String::new() };
+                format!("{agents_done} of {} done · {read}", agents + agents_done)
             } else {
                 String::new()
             };
-            let rest = if app.look == super::look::Look::Frame {
-                format!(" ({done}{}s)", since.as_secs())
-            } else {
-                format!(" ({done}{}s · esc to interrupt)", since.as_secs())
+            // No data since the turn began: the silence and the turn are the same time, said once.
+            let silent_throughout = waiting.is_some() && app.retry.is_none() && app.last_data == app.busy_since;
+            let elapsed = if silent_throughout { String::new() } else { format!("{}s", since.as_secs()) };
+            let inner = match (app.look == super::look::Look::Frame, elapsed.is_empty()) {
+                (true, _) => format!("{done}{elapsed}"),
+                (false, true) => format!("{done}esc to interrupt"),
+                (false, false) => format!("{done}{elapsed} · esc to interrupt"),
             };
+            let inner = inner.trim_end_matches(" · ").to_string();
+            let rest = if inner.is_empty() { String::new() } else { format!(" ({inner})") };
             let room = w.saturating_sub(2 + text_width(&verb) + 1);
             line.push(Span::styled(fit(&rest, room), t.subtle()));
         }
@@ -1611,12 +1628,9 @@ mod tests {
         a.running.push(agent("t2", "Find the config", serde_json::json!({})));
         let (rows, _) = draw(&live_view_at(&a, 100, 20, start + Duration::from_secs(4)), 100);
         let text = rows.join("\n");
-        // Two agents: the board, the lane naming both models, the session's first.
+        // Two agents: the board, the kind's row naming the model that isn't the session's.
         let lane = rows.iter().position(|r| r.contains("general-purpose")).unwrap_or_else(|| panic!("{text}"));
-        assert!(
-            rows[lane + 1].contains("kgpt-reasoning-text") || rows[lane + 1].contains("deep-thinking +1"),
-            "{text}"
-        );
+        assert!(rows[lane].contains("0/2  kgpt-reasoning-text · "), "{text}");
         // One agent alone keeps its row, with the model badge before its time.
         a.running.remove(1);
         let (rows, _) = draw(&live_view_at(&a, 100, 20, start + Duration::from_secs(4)), 100);
@@ -1709,6 +1723,7 @@ mod tests {
         assert!(at(&a, 3).contains("Working… (3s)"), "a short wait is work: {}", at(&a, 3));
         let text = at(&a, 40);
         assert!(text.contains("Waiting for integrate.example.com… · no data for 40s"), "{text}");
+        assert!(!text.contains("(40s)"), "silent since the start: the time is said once: {text}");
         assert!(!text.contains("Working"), "{text}");
         // A failed call waiting to go again says so, and when.
         a.on_event(UiEvent::Engine(kodact_engine::EngineEvent::System {
@@ -1865,10 +1880,178 @@ mod tests {
             uuid: "u".into(),
             parent_tool_use_id: None,
         }));
-        b.agents_done = 2;
         let text = draw(&live_view(&b, 100, 14), 100).0.join("\n");
         assert!(text.contains("running  Explore core"), "{text}");
-        assert!(text.contains("Waiting for 1 agent… (2 of 3 done · 0s)"), "{text}");
+        assert!(text.contains("Waiting for 1 agent… (0 of 1 done · 0s)"), "{text}");
+    }
+
+    #[test]
+    fn the_working_line_names_the_context_in_words() {
+        let mut a = app(false);
+        a.look = crate::tui::look::Look::Frame;
+        a.status.model = "quick-thinking".into();
+        typed(&mut a, "ola");
+        a.on_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+        let mut s = a.status.clone();
+        s.context_tokens = 8_100;
+        s.session_tokens = 27_900;
+        a.on_event(UiEvent::Status(s));
+        let text = draw(&live_view(&a, 140, 14), 140).0.join("\n");
+        // Two counts, two names: the context now on the line, the session's total in the box.
+        assert!(text.contains("context [ 8.1k ]"), "{text}");
+        assert!(text.contains("27.9k tokens used"), "{text}");
+    }
+
+    /// The board's rows from the engine's events: a sub-agent silent for half a minute is named on
+    /// its kind's row until it sends something; the spinner under the board says what the agents
+    /// have read.
+    #[test]
+    fn a_sub_agent_silent_for_a_while_is_flagged_until_it_speaks() {
+        use kodact_engine::EngineEvent;
+        let mut a = app(true);
+        typed(&mut a, "fan out");
+        a.on_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+        let call = |id: &str, kind: &str| kodact_types::ContentBlock::ToolUse {
+            id: id.into(),
+            name: "Task".into(),
+            input: serde_json::json!({"subagent_type": kind, "description": format!("job {id}"), "prompt": "p"}),
+            cache_control: None,
+            provider: None,
+        };
+        let msg = |content: Vec<kodact_types::ContentBlock>| kodact_types::ApiMessage {
+            id: "m".into(),
+            kind: "message".into(),
+            role: kodact_types::Role::Assistant,
+            model: "m".into(),
+            content,
+            stop_reason: None,
+            stop_sequence: None,
+            usage: Default::default(),
+        };
+        a.on_event(UiEvent::Engine(EngineEvent::Assistant {
+            message: msg(vec![call("t1", "Explore"), call("t2", "Plan")]),
+            parent_tool_use_id: None,
+            uuid: "u".into(),
+        }));
+        let mut m = msg(vec![]);
+        m.usage.input_tokens = 3_600;
+        a.on_event(UiEvent::Engine(EngineEvent::Assistant {
+            message: m.clone(),
+            parent_tool_use_id: Some("t1".into()),
+            uuid: "u1".into(),
+        }));
+        let later = Instant::now() + Duration::from_secs(45);
+        let text = |a: &App| draw(&live_view_at(a, 120, 30, later), 120).0.join("\n");
+        let seen = text(&a);
+        assert!(seen.contains("⚠ no data for 4"), "both have been quiet 45 s: {seen}");
+        assert!(seen.contains("read 3.6k tokens"), "the spinner says what they read: {seen}");
+        // A minute on, the Plan agent speaks: its row stops warning; the Explore one still does.
+        for r in &mut a.agent_log {
+            r.heard = Instant::now().checked_sub(Duration::from_secs(60)).unwrap();
+        }
+        a.on_event(UiEvent::Engine(EngineEvent::Assistant {
+            message: msg(vec![]),
+            parent_tool_use_id: Some("t2".into()),
+            uuid: "u2".into(),
+        }));
+        let later = Instant::now() + Duration::from_secs(5);
+        let seen = draw(&live_view_at(&a, 120, 30, later), 120).0;
+        let row = |k: &str| seen.iter().find(|r| r.trim_start().starts_with(k)).cloned().unwrap_or_default();
+        assert!(!row("Plan").contains('⚠'), "{seen:#?}");
+        assert!(row("Explore").contains("⚠ no data for 6"), "{seen:#?}");
+    }
+
+    /// Parallel agents' results come back together, when the slowest ends: an agent whose last
+    /// message ended its turn shows as finished on the board and in the spinner's count before
+    /// then, and one that speaks again is at work again.
+    #[test]
+    fn an_agent_that_has_finished_shows_so_before_its_batch_returns() {
+        use kodact_engine::EngineEvent;
+        use kodact_types::{ContentBlock, StopReason};
+        let mut a = app(true);
+        typed(&mut a, "fan out");
+        a.on_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+        let call = |id: &str| ContentBlock::ToolUse {
+            id: id.into(),
+            name: "Task".into(),
+            input: serde_json::json!({"subagent_type": "Explore", "description": format!("job {id}"), "prompt": "p"}),
+            cache_control: None,
+            provider: None,
+        };
+        let msg = |content: Vec<ContentBlock>, stop: StopReason| kodact_types::ApiMessage {
+            id: "m".into(),
+            kind: "message".into(),
+            role: kodact_types::Role::Assistant,
+            model: "m".into(),
+            content,
+            stop_reason: Some(stop),
+            stop_sequence: None,
+            usage: Default::default(),
+        };
+        let said = |id: &str, m: kodact_types::ApiMessage| {
+            UiEvent::Engine(EngineEvent::Assistant {
+                message: m,
+                parent_tool_use_id: Some(id.into()),
+                uuid: "u".into(),
+            })
+        };
+        a.on_event(UiEvent::Engine(EngineEvent::Assistant {
+            message: msg(vec![call("t1"), call("t2")], StopReason::ToolUse),
+            parent_tool_use_id: None,
+            uuid: "u".into(),
+        }));
+        let screen = |a: &App| draw(&live_view(a, 120, 30), 120).0.join("\n");
+        assert!(screen(&a).contains("0/2") && screen(&a).contains("0 of 2 done"), "{}", screen(&a));
+        // t1's last message: it has finished, though no result has come back.
+        a.on_event(said("t1", msg(vec![ContentBlock::text("found: expiry in ms")], StopReason::EndTurn)));
+        let seen = screen(&a);
+        assert!(seen.contains("1/2") && seen.contains("1 of 2 done"), "{seen}");
+        assert!(seen.contains("agents [ 1 live ]"), "the status line counts the same: {seen}");
+        assert!(seen.contains('✓'), "{seen}");
+        // It speaks again (a finish check sent it back): at work again.
+        a.on_event(said("t1", msg(vec![call("x")], StopReason::ToolUse)));
+        let seen = screen(&a);
+        assert!(seen.contains("0/2") && seen.contains("0 of 2 done"), "{seen}");
+    }
+
+    #[test]
+    fn switching_models_after_a_turn_adds_no_turn_line() {
+        use kodact_engine::EngineEvent;
+        let mut a = app(false);
+        a.status.model = "quick-thinking".into();
+        typed(&mut a, "ola");
+        a.on_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+        let start = kodact_types::ApiMessage {
+            id: "m".into(),
+            kind: "message".into(),
+            role: kodact_types::Role::Assistant,
+            model: "m".into(),
+            content: vec![],
+            stop_reason: None,
+            stop_sequence: None,
+            usage: Default::default(),
+        };
+        a.on_event(UiEvent::Engine(EngineEvent::Stream {
+            event: kodact_types::StreamEvent::MessageStart { message: start },
+            parent_tool_use_id: None,
+        }));
+        let mut s = a.status.clone();
+        s.session_tokens += 8_100;
+        a.on_event(UiEvent::Status(s));
+        a.on_event(UiEvent::Idle);
+        let lines: Vec<String> = a.take_pending().iter().map(crate::tui::text::plain).collect();
+        assert!(lines.last().unwrap().ends_with("0s · 8.1k tokens"), "{lines:?}");
+        // `/model` several times: each is a command, not a turn, and reaches no model.
+        for model in ["deep-thinking", "quick-thinking", "deep-thinking"] {
+            typed(&mut a, &format!("/model {model}"));
+            a.on_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+            let mut s = a.status.clone();
+            s.model = model.into();
+            a.on_event(UiEvent::Status(s));
+            a.on_event(UiEvent::Idle);
+            let lines: Vec<String> = a.take_pending().iter().map(crate::tui::text::plain).collect();
+            assert!(!lines.iter().any(|l| l.contains("tokens") || l.trim_end().ends_with("0s")), "{model}: {lines:?}");
+        }
     }
 
     #[test]
@@ -2682,14 +2865,13 @@ mod tests {
         let start = a.running[0].since;
         let v = live_view_at(&a, 100, 40, start + Duration::from_millis(250));
         let (rows, _) = draw(&v, 100);
-        // Five agents: the board, one lane for their kind, a block an agent, and what the
+        // Five agents: the board, one row for their kind, a mark an agent, and what the
         // latest step is, from the folder; no row of its own for each.
         let all = rows.join("\n");
-        assert!(rows.iter().any(|r| r.contains("» 5 agents · each in its own context «")), "{all}");
         let lane = rows.iter().find(|r| r.contains("Explore")).expect("the lane");
-        assert_eq!(lane.matches('[').count(), 5, "a block an agent: {lane}");
-        assert!(lane.trim_end_matches(" │").ends_with("0%"), "{lane}");
-        assert!(all.contains("● 0/5 agents · Reading src/lib.rs"), "{all}");
+        assert!(lane.trim_end().ends_with("0/5  Reading src/lib.rs"), "{lane}");
+        let marks = lane.chars().filter(|c| kodact_core::glyphs::SPINNER.iter().any(|s| s.starts_with(*c))).count();
+        assert_eq!(marks, 5, "a mark an agent: {lane}");
         assert!(!rows.iter().any(|r| r.contains(" running  ")), "{all}");
         assert!(!all.contains("Delegating"), "{all}");
         assert!(rows.iter().any(|r| r.contains("Waiting for 5 agents…")), "{rows:#?}");

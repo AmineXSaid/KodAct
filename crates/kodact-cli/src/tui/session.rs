@@ -1000,6 +1000,14 @@ mod tests {
         assert!(evs
             .iter()
             .any(|e| matches!(e, UiEvent::Reply { text, is_error: true } if text.contains("Unknown command"))));
+        // A typo names the command it was probably meant to be.
+        t.to.send(ToSession::Input("/modem".into())).unwrap();
+        let evs = until_idle(&mut t.ui).await;
+        assert!(
+            evs.iter().any(|e| matches!(e, UiEvent::Reply { text, is_error: true }
+                if text == "Unknown command: /modem. Did you mean /model?")),
+            "a typo names the command it was meant to be"
+        );
 
         // A permission prompt arrives as Ask; the oneshot answer reaches the tool.
         t.p.push(MockTurn::tool("Bash", json!({"command": "touch marker && echo kodact-tui-ok"})));
