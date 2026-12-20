@@ -628,6 +628,31 @@ mod tests {
         lines.iter().map(|l| l.spans.iter().map(|s| s.content.as_ref()).collect()).collect()
     }
 
+    /// A kind's colour names the kind, never a state: no working lane is drawn in the colour of
+    /// done, failed, a warning, information, the brand or the main session.
+    #[test]
+    fn a_kinds_colour_is_never_a_state_colour() {
+        let mut a = app(true);
+        for (i, kind) in ["explore", "fixer", "checker", "writer", "reviewer"].iter().enumerate() {
+            agent(&mut a, &format!("a{i}"), kind);
+            agent(&mut a, &format!("b{i}"), kind);
+        }
+        let t = a.theme;
+        let taken: Vec<Option<Color>> =
+            [t.success(), t.error(), t.warning(), t.role(palette::INFO), t.accent(), t.role(palette::MAIN)]
+                .iter()
+                .map(|s| s.fg)
+                .collect();
+        let all = instances(&a);
+        let rows = lane_block(&a, &all, 120, 40, Instant::now());
+        let edges: Vec<Option<Color>> =
+            rows.iter().filter(|l| l.spans[0].content.starts_with('╭')).map(|l| l.spans[0].style.fg).collect();
+        assert_eq!(edges.len(), 5, "a lane a kind");
+        for (k, e) in edges.iter().enumerate() {
+            assert!(!taken.contains(e), "lane {k} is drawn in a state's colour: {e:?}");
+        }
+    }
+
     #[test]
     fn the_board_shows_only_when_a_turn_fans_out() {
         let mut a = app(true);

@@ -510,7 +510,7 @@ with `{"text", "cwd"}`:
     asked and its steps (the last agent when none works), and a lone agent at
     work its last 3 steps as a tree. They stay, with how they ended, until the
     next turn starts. **Each kind keeps one colour for the session**
-    (`palette::AGENT_HUES`: sky, moss, plum, sea-glass, orchid, then round
+    (`palette::AGENT_HUES`: slate, moss, plum, sea-glass, orchid, then round
     again), the same on the board and in `/manager`; the colours sit apart
     from the brand and the state colours, and every state keeps its own mark,
     so the colour only names the kind;

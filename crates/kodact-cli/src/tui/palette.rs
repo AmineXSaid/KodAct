@@ -158,23 +158,25 @@ pub const TEAL_TRAIL: [Role; 3] = [
 /// bullet level, keywords in code, `auto` mode.
 pub const VIOLET: Role = role(0xa99efb, 0x5a4bc0, Color::LightBlue, Color::Blue);
 /// The kinds of sub-agent, one colour each (`explore`, `fixer`, `general-purpose`…), so a
-/// glance tells which kind of agent a lane, a row or a mark belongs to: the bright blue, orange,
-/// green and lavender of a subagent dashboard, beside the burgundy brand, then orchid. A kind
-/// takes the next colour as it first runs in the session and keeps it. A colour only names the
-/// kind: every state has its own mark and word (`✓ done`, `✗ failed`), so an orange lane's done
-/// blocks never read as a failure, and 16-colour terminals, where some of these meet the
-/// other roles, lose nothing. On paper each deepens so it reads.
+/// glance tells which kind of agent a lane, a row or a mark belongs to: slate, moss, plum,
+/// sea-glass and orchid. They are muted and sit apart from every colour that means something
+/// else (the burgundy brand, lavender for the main session, and the state colours: green done,
+/// yellow warning, vermilion failed, blue information), so a lane's colour never reads as its
+/// state; a green or orange lane did. A kind takes the next colour as it first runs in the
+/// session and keeps it. Every state also has its own mark and word (`✓ done`, `✗ failed`),
+/// so 16-colour terminals, where some of these meet the other roles, lose nothing. On paper
+/// each deepens so it reads.
 pub const AGENT_HUES: [Role; 5] = [
-    // Blue.
-    role(0x52a8fb, 0x1d64b0, Color::LightBlue, Color::Blue),
-    // Orange.
-    role(0xf98a4c, 0xa84a12, Color::Yellow, Color::Yellow),
-    // Green.
-    role(0x63ea81, 0x1a7a3c, Color::LightGreen, Color::Green),
-    // Lavender.
-    role(0xa99efb, 0x5a4bc0, Color::LightCyan, Color::Cyan),
+    // Slate.
+    role(0x909ed5, 0x25377e, Color::LightBlue, Color::Blue),
+    // Moss.
+    role(0xbed590, 0x4e671e, Color::Green, Color::Green),
+    // Plum.
+    role(0xb790d5, 0x58257e, Color::Magenta, Color::Magenta),
+    // Sea-glass.
+    role(0x90cbd5, 0x25717e, Color::Cyan, Color::Cyan),
     // Orchid.
-    role(0xd894d0, 0x8a2f80, Color::Magenta, Color::Magenta),
+    role(0xd590c9, 0x7e2570, Color::LightMagenta, Color::Magenta),
 ];
 
 /// The main session on the board: lavender, as the dashboard draws the model that orchestrates.
@@ -407,6 +409,11 @@ mod tests {
             }
             // Never the brand: it means "needs you".
             assert!(apart(h.dark, BRAND.dark) >= 25.0 && apart(h.light, BRAND.light) >= 25.0, "{:06x}", h.dark);
+            // Nor any colour that names a state or the main session: hue apart, and muted
+            // where they are near, so a lane's colour never reads as done, failed or a warning.
+            for state in [SUCCESS, WARNING, DANGER, INFO, MAIN, TEAL] {
+                assert!(apart(h.dark, state.dark) >= 18.0, "{:06x} is {:06x}'s hue", h.dark, state.dark);
+            }
             // And never each other.
             for g in &AGENT_HUES[i + 1..] {
                 assert!(apart(h.dark, g.dark) >= 30.0, "{:06x} and {:06x}", h.dark, g.dark);
