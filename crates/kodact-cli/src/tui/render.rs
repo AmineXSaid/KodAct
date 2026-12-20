@@ -2103,6 +2103,24 @@ mod tests {
         }
     }
 
+    /// A code line too long for a narrow terminal wraps with `↪` after the gutter, so its second
+    /// half doesn't read as a line of code of its own (test report 2026-12-20, 60 columns); a
+    /// quote's wrapped prose keeps its bar alone.
+    #[test]
+    fn a_wrapped_code_line_is_marked_as_a_continuation() {
+        let mut a = app(false);
+        let md = "Here:\n\n```python\ndef expired(token, now):\n    return token.exp < now  # both in seconds since the epoch, compared directly\n```\n\n> a quoted remark long enough that it has to wrap onto a second row here\n";
+        a.on_event(assistant(vec![kodact_types::ContentBlock::text(md)], None));
+        let rows: Vec<String> =
+            crate::tui::text::wrap(a.take_pending(), 44).iter().map(crate::tui::text::plain).collect();
+        let text = rows.join("\n");
+        let at = rows.iter().position(|r| r.contains("return token.exp")).expect("the code line");
+        assert!(rows[at + 1].contains("│") && rows[at + 1].contains("↪ "), "{text}");
+        assert!(rows.iter().filter(|r| r.contains("def expired")).all(|r| !r.contains('↪')), "{text}");
+        let quote = rows.iter().position(|r| r.contains("a quoted remark")).expect("the quote");
+        assert!(!rows[quote + 1].contains('↪'), "prose in a quote isn't marked: {text}");
+    }
+
     /// An outage retried several times: its first retry is written with what KodAct is doing
     /// ("waits and retries", not "try again"), the next ones only move the spinner's count, and
     /// the last failure is written (test report 2026-12-20: two lines a retry, "try again in a

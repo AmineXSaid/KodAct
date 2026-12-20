@@ -1225,12 +1225,22 @@ const COLUMN_LIMIT: usize = 28;
 pub fn wrap(lines: Vec<Line<'static>>, width: u16) -> Vec<Line<'static>> {
     let width = (width as usize).max(1);
     let mut out = vec![];
+    // Inside a code block (between its `╭─` head and `╰─` foot): a wrapped row of code is marked
+    // `↪`, so it doesn't read as a line of its own.
+    let mut in_code = false;
     for line in lines {
         let base = line.style;
         let cells = cells_of(&line.spans, base);
         if cells.is_empty() {
             out.push(Line::default().style(base));
             continue;
+        }
+        let head: String = cells.iter().map(|(c, _)| *c).skip_while(|c| *c == ' ').take(2).collect();
+        let code_row = in_code;
+        if head == "╭─" {
+            in_code = true;
+        } else if head == "╰─" {
+            in_code = false;
         }
         // Continuation rows start under the text; never more than half the width.
         let indent = hanging_indent(&cells, width / 2).min(width / 2);
@@ -1246,6 +1256,9 @@ pub fn wrap(lines: Vec<Line<'static>>, width: u16) -> Vec<Line<'static>> {
             end
         };
         let rail = if rail > 0 && rail <= indent { rail } else { 0 };
+        // A wrapped code row: its `↪` takes two columns after the rail.
+        let wrap_mark = code_row && rail > 0 && width > rail + 4;
+        let indent = if wrap_mark { indent.max(rail + 2) } else { indent };
         let mut start = 0;
         let mut first = true;
         while start < cells.len() {
@@ -1279,7 +1292,12 @@ pub fn wrap(lines: Vec<Line<'static>>, width: u16) -> Vec<Line<'static>> {
             let mut row = spans_of(&cells[start..end]).style(base);
             if !first && indent > 0 {
                 let mut lead = if rail > 0 { spans_of(&cells[..rail]).spans } else { vec![] };
-                lead.push(Span::styled(" ".repeat(indent - rail), base));
+                if wrap_mark {
+                    lead.push(Span::styled(" ".repeat(indent - rail - 2), base));
+                    lead.push(Span::styled("↪ ", cells[0..rail].last().map(|c| c.1).unwrap_or(base)));
+                } else {
+                    lead.push(Span::styled(" ".repeat(indent - rail), base));
+                }
                 row.spans.splice(0..0, lead);
             }
             out.push(row);

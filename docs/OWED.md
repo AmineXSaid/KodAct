@@ -76,6 +76,7 @@ known to help until it is measured.
 | `kodact config` with nothing set says on stderr how to set a setting and where they are read (stdout stays `{}`) | this commit | compatibility / settings found without the docs | none: no model call; covered by `e2e::config_with_nothing_set_says_how_to_set_one` | none owed: no model behaviour changes | — |
 | `sessions list` rows show when each session last changed and how many messages it has, so sessions begun with the same prompt are told apart | this commit | long-horizon execution / the right session resumed | none: no model call; covered by `e2e::sessions_list_keeps_each_session_on_one_line` | none owed: no model behaviour changes | — |
 | An endpoint error that already ends a sentence gets no second period before its hint or retry note | this commit | compatibility / error messages that read cleanly | none: no model behaviour; covered by `e2e::an_endpoint_error_and_its_hint_read_as_sentences` | none owed: no model behaviour changes | — |
+| A code line wrapped on a narrow terminal is marked `↪` after the gutter, so it doesn't read as a line of code of its own | this commit | tool design / code readable in a narrow pane | none: TUI display only; covered by `tui::render::tests::a_wrapped_code_line_is_marked_as_a_continuation` | none owed: nothing a model run measures | — |
 
 ## Done
 
