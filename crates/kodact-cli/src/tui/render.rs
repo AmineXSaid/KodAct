@@ -893,11 +893,16 @@ fn live_view_inner(app: &App, width: u16, max_height: u16, now: Instant, front_b
             } else {
                 String::new()
             };
-            let rest = if app.look == super::look::Look::Frame {
-                format!(" ({done}{}s)", since.as_secs())
-            } else {
-                format!(" ({done}{}s · esc to interrupt)", since.as_secs())
+            // No data since the turn began: the silence and the turn are the same time, said once.
+            let silent_throughout = waiting.is_some() && app.retry.is_none() && app.last_data == app.busy_since;
+            let elapsed = if silent_throughout { String::new() } else { format!("{}s", since.as_secs()) };
+            let inner = match (app.look == super::look::Look::Frame, elapsed.is_empty()) {
+                (true, _) => format!("{done}{elapsed}"),
+                (false, true) => format!("{done}esc to interrupt"),
+                (false, false) => format!("{done}{elapsed} · esc to interrupt"),
             };
+            let inner = inner.trim_end_matches(" · ").to_string();
+            let rest = if inner.is_empty() { String::new() } else { format!(" ({inner})") };
             let room = w.saturating_sub(2 + text_width(&verb) + 1);
             line.push(Span::styled(fit(&rest, room), t.subtle()));
         }
@@ -1709,6 +1714,7 @@ mod tests {
         assert!(at(&a, 3).contains("Working… (3s)"), "a short wait is work: {}", at(&a, 3));
         let text = at(&a, 40);
         assert!(text.contains("Waiting for integrate.example.com… · no data for 40s"), "{text}");
+        assert!(!text.contains("(40s)"), "silent since the start: the time is said once: {text}");
         assert!(!text.contains("Working"), "{text}");
         // A failed call waiting to go again says so, and when.
         a.on_event(UiEvent::Engine(kodact_engine::EngineEvent::System {
