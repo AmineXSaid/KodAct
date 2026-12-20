@@ -61,6 +61,7 @@ known to help until it is measured.
 | The working line names the context: `context [ 8.1k ]`, not `ctx [ 8.1k ]` | this commit | compatibility / counts read without a legend | none: TUI display only; covered by `tui::render::tests::the_working_line_names_the_context_in_words` | none owed: nothing a model run measures | — |
 | Agents board: one line of facts instead of slogans and two boxes; the plan box only with a plan | this commit | long-horizon / delegated work readable at a glance | none: TUI display only; covered by `tui::board::tests::the_board_shows_the_plan_the_reports_and_the_log` | none owed: nothing a model run measures | — |
 | Agent kinds take muted colours apart from every state colour (slate, moss, plum, sea-glass, orchid) | this commit | long-horizon / delegated work readable at a glance | none: TUI display only; covered by `tui::board::tests::a_kinds_colour_is_never_a_state_colour` | none owed: nothing a model run measures | — |
+| Agent lanes: the model only when it is not the session's; no percentage beside the count | this commit | long-horizon / delegated work readable at a glance | none: TUI display only; covered by `tui::board::tests::a_lane_a_kind_each_row_exactly_as_wide_as_the_board` | none owed: nothing a model run measures | — |
 
 ## Done
 

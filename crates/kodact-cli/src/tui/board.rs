@@ -1,9 +1,10 @@
 //! The agents board: while a turn fans out to two or more sub-agents, the live region shows them
 //! as lanes, one boxed lane per kind of agent (docs/TUI.md, "The agents board").
 //!
-//! A lane reads left to right: the kind and the model it runs on; a block per agent (filled in the
+//! A lane reads left to right: the kind, and the model it runs on when that isn't the session's
+//! own; a block per agent (filled in the
 //! kind's colour when done, a spinner while it works, red when it failed); a bar of how far the
-//! lane has got and its percentage; under the bar, how many agents finished and what the latest
+//! lane has got; under the bar, how many agents finished and what the latest
 //! one is doing or found. The lane's edge is the kind's colour while its agents work, sage when
 //! all are done, vermilion when one failed. Without colour the blocks are `[✓]`, `[⠋]`, `[✗]`, and
 //! the bar's weights and every state's word still tell them apart.
@@ -227,8 +228,11 @@ fn lane_rows(
             models.push(&i.model);
         }
     }
+    // The session's own model goes unsaid: the status line names it, and every lane repeating
+    // it said nothing. A lane on another model says which.
     let model = match models.as_slice() {
         [] => String::new(),
+        [m] if super::format::same_model(m, &app.status.model) => String::new(),
         [m] => m.to_string(),
         [m, rest @ ..] => format!("{m} +{}", rest.len()),
     };
@@ -265,8 +269,8 @@ fn lane_rows(
             Span::styled(found.filter(|w| !w.is_empty()).map(|w| format!(" · {w}")).unwrap_or_default(), t.subtle()),
         ]
     };
+    // The bar alone: a percentage beside it said again what `3/8 agents` says under it.
     let pct = progress(lane);
-    let pct_text = format!("{pct:>4}%");
     let name = vec![Span::styled(kind.to_string(), t.strong())];
     let model_span = vec![Span::styled(model, tone)];
     // The blocks, four columns each, as many as fit in `room`; how many more when they don't.
@@ -295,9 +299,7 @@ fn lane_rows(
         let mut first = label(name, name_w);
         first.extend(exact(blocks(mid), mid));
         first.push(Span::raw("  "));
-        let mut b = bar(&t, pct, right.saturating_sub(pct_text.len()), tone);
-        b.push(Span::styled(pct_text, t.strong()));
-        first.extend(exact(b, right));
+        first.extend(exact(bar(&t, pct, right, tone), right));
         // Nothing sits under the blocks, so the model takes their columns too before it is cut.
         let mut second = label(model_span, name_w + mid + 2);
         second.extend(exact(status, right));
@@ -307,9 +309,7 @@ fn lane_rows(
         let mut first = label(name, name_w);
         first.extend(exact(blocks(rest), rest));
         let mut second = label(model_span, name_w);
-        let mut b = bar(&t, pct, rest.saturating_sub(pct_text.len()), tone);
-        b.push(Span::styled(pct_text, t.strong()));
-        second.extend(exact(b, rest));
+        second.extend(exact(bar(&t, pct, rest, tone), rest));
         let mut third = vec![Span::raw(" ".repeat(name_w))];
         third.extend(exact(status, rest));
         vec![first, second, third]
@@ -684,16 +684,20 @@ mod tests {
                 assert_eq!(text_width(r), w, "{w}: {r:?}\n{all}");
             }
             assert!(all.contains("explore") && all.contains("fixer") && all.contains("0/8 agents"), "{all}");
-            assert!(all.contains("0%"), "{all}");
+            assert!(!all.contains('%'), "the bar alone, no percentage beside it: {all}");
         }
-        // Wide: the name and the model on the left, blocks, the bar and its percentage right.
+        // Wide: the name on the left, blocks, the bar right; the session's own model unsaid.
         let rows = text(&lane_block(&a, &instances(&a), 104, 40, now));
         let lane = &rows[1];
         assert!(
-            lane.trim_start_matches("│ ").starts_with("explore") && lane.trim_end_matches(" │").ends_with("0%"),
+            lane.trim_start_matches("│ ").starts_with("explore") && lane.trim_end_matches(" │").ends_with('█'),
             "{lane}"
         );
-        assert!(rows[2].contains("deep-thinking") && rows[2].contains("● 0/8 agents · Reading e7.rs"), "{}", rows[2]);
+        assert!(!rows[2].contains("deep-thinking") && rows[2].contains("● 0/8 agents · Reading e7.rs"), "{}", rows[2]);
+        // A kind run on another model says which.
+        a.running.iter_mut().filter(|r| r.id.starts_with('f')).for_each(|r| r.input["model"] = json!("haiku"));
+        let rows = text(&lane_block(&a, &instances(&a), 104, 40, now)).join("\n");
+        assert!(rows.contains("haiku") && !rows.contains("deep-thinking"), "{rows}");
     }
 
     #[test]
@@ -802,8 +806,7 @@ mod tests {
 
     /// The view from a long model name orchestrating two explore agents, one back and one at
     /// work, with no plan: at any width every row of the board, box edges included, is exactly
-    /// as wide as the board, and the lane shows the
-    /// model whole where there is room for it.
+    /// as wide as the board, and the lane leaves the session's own model to the status line.
     #[test]
     fn a_long_model_name_keeps_every_edge_in_line() {
         use crate::tui::app::{AgentRecord, LogEntry, LogTone};
@@ -830,9 +833,7 @@ mod tests {
                 assert_eq!(text_width(r), w, "{w}: {r:?}\n{all}");
             }
             assert!(!all.contains("…█"), "a cut name keeps a gap before the bar\n{all}");
-            if w >= 120 {
-                assert!(all.contains(model), "the lane shows the model whole\n{all}");
-            }
+            assert!(!all.contains("nemotron"), "the session's own model is on the status line, not each lane\n{all}");
             if std::env::var_os("KODACT_SHOW_BOARD").is_some() {
                 eprintln!("--- {w} columns\n{all}");
             }

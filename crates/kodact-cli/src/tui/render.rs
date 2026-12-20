@@ -2751,7 +2751,7 @@ mod tests {
         assert!(rows.iter().any(|r| r.trim() == "5 agents"), "{all}");
         let lane = rows.iter().find(|r| r.contains("Explore")).expect("the lane");
         assert_eq!(lane.matches('[').count(), 5, "a block an agent: {lane}");
-        assert!(lane.trim_end_matches(" │").ends_with("0%"), "{lane}");
+        assert!(lane.trim_end_matches(" │").ends_with('░'), "the bar ends the lane, no percentage: {lane}");
         assert!(all.contains("● 0/5 agents · Reading src/lib.rs"), "{all}");
         assert!(!rows.iter().any(|r| r.contains(" running  ")), "{all}");
         assert!(!all.contains("Delegating"), "{all}");

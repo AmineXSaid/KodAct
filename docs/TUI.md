@@ -575,17 +575,18 @@ with `{"text", "cwd"}`:
   ```
   12 agents · 3 kinds · read 1.5M tokens · ≈86 back
   ╭──────────────────────────────────────────────────────────────────────╮
-  │ explore     [✓] [✓] [✓] [✓] [✓] [✓] [⠋] [⠋]   ████████████████░░░░  75% │
+  │ explore     [✓] [✓] [✓] [✓] [✓] [✓] [⠋] [⠋]   ████████████████████░░░░░ │
   │ haiku                                         ● 6/8 agents · scan area 7 │
   ╰──────────────────────────────────────────────────────────────────────╯
   ```
-  On the left the kind (bold) and the model its agents run on (in the kind's
-  colour; `model +1` when they differ); then a block per agent, three columns,
+  On the left the kind (bold) and, when it isn't the session's own, the model
+  its agents run on (in the kind's colour; `model +1` when they differ; the
+  session's model is on the status line, so lanes don't repeat it); then a block per agent, three columns,
   filled in the kind's colour with `✓` when done, a spinner on a raised
   surface while it works, vermilion `✗` when it failed, `■` when stopped
   (`+N` when they don't fit); on the right a solid bar of how far the lane has
-  got (a finished agent counts whole, one at work by its task list) and the
-  percentage, and under it `● 6/8 agents · <the latest step>` while they work,
+  got (a finished agent counts whole, one at work by its task list; no
+  percentage, which only repeated the count), and under it `● 6/8 agents · <the latest step>` while they work,
   `✓ 8 done · <the first line of the last report>` once done, `✗ 1 failed ·
   2 done · <why>` when one failed. The lane's edge is the kind's colour while
   its agents work, sage when all are done, vermilion when one failed. Below 64
