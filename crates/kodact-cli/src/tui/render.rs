@@ -390,7 +390,10 @@ fn readouts_line(app: &App) -> Option<Vec<Span<'static>>> {
     if s.model.is_empty() {
         return None;
     }
-    let live = app.running.iter().filter(|r| is_agent(&r.name)).count();
+    // The agents at work, as the board counts them: one that has finished isn't live, though
+    // its result waits for its batch's.
+    let calls = app.running.iter().filter(|r| is_agent(&r.name)).count();
+    let live = if calls > 0 { super::board::counts(app).0 } else { 0 };
     let doing = if live > 0 { "orchestrating" } else { "working" };
     let field = |label: String, label_style: Style, value: String, tone: Style| -> Vec<Span<'static>> {
         vec![
@@ -862,7 +865,12 @@ fn live_view_inner(app: &App, width: u16, max_height: u16, now: Instant, front_b
         } else {
             // What it is doing, in words: waiting on its agents, running a step, writing,
             // thinking; the default style keeps the esc key on the status line only.
-            let agents = app.running.iter().filter(|r| is_agent(&r.name)).count();
+            // The agents at work and finished, as the board counts them: one whose last message
+            // ended its turn is finished, though its result waits for its batch's.
+            let calls = app.running.iter().filter(|r| is_agent(&r.name)).count();
+            let (agents, agents_done) = if calls > 0 { super::board::counts(app) } else { (0, 0) };
+            let (agents, agents_done) =
+                if agents + agents_done == 0 { (calls, app.agents_done) } else { (agents, agents_done) };
             // The endpoint has been silent a while, or a failed call waits to be sent again:
             // say that, with how long, rather than a verb that reads as the model at work.
             let waiting = (app.running.is_empty()).then(|| endpoint_wait(app, now)).flatten();
@@ -893,7 +901,7 @@ fn live_view_inner(app: &App, width: u16, max_height: u16, now: Instant, front_b
             let done = if agents > 0 {
                 let read = super::board::read_tokens(app);
                 let read = if read > 0 { format!("read {} · ", tokens(read)) } else { String::new() };
-                format!("{} of {} done · {read}", app.agents_done, agents + app.agents_done)
+                format!("{agents_done} of {} done · {read}", agents + agents_done)
             } else {
                 String::new()
             };
@@ -1872,10 +1880,9 @@ mod tests {
             uuid: "u".into(),
             parent_tool_use_id: None,
         }));
-        b.agents_done = 2;
         let text = draw(&live_view(&b, 100, 14), 100).0.join("\n");
         assert!(text.contains("running  Explore core"), "{text}");
-        assert!(text.contains("Waiting for 1 agent… (2 of 3 done · 0s)"), "{text}");
+        assert!(text.contains("Waiting for 1 agent… (0 of 1 done · 0s)"), "{text}");
     }
 
     #[test]
@@ -1952,6 +1959,59 @@ mod tests {
         let row = |k: &str| seen.iter().find(|r| r.trim_start().starts_with(k)).cloned().unwrap_or_default();
         assert!(!row("Plan").contains('⚠'), "{seen:#?}");
         assert!(row("Explore").contains("⚠ no data for 6"), "{seen:#?}");
+    }
+
+    /// Parallel agents' results come back together, when the slowest ends: an agent whose last
+    /// message ended its turn shows as finished on the board and in the spinner's count before
+    /// then, and one that speaks again is at work again.
+    #[test]
+    fn an_agent_that_has_finished_shows_so_before_its_batch_returns() {
+        use kodact_engine::EngineEvent;
+        use kodact_types::{ContentBlock, StopReason};
+        let mut a = app(true);
+        typed(&mut a, "fan out");
+        a.on_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+        let call = |id: &str| ContentBlock::ToolUse {
+            id: id.into(),
+            name: "Task".into(),
+            input: serde_json::json!({"subagent_type": "Explore", "description": format!("job {id}"), "prompt": "p"}),
+            cache_control: None,
+            provider: None,
+        };
+        let msg = |content: Vec<ContentBlock>, stop: StopReason| kodact_types::ApiMessage {
+            id: "m".into(),
+            kind: "message".into(),
+            role: kodact_types::Role::Assistant,
+            model: "m".into(),
+            content,
+            stop_reason: Some(stop),
+            stop_sequence: None,
+            usage: Default::default(),
+        };
+        let said = |id: &str, m: kodact_types::ApiMessage| {
+            UiEvent::Engine(EngineEvent::Assistant {
+                message: m,
+                parent_tool_use_id: Some(id.into()),
+                uuid: "u".into(),
+            })
+        };
+        a.on_event(UiEvent::Engine(EngineEvent::Assistant {
+            message: msg(vec![call("t1"), call("t2")], StopReason::ToolUse),
+            parent_tool_use_id: None,
+            uuid: "u".into(),
+        }));
+        let screen = |a: &App| draw(&live_view(a, 120, 30), 120).0.join("\n");
+        assert!(screen(&a).contains("0/2") && screen(&a).contains("0 of 2 done"), "{}", screen(&a));
+        // t1's last message: it has finished, though no result has come back.
+        a.on_event(said("t1", msg(vec![ContentBlock::text("found: expiry in ms")], StopReason::EndTurn)));
+        let seen = screen(&a);
+        assert!(seen.contains("1/2") && seen.contains("1 of 2 done"), "{seen}");
+        assert!(seen.contains("agents [ 1 live ]"), "the status line counts the same: {seen}");
+        assert!(seen.contains('✓'), "{seen}");
+        // It speaks again (a finish check sent it back): at work again.
+        a.on_event(said("t1", msg(vec![call("x")], StopReason::ToolUse)));
+        let seen = screen(&a);
+        assert!(seen.contains("0/2") && seen.contains("0 of 2 done"), "{seen}");
     }
 
     #[test]

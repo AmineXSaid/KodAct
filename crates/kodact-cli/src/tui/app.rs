@@ -1195,6 +1195,27 @@ impl App {
             EngineEvent::Assistant { message, parent_tool_use_id: Some(parent), .. } => {
                 // Its task list, for its progress bar in /manager.
                 if let Some(rec) = self.agent_log.iter_mut().find(|a| a.id == parent) {
+                    // Its last message: a reply that asks for no tool ends its turn, so it is done
+                    // now, though its result comes back with its batch's. One that speaks again (a
+                    // finish check sent it back to work) is at work again.
+                    if !rec.settled {
+                        let calls = message.content.iter().any(|b| matches!(b, ContentBlock::ToolUse { .. }));
+                        let ended = matches!(message.stop_reason, Some(kodact_types::StopReason::EndTurn));
+                        if ended && !calls {
+                            rec.state = AgentState::Done;
+                            rec.report = message
+                                .content
+                                .iter()
+                                .filter_map(|b| match b {
+                                    ContentBlock::Text { text, .. } => Some(text.as_str()),
+                                    _ => None,
+                                })
+                                .collect::<Vec<_>>()
+                                .join("\n");
+                        } else {
+                            rec.state = AgentState::Running;
+                        }
+                    }
                     let u = &message.usage;
                     rec.read_tokens +=
                         u.input_tokens + u.output_tokens + u.cache_read_input_tokens + u.cache_creation_input_tokens;
@@ -3273,6 +3294,10 @@ pub struct AgentRecord {
     /// When it last sent anything (a streamed token, a message, a tool result): how long a
     /// running agent has been silent.
     pub heard: Instant,
+    /// Its result has come back. Until then a state of done comes from its own last message:
+    /// parallel calls hand back their results together, when the slowest ends, so an agent
+    /// that finished early would otherwise show as working until then.
+    pub settled: bool,
 }
 
 impl AgentRecord {
@@ -3305,10 +3330,12 @@ impl AgentRecord {
             read_tokens: 0,
             plan_step: None,
             heard: Instant::now(),
+            settled: false,
         }
     }
 
     fn finished(&mut self, text: &str, failed: bool, result: Option<&Value>) {
+        self.settled = true;
         self.report = text.to_string();
         let status = result.and_then(|r| r.get("status")).and_then(Value::as_str);
         self.state = match (failed, status) {

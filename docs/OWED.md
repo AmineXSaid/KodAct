@@ -63,6 +63,7 @@ known to help until it is measured.
 | Agent kinds take muted colours apart from every state colour (slate, moss, plum, sea-glass, orchid) | this commit | long-horizon / delegated work readable at a glance | none: TUI display only; covered by `tui::board::tests::a_kinds_colour_is_never_a_state_colour` | none owed: nothing a model run measures | — |
 | Agent lanes: the model only when it is not the session's; no percentage beside the count | this commit | long-horizon / delegated work readable at a glance | none: TUI display only; covered by `tui::board::tests::a_lane_a_kind_each_row_exactly_as_wide_as_the_board` | none owed: nothing a model run measures | — |
 | Agents board: a row per kind (marks, count, the one thing worth reading); a silent agent flagged after 30 s; totals on the spinner | this commit | long-horizon / delegated work readable at a glance | none: TUI display only; covered by `tui::board::tests::the_board_is_a_row_per_kind` and `tui::render::tests::a_sub_agent_silent_for_a_while_is_flagged_until_it_speaks` | none owed: nothing a model run measures | — |
+| A sub-agent that has finished shows as finished (board, spinner count, live count) before its batch of parallel calls returns | this commit | long-horizon / delegated work readable at a glance | none: TUI display only; covered by `tui::render::tests::an_agent_that_has_finished_shows_so_before_its_batch_returns` | none owed: nothing a model run measures | — |
 
 ## Done
 

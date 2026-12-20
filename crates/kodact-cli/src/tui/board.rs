@@ -542,6 +542,15 @@ fn fit_line(spans: Vec<Span<'static>>, w: usize) -> Vec<Span<'static>> {
     out
 }
 
+/// The agents of the latest turn at work and finished, as the board counts them: for the
+/// spinner under it. An agent whose last message ended its turn counts as finished, though its
+/// result comes back only with its batch's.
+pub fn counts(app: &App) -> (usize, usize) {
+    let all = instances(app);
+    let working = all.iter().filter(|i| i.state == AgentState::Running).count();
+    (working, all.len() - working)
+}
+
 /// What the agents of the latest turn have read in their own contexts, in tokens: for the
 /// spinner under the board.
 pub fn read_tokens(app: &App) -> u64 {
