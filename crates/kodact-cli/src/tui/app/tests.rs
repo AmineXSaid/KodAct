@@ -339,11 +339,19 @@ fn a_long_action_answer_is_wrapped_in_its_panel() {
     a.submit("/model x".into());
     let long = "Model: x · window unknown: set it in modelLimits. Your endpoint doesn't list x; if requests fail, /model shows the ones it does.";
     a.on_event(UiEvent::Action { text: long.into(), is_error: false });
-    let (screen, _, _) = a.viewer().expect("a panel");
-    let rows: Vec<String> = screen.rows.iter().map(|r| r.spans.iter().map(|s| s.text.as_str()).collect()).collect();
-    let width = crossterm::terminal::size().map(|(c, _)| c as usize).unwrap_or(80).saturating_sub(8).max(20);
-    assert!(rows.iter().all(|r| r.chars().count() <= width), "{rows:?}");
-    assert_eq!(rows.join(" "), long, "nothing lost");
+    assert!(a.viewer().is_some(), "a panel");
+    // Drawn in a narrow box: wrapped at the box's width, nothing cut, nothing lost.
+    let lines = crate::tui::overlays::viewer(&a, 50, 30);
+    let rows: Vec<String> = lines.iter().map(crate::tui::text::plain).collect();
+    let body: Vec<String> = rows
+        .iter()
+        .filter(|r| r.starts_with("│ "))
+        .skip(1) // the title
+        .map(|r| r.trim_start_matches("│ ").trim_end_matches('│').trim().to_string())
+        .filter(|r| !r.is_empty() && !r.contains("Esc back"))
+        .collect();
+    assert!(rows.iter().all(|r| !r.contains('…')), "{rows:?}");
+    assert_eq!(body.join(" "), long, "nothing lost: {rows:?}");
 }
 
 /// An answer panel doesn't hold the keyboard: a typed character closes it and goes to the
