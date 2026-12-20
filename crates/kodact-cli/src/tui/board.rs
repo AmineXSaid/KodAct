@@ -418,75 +418,17 @@ fn panel(
     out
 }
 
-/// `left` and `right` boxes side by side, a column apart, the shorter padded with empty rows.
-fn side_by_side(
-    mut left: Vec<Line<'static>>,
-    lw: usize,
-    mut right: Vec<Line<'static>>,
-    rw: usize,
-) -> Vec<Line<'static>> {
-    // Pad inside the box, above its bottom edge, so both boxes end on one row.
-    let pad = |v: &mut Vec<Line<'static>>, n: usize, w: usize| {
-        if v.len() < n {
-            let bottom = v.pop();
-            let edge = bottom.as_ref().and_then(|l| l.spans.first()).map(|s| s.style).unwrap_or_default();
-            let down = if bottom.as_ref().is_some_and(|l| l.spans.iter().any(|s| s.content.contains('╌'))) {
-                "┆"
-            } else {
-                "│"
-            };
-            while v.len() + 1 < n {
-                v.push(Line::from(vec![
-                    Span::styled(down, edge),
-                    Span::raw(" ".repeat(w.saturating_sub(2))),
-                    Span::styled(down, edge),
-                ]));
-            }
-            v.extend(bottom);
-        }
-    };
-    let n = left.len().max(right.len());
-    pad(&mut left, n, lw);
-    pad(&mut right, n, rw);
-    left.into_iter()
-        .zip(right)
-        .map(|(l, r)| {
-            let mut spans = l.spans;
-            spans.push(Span::raw(" "));
-            spans.extend(r.spans);
-            Line::from(spans)
-        })
-        .collect()
-}
-
-/// A bar `cells` wide, solid in `tone` for `part` of `whole`; at least one cell when `part` is
-/// not nothing, so a small number still shows.
-fn share(t: &Theme, part: u64, whole: u64, cells: usize, tone: Style) -> Vec<Span<'static>> {
-    let lit = if whole == 0 || part == 0 { 0 } else { ((part as f64 / whole as f64) * cells as f64).ceil() as usize };
-    let lit = lit.clamp(usize::from(part > 0), cells);
-    let track = if t.color {
-        Span::styled("█".repeat(cells - lit), t.hairline())
-    } else {
-        Span::raw("░".repeat(cells - lit))
-    };
-    vec![Span::styled("█".repeat(lit), tone), track]
-}
-
 /// The main session's box: its plan, each step with the agents sent while it was in progress
 /// (`→ explore ×8`), and how much of its own context it has used. Dashed while the turn runs a
 /// step; sage when every step is done.
 fn plan_panel(app: &App, all: &[Instance], w: usize, most: usize, now: Instant) -> Vec<Line<'static>> {
     let t = app.theme;
     let inner = w.saturating_sub(4);
-    let s = &app.status;
     let mut rows: Vec<Line<'static>> = vec![];
     let done = app.todos.iter().filter(|(st, _)| st == "completed").count();
     let all_done = !app.todos.is_empty() && done == app.todos.len();
     // The step in progress turns the same bar as in the sidebar's plan: `[/]`.
     let spin = super::sidebar::turning(app.busy_since.map(|b| now.saturating_duration_since(b)).unwrap_or_default());
-    if app.todos.is_empty() {
-        rows.push(Line::from(Span::styled("no plan kept: the agents were sent straight away", t.subtle())));
-    }
     // The steps around the one in progress, as many as fit.
     let active = app.todos.iter().position(|(st, _)| st == "in_progress").unwrap_or(0);
     let first = active.saturating_sub(1).min(app.todos.len().saturating_sub(most));
@@ -522,20 +464,6 @@ fn plan_panel(app: &App, all: &[Instance], w: usize, most: usize, now: Instant) 
     if app.todos.len() > most {
         rows.push(Line::from(Span::styled(format!("… {} steps in all", app.todos.len()), t.subtle())));
     }
-    // Its own context: what it holds, and a bar of how full it is.
-    if s.context_tokens > 0 || s.context_pct.is_some() {
-        rows.push(Line::default());
-        let used = super::render::tokens(s.context_tokens).replace(" tokens", " tok");
-        let label = "main context";
-        let gap = inner.saturating_sub(text_width(label) + text_width(&used));
-        rows.push(Line::from(vec![
-            Span::styled(label, t.subtle()),
-            Span::raw(" ".repeat(gap)),
-            Span::styled(used, t.role(palette::RETURN)),
-        ]));
-        let pct = 100 - super::render::room_left(s);
-        rows.push(Line::from(bar(&t, pct, inner, t.role(palette::MAIN))));
-    }
     let state = if all_done {
         PaneState::Done
     } else if app.busy {
@@ -558,67 +486,6 @@ fn plan_panel(app: &App, all: &[Instance], w: usize, most: usize, now: Instant) 
     let title = if room >= 12 { format!("{}{tail}", fit(&app.status.model, room)) } else { "main session".into() };
     let name = Span::styled(title, t.role(palette::MAIN).add_modifier(Modifier::BOLD));
     panel(&t, name, vec![what], rows, w, state)
-}
-
-/// The reports' box: how much the agents read, how much came back into the main session's
-/// context (their reports, about four characters a token), and the ratio. Dashed while agents
-/// work; sage once all are done.
-fn context_panel(app: &App, all: &[Instance], w: usize) -> Vec<Line<'static>> {
-    let t = app.theme;
-    let inner = w.saturating_sub(4);
-    let read: u64 = all.iter().map(|i| i.read_tokens).sum();
-    let back: u64 = all
-        .iter()
-        .filter(|i| i.state != AgentState::Running)
-        .map(|i| (i.report.chars().count() as u64).div_ceil(4))
-        .sum();
-    let running = all.iter().any(|i| i.state == AgentState::Running);
-    let label_w = 15;
-    let num_w = 11;
-    let bar_w = inner.saturating_sub(label_w + num_w + 1);
-    let whole = read.max(back);
-    let figure = |n: u64, approx: bool| {
-        let v = super::render::tokens(n).replace(" tokens", " tok");
-        if approx {
-            format!("≈{v}")
-        } else {
-            v
-        }
-    };
-    let line = |label: &str, n: u64, approx: bool, tone: Style| -> Line<'static> {
-        let mut spans = vec![
-            Span::styled(format!("{label:<label_w$}"), t.subtle()),
-            Span::styled(format!("{:<num_w$}", figure(n, approx)), tone.add_modifier(Modifier::BOLD)),
-            Span::raw(" "),
-        ];
-        spans.extend(share(&t, n, whole, bar_w, tone));
-        Line::from(spans)
-    };
-    let mut rows = vec![];
-    if read == 0 {
-        rows.push(Line::from(Span::styled("agents read    — (no usage reported yet)", t.subtle())));
-    } else {
-        rows.push(line("agents read", read, false, t.role(palette::AGENT_HUES[0])));
-    }
-    rows.push(line("main received", back, true, t.role(palette::RETURN)));
-    rows.push(Line::default());
-    rows.push(Line::from(Span::styled(
-        match (read, back) {
-            (0, _) => "only their reports come back, never what they read".to_string(),
-            (_, 0) => "only their reports come back: none yet".to_string(),
-            (r, b) => format!("≈ {}× less in the main context than the agents read", (r / b.max(1)).max(1)),
-        },
-        t.dim(),
-    )));
-    let (state, note) = if running {
-        (PaneState::Working, Span::styled("filtering", t.subtle()))
-    } else if all.iter().any(|i| i.state == AgentState::Failed) {
-        (PaneState::Failed, Span::styled("1+ failed", t.error()))
-    } else {
-        (PaneState::Done, Span::styled("clean ✓", t.success()))
-    };
-    let name = Span::styled("back to main · reports only", t.role(palette::RETURN).add_modifier(Modifier::BOLD));
-    panel(&t, name, vec![note], rows, w, state)
 }
 
 /// The session log's box: the latest `n` lines, each its time, who, what, and a tag flush right;
@@ -676,44 +543,57 @@ pub fn draw(app: &App, w: usize, room: usize, now: Instant) -> Vec<Line<'static>
     if kinds == 0 || w < 24 || room < 3 {
         return vec![];
     }
-    let head = format!("» {} agents · {kinds} kinds · each in its own context «", all.len());
-    let head = if kinds == 1 { head.replace(" · 1 kinds", "") } else { head };
-    let pad = w.saturating_sub(text_width(&head)) / 2;
-    let head = Line::from(vec![Span::raw(" ".repeat(pad)), Span::styled(fit(&head, w), t.subtle())]);
+    let head = Line::from(fit_spans(head_spans(&t, &all, kinds), w));
     let lanes = lane_block(app, &all, w, room - 1, now);
     let mut left = room - 1 - lanes.len();
-    // The plan and the reports, side by side on a wide board, else one over the other.
-    let top = if w >= 90 {
-        let lw = (w - 1) / 2;
-        let rw = w - 1 - lw;
-        side_by_side(plan_panel(app, &all, lw, 4, now), lw, context_panel(app, &all, rw), rw)
-    } else {
-        let mut v = plan_panel(app, &all, w, 3, now);
-        v.extend(context_panel(app, &all, w));
-        v
-    };
+    // The plan, when the main session keeps one: which step sent which agents.
+    let top = if app.todos.is_empty() { vec![] } else { plan_panel(app, &all, w, 4, now) };
     let top = if top.len() < left && w >= 48 { top } else { vec![] };
-    left -= top.len() + usize::from(!top.is_empty());
+    left -= top.len();
     // The log: as many lines as there is room for, at most eight, and at least three.
     let log = match left.saturating_sub(2) {
         n if n >= 3 && !app.log.is_empty() => log_panel(app, w, n.min(8), app.busy),
         _ => vec![],
     };
     let mut out = vec![head];
-    if !top.is_empty() {
-        out.extend(top);
-        let link = "↓ Task · each agent in its own context window ↓";
-        let pad = w.saturating_sub(text_width(link)) / 2;
-        out.push(Line::from(vec![
-            Span::raw(" ".repeat(pad)),
-            Span::styled(fit(link, w), t.subtle()),
-            Span::raw(" ".repeat(w.saturating_sub(pad + text_width(link)))),
-        ]));
-    }
+    out.extend(top);
     out.extend(lanes);
     out.extend(log);
     out.truncate(room);
     out
+}
+
+/// The board's first line, facts only: how many agents of how many kinds, what they have read in
+/// their own contexts, and what has come back into the main one (their reports, about four
+/// characters a token). `7 agents · 3 kinds · read 3.6k tokens · 0 back yet`.
+fn head_spans(t: &Theme, all: &[Instance], kinds: usize) -> Vec<Span<'static>> {
+    let read: u64 = all.iter().map(|i| i.read_tokens).sum();
+    let back: u64 = all
+        .iter()
+        .filter(|i| i.state != AgentState::Running)
+        .map(|i| (i.report.chars().count() as u64).div_ceil(4))
+        .sum();
+    let short = |n: u64| super::render::tokens(n).replace(" tokens", "");
+    let mut spans = vec![Span::styled(format!("{} agents", all.len()), t.strong())];
+    if kinds > 1 {
+        spans.push(Span::styled(format!(" · {kinds} kinds"), t.dim()));
+    }
+    if read > 0 {
+        spans.push(Span::styled(format!(" · read {} tokens", short(read)), t.dim()));
+        let back = if back == 0 { "nothing back yet".to_string() } else { format!("≈{} back", short(back)) };
+        spans.push(Span::styled(format!(" · {back}"), t.subtle()));
+    }
+    spans
+}
+
+/// `spans` cut to `w` columns.
+fn fit_spans(spans: Vec<Span<'static>>, w: usize) -> Vec<Span<'static>> {
+    let used: usize = spans.iter().map(|s| text_width(&s.content)).sum();
+    if used <= w {
+        spans
+    } else {
+        exact(spans, w)
+    }
 }
 
 #[cfg(test)]
@@ -770,7 +650,7 @@ mod tests {
         }
         let now = Instant::now();
         for w in [40, 64, 80, 104, 140] {
-            assert!(text(&draw(&a, w, 60, now))[0].contains("» 11 agents · 2 kinds"));
+            assert!(text(&draw(&a, w, 60, now))[0].starts_with("11 agents · 2 kinds"));
             let all_ = instances(&a);
             let rows = text(&lane_block(&a, &all_, w, 40, now));
             let all = rows.join("\n");
@@ -872,10 +752,11 @@ mod tests {
             |want: &str| rows.iter().find(|r| r.contains(want)).cloned().unwrap_or_else(|| panic!("{want}\n{all}"));
         assert!(row("[✓] map the bug").contains("→ explore ×8"), "{all}");
         assert!(row("patch in isolation").contains("→ fixer ×3"), "{all}");
-        assert!(row("main context   ").contains("8.7k tok"), "{all}");
-        // 8 × 150k read, 8 × 200 tokens back: 1.32M against 1.6k.
-        assert!(row("agents read").contains("1.3M tok") && row("main received").contains("≈1.6k tok"), "{all}");
-        assert!(all.contains("≈ 825× less in the main context than the agents read"), "{all}");
+        // The status line has the main context: the board doesn't repeat it.
+        assert!(!all.contains("main context"), "{all}");
+        // 8 × 150k read, 8 × 200 tokens back: one line of facts, no slogans.
+        assert_eq!(rows[0], "11 agents · 2 kinds · read 1.3M tokens · ≈1.6k back", "{all}");
+        assert!(!all.contains("each in its own context") && !all.contains("back to main"), "{all}");
         assert!(row("session log").contains("stream: live"), "{all}");
         let last = row("Edit src/session.ts");
         assert!(
@@ -883,21 +764,20 @@ mod tests {
             "{last}"
         );
         assert!(row("Task(fixer)").trim_end_matches(" │").ends_with("spawn"), "{all}");
-        // The lanes come first: on a short window the log goes, then the boxes.
-        let mid = text(&draw(&a, 120, 22, now)).join("\n");
+        // The lanes come first: on a short window the log goes, then the plan.
+        let mid = text(&draw(&a, 120, 16, now)).join("\n");
         assert!(!mid.contains("session log") && mid.contains("main session"), "{mid}");
         let short = text(&draw(&a, 120, 10, now)).join("\n");
         assert!(!short.contains("main session") && short.contains("explore"), "{short}");
-        // Narrower than 90 columns the two boxes stack.
-        let narrow = text(&draw(&a, 80, 60, now));
-        let main = narrow.iter().position(|r| r.contains("main session")).unwrap();
-        let back = narrow.iter().position(|r| r.contains("back to main")).unwrap();
-        assert!(back > main + 3, "{narrow:#?}");
+        // No plan, no box: the facts line, then the lanes.
+        a.todos.clear();
+        let bare = text(&draw(&a, 80, 60, now));
+        assert!(!bare.join("\n").contains("main session") && bare[1].starts_with('╭'), "{bare:#?}");
     }
 
     /// The view from a long model name orchestrating two explore agents, one back and one at
     /// work, with no plan: at any width every row of the board, box edges included, is exactly
-    /// as wide as the board, so the two boxes side by side meet cleanly, and the lane shows the
+    /// as wide as the board, and the lane shows the
     /// model whole where there is room for it.
     #[test]
     fn a_long_model_name_keeps_every_edge_in_line() {
@@ -924,8 +804,6 @@ mod tests {
             for r in &rows[1..] {
                 assert_eq!(text_width(r), w, "{w}: {r:?}\n{all}");
             }
-            assert!(all.contains("main session") && all.contains("back to main"), "{w}\n{all}");
-            assert!(all.contains("[ orchestrating ]") && all.contains("[ filtering ]"), "{w}\n{all}");
             assert!(!all.contains("…█"), "a cut name keeps a gap before the bar\n{all}");
             if w >= 120 {
                 assert!(all.contains(model), "the lane shows the model whole\n{all}");

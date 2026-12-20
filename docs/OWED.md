@@ -59,6 +59,7 @@ known to help until it is measured.
 | A mistyped command names the one it was probably meant to be (`/modem` → `/model`) | this commit | tool design / commands found on the first try | none: no model in the loop; covered by `tui::session::tests::turns_commands_questions_and_exit_go_through_the_channels` | none owed: nothing a model run measures | — |
 | A turn silent from its start says its time once ("no data for 36s", not "… (36s)") | this commit | compatibility / spinner says each fact once | none: TUI display only; covered by `tui::render::tests::a_silent_endpoint_shows_as_waiting_with_its_silence_and_retries` | none owed: nothing a model run measures | — |
 | The working line names the context: `context [ 8.1k ]`, not `ctx [ 8.1k ]` | this commit | compatibility / counts read without a legend | none: TUI display only; covered by `tui::render::tests::the_working_line_names_the_context_in_words` | none owed: nothing a model run measures | — |
+| Agents board: one line of facts instead of slogans and two boxes; the plan box only with a plan | this commit | long-horizon / delegated work readable at a glance | none: TUI display only; covered by `tui::board::tests::the_board_shows_the_plan_the_reports_and_the_log` | none owed: nothing a model run measures | — |
 
 ## Done
 

@@ -560,7 +560,7 @@ with `{"text", "cwd"}`:
   deep-thinking` on every turn said nothing. A conversation started over
   (`/clear`, `/resume`) names them again on its first turn.
 - **The status bar while a turn runs**: in place of the folder, readouts in
-  brackets: `quick-thinking [ orchestrating ]  agents [ 3 live ]  ctx [ 8.7k ]`
+  brackets: `quick-thinking [ orchestrating ]  agents [ 3 live ]  context [ 8.7k ]`
   (the model and what it is doing in lavender, the agents at work in blue,
   the context held in green); the keys stay on the right.
 - **Colours**: burgundy stays the brand (the prompt, selections, what needs
@@ -573,7 +573,7 @@ with `{"text", "cwd"}`:
   two or more sub-agents, the live region shows them above the spinner as
   lanes, one boxed lane per kind (`docs/screens/tui-agents-board.png`):
   ```
-             » 12 agents · 3 kinds · each in its own context «
+  12 agents · 3 kinds · read 1.5M tokens · ≈86 back
   ╭──────────────────────────────────────────────────────────────────────╮
   │ explore     [✓] [✓] [✓] [✓] [✓] [✓] [⠋] [⠋]   ████████████████░░░░  75% │
   │ haiku                                         ● 6/8 agents · scan area 7 │
@@ -595,22 +595,21 @@ with `{"text", "cwd"}`:
   /manager`). While it shows, the agents' own running rows stand aside; a turn
   with one agent keeps that agent's row. Without colour the blocks read
   `[✓]`, `[⠋]`, `[✗]`, and the bar is `█` on `░`.
-  Around the lanes: above them, beside each other on a wide board (one over
-  the other under 90 columns), **the main session's box**
-  (`<model> · main session  [ orchestrating ]`, dashed while the turn runs,
-  green `signed off ✓` when every step is done): its plan with the agents
-  each step sent while it was in progress (`[✓] map the bug  → explore ×8`)
-  and its own context used; and **the reports' box** (`back to main ·
-  reports only  [ filtering ]`): the tokens the agents read (counted live
-  from their messages, then from their result's `subagentUsage`) against
-  what came back into the main context (their reports, about four
-  characters a token), as two bars and `≈ 212× less in the main context
-  than the agents read`. Under the lanes, **the session log**: the latest
+  Above the lanes, **one line of facts**: how many agents of how many kinds,
+  the tokens they have read in their own contexts (counted live from their
+  messages, then from their result's `subagentUsage`), and what has come back
+  into the main context (their reports, about four characters a token;
+  `nothing back yet` until one finishes). No slogans and no second context
+  bar: the status line already shows the main context. When the main session
+  keeps a plan, **its box** follows (`<model> · main session  [ orchestrating
+  ]`, dashed while the turn runs, green `signed off ✓` when every step is
+  done): the plan with the agents each step sent while it was in progress
+  (`[✓] map the bug  → explore ×8`). With no plan there is no box. Under the lanes, **the session log**: the latest
   lines, each its wall-clock time, who (you, the main model in lavender, a
   kind of agent in its colour), what, and a tag flush right (`plan`,
   `spawn`, `read`, `edit`, `run`, `done`, `failed`), the latest marked `›`.
   The lanes come first: short of room the log shortens, then goes, then the
-  two boxes go. The board takes at most half the window, so the
+  plan's box goes. The board takes at most half the window, so the
   conversation keeps the rest. **Scrolled up** to read back the
   conversation, the board folds to one line (`» 3 agents · 0/3 done · End
   to see the board`) and the history gets the window, down to its first

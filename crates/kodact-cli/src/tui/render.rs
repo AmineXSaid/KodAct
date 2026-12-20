@@ -2748,7 +2748,7 @@ mod tests {
         // Five agents: the board, one lane for their kind, a block an agent, and what the
         // latest step is, from the folder; no row of its own for each.
         let all = rows.join("\n");
-        assert!(rows.iter().any(|r| r.contains("» 5 agents · each in its own context «")), "{all}");
+        assert!(rows.iter().any(|r| r.trim() == "5 agents"), "{all}");
         let lane = rows.iter().find(|r| r.contains("Explore")).expect("the lane");
         assert_eq!(lane.matches('[').count(), 5, "a block an agent: {lane}");
         assert!(lane.trim_end_matches(" │").ends_with("0%"), "{lane}");
