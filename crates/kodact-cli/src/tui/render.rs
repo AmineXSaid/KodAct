@@ -2103,6 +2103,52 @@ mod tests {
         }
     }
 
+    /// A command refused in the dialog is shown as refused: `✗ Denied rm -rf build/`, "You said
+    /// no", not "Ran rm [ failed ]" over a box of the note written for the model.
+    #[test]
+    fn a_refused_command_is_shown_as_denied_not_as_a_failed_run() {
+        use kodact_types::ContentBlock;
+        let mut a = app(false);
+        a.look = crate::tui::look::Look::Frame;
+        a.on_event(UiEvent::Engine(kodact_engine::EngineEvent::Assistant {
+            message: kodact_types::ApiMessage {
+                id: "m".into(),
+                kind: "message".into(),
+                role: kodact_types::Role::Assistant,
+                model: "m".into(),
+                content: vec![ContentBlock::ToolUse {
+                    id: "t".into(),
+                    name: "Bash".into(),
+                    input: json!({"command": "rm -rf build/"}),
+                    cache_control: None,
+                    provider: None,
+                }],
+                stop_reason: Some(kodact_types::StopReason::ToolUse),
+                stop_sequence: None,
+                usage: Default::default(),
+            },
+            uuid: "u".into(),
+            parent_tool_use_id: None,
+        }));
+        a.busy = true;
+        ask(&mut a, "Bash", json!({"command": "rm -rf build/"}));
+        a.on_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
+        assert!(a.dialog.is_none(), "Esc denies");
+        let note = "The user said no; nothing was run. Don't run it again or reach the same result another way.";
+        a.on_event(UiEvent::Engine(kodact_engine::EngineEvent::User {
+            message: kodact_types::Message::user(vec![ContentBlock::tool_result("t".to_string(), note, true)]),
+            uuid: "r".into(),
+            tool_use_result: None,
+            is_meta: false,
+            parent_tool_use_id: None,
+        }));
+        let lines: Vec<String> = a.take_pending().iter().map(crate::tui::text::plain).collect();
+        let text = lines.join("\n");
+        assert!(text.contains("✗ Denied rm -rf build/"), "{text}");
+        assert!(text.contains("└ You said no; nothing was run."), "{text}");
+        assert!(!text.contains("Ran rm") && !text.contains("failed") && !text.contains("Don't run it again"), "{text}");
+    }
+
     #[test]
     fn a_destructive_command_starts_on_deny_and_needs_y() {
         let mut a = app(false);

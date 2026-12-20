@@ -329,6 +329,8 @@ pub struct App {
     calls: std::collections::HashMap<String, (String, Value)>,
     /// What each finished sub-agent ran on, by its call's id, for its row's badge.
     ran_on: std::collections::HashMap<String, RanOn>,
+    /// Calls the person refused in the permission dialog: shown as refused, not as failed runs.
+    denied: std::collections::HashSet<String>,
     /// Every sub-agent of the session, in the order started, for `/manager`.
     pub agent_log: Vec<AgentRecord>,
     /// Where the latest turn's agents start in [`agent_log`](Self::agent_log): the sidebar's
@@ -517,6 +519,7 @@ impl App {
         App {
             calls: Default::default(),
             ran_on: Default::default(),
+            denied: Default::default(),
             agent_log: Vec::new(),
             agents_from: 0,
             summary_named: None,
@@ -860,6 +863,26 @@ impl App {
             };
             self.pending.push(line);
         }
+    }
+
+    /// A call the person refused: what it would have done, and that it didn't run.
+    /// `✗ Denied rm -rf ./*` / `└ You said no; nothing was run.`
+    fn commit_denied(&mut self, r: &Running) {
+        self.gap();
+        let t = self.theme;
+        let what = summarize(&r.name, &r.input);
+        let mut spans = vec![Span::styled("✗ ", t.warning()), Span::styled("Denied", t.warning())];
+        if !matches!(r.name.as_str(), "Bash" | "BashOutput") {
+            spans.push(Span::raw(format!(" {}", tool_display_name(&r.name))));
+        }
+        if !what.is_empty() {
+            spans.push(Span::raw(format!(" {what}")));
+        }
+        self.pending.push(Line::from(spans));
+        self.pending.push(Line::from(vec![
+            Span::styled(RESULT_MARK, t.subtle()),
+            Span::styled("You said no; nothing was run.", t.subtle()),
+        ]));
     }
 
     /// A tool call's header into scrollback, its dot in the colour of how it ended.
@@ -1395,6 +1418,14 @@ impl App {
                                 self.ran_on.insert(tool_use_id.clone(), ran);
                             }
                         }
+                        // Refused in the dialog: it never ran, and the note to the model is the model's.
+                        if self.denied.remove(tool_use_id) {
+                            if let Some(i) = self.running.iter().position(|r| r.id == *tool_use_id) {
+                                let r = self.running.remove(i);
+                                self.commit_denied(&r);
+                            }
+                            continue;
+                        }
                         if let Some(i) = self.running.iter().position(|r| r.id == *tool_use_id) {
                             let r = self.running.remove(i);
                             self.commit_tool(r, if failed { ToolEnd::Failed } else { ToolEnd::Done });
@@ -1573,6 +1604,12 @@ impl App {
 
     fn answer(&mut self, a: PermissionAnswer) {
         self.asked_at = None;
+        let permission = matches!(self.dialog.as_ref().map(|d| &d.kind), Some(DialogKind::Permission { .. }));
+        if permission && matches!(a, PermissionAnswer::Deny { .. }) {
+            if let Some(id) = self.asking_for() {
+                self.denied.insert(id.to_string());
+            }
+        }
         // The step's time counts from its answer: the wait for you isn't its run.
         let asked = self.asking_for().map(str::to_string);
         for r in self.running.iter_mut().filter(|r| Some(&r.id) == asked.as_ref()) {
