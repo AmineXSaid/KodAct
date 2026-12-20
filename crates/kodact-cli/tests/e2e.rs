@@ -895,6 +895,37 @@ async fn retries_transient_errors() {
     assert_eq!(api.requests().len(), 2);
 }
 
+/// `-p --max-turns` in text: stopped at the limit, stderr says so, not the model's last
+/// words alone (test report 2026-12-20: `kodact: again`, exit 4, nothing about the limit).
+#[tokio::test]
+async fn a_run_cut_at_max_turns_says_so_in_text() {
+    let e = env();
+    use kodact_types::{ContentBlock, StopReason};
+    let step = || {
+        let call = ContentBlock::ToolUse {
+            id: format!("toolu_{}", kodact_types::new_uuid()),
+            name: "Bash".into(),
+            input: json!({"command": "echo tick"}),
+            cache_control: None,
+            provider: None,
+        };
+        MockTurn::blocks(vec![ContentBlock::text("again"), call], StopReason::ToolUse)
+    };
+    let api = MockApi::start(vec![step(), step(), step(), MockTurn::text("never asked")]).await;
+    let mut c = command(
+        &kodact_bin(),
+        &e.cwd,
+        &e.home,
+        &api.url,
+        &["-p", "loop", "--max-turns", "2", "--permission-mode", "bypassPermissions"],
+    );
+    c.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    let out = tokio::time::timeout(Duration::from_secs(30), c.output()).await.unwrap().unwrap();
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(4), "{err}");
+    assert!(err.contains("Reached maximum number of turns (2)"), "the limit is named: {err}");
+}
+
 /// A script on a failing endpoint is told how many tries there will be and, on the first,
 /// how long they can go on and how to stop them sooner: with nothing set, a dead endpoint
 /// keeps `-p` waiting for minutes (test report 2026-12-20, about ten minutes on HTTP 500).

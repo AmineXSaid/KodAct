@@ -710,10 +710,14 @@ impl Reporter {
                 if let Some(b) = &r.prompt_blocked {
                     eprintln!("{} prompt blocked by a UserPromptSubmit hook: {b}", term::red("kodact:"));
                 } else if r.is_error {
+                    // What ended the run (a limit, an endpoint's error) before the model's last
+                    // words: cut at --max-turns, those are a reply in mid-task ("again"), and
+                    // printed alone they read as the error.
                     let msg = r
-                        .result
-                        .clone()
-                        .or_else(|| r.errors.first().cloned())
+                        .errors
+                        .first()
+                        .cloned()
+                        .or_else(|| r.result.clone())
                         .unwrap_or_else(|| "the run failed".into());
                     eprintln!("{} {msg}", term::red("kodact:"));
                 } else if let Some(t) = &r.result {
