@@ -895,6 +895,32 @@ async fn retries_transient_errors() {
     assert_eq!(api.requests().len(), 2);
 }
 
+/// A mistyped flag is named, with the flag it was meant to be, wherever it stands; not the
+/// word after it (test report 2026-12-20: `--permision-mode plan` → "unrecognized subcommand
+/// 'plan', did you mean 'plugin'?", and `--bogus-flag -p x` → "unexpected argument 'x'").
+#[test]
+fn a_mistyped_flag_is_named_with_the_one_meant() {
+    let run = |args: &[&str]| {
+        let out = std::process::Command::new(kodact_bin()).args(args).stdin(Stdio::null()).output().unwrap();
+        (out.status.code(), String::from_utf8_lossy(&out.stderr).into_owned())
+    };
+    for (args, flag, near) in [
+        (&["--permision-mode", "plan"][..], "--permision-mode", Some("--permission-mode")),
+        (&["-p", "--modle", "fast", "hi"][..], "--modle", Some("--model")),
+        (&["--verbos", "-p", "hi"][..], "--verbos", Some("--verbose")),
+        (&["--bogus-flag", "-p", "x"][..], "--bogus-flag", None),
+    ] {
+        let (code, err) = run(args);
+        assert_eq!(code, Some(2), "{args:?}: {err}");
+        assert!(err.contains(&format!("unexpected argument '{flag}' found")), "{args:?}: {err}");
+        match near {
+            Some(n) => assert!(err.contains(&format!("a similar argument exists: '{n}'")), "{args:?}: {err}"),
+            None => assert!(!err.contains("similar"), "{args:?}: {err}"),
+        }
+        assert!(!err.contains("plugin") && !err.contains("'x'"), "not the word after it: {err}");
+    }
+}
+
 /// `-p --max-turns` in text: stopped at the limit, stderr says so, not the model's last
 /// words alone (test report 2026-12-20: `kodact: again`, exit 4, nothing about the limit).
 #[tokio::test]

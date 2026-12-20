@@ -626,6 +626,74 @@ impl Cli {
     /// is one dash word with no space in it, as a flag is: a mistyped flag (`--modle`), not text.
     /// Text that starts with a dash has a space in it: "- fix the tests", a skill file's `---`
     /// front matter.
+    /// The first `--name` before any subcommand that is none of kodact's flags, with the flag it
+    /// was most likely meant to be. A mistyped flag is otherwise taken as the prompt (a prompt
+    /// may start with a dash), so clap reports the word after it instead: `--permision-mode
+    /// plan` read as "unrecognized subcommand 'plan', did you mean 'plugin'?".
+    pub fn unknown_long_flag(argv: &[String]) -> Option<(String, Option<String>)> {
+        use clap::CommandFactory;
+        let cmd = Cli::command();
+        let subcommands: Vec<String> = cmd
+            .get_subcommands()
+            .flat_map(|c| std::iter::once(c.get_name().to_string()).chain(c.get_all_aliases().map(str::to_string)))
+            .chain(["help".to_string()])
+            .collect();
+        let longs: Vec<(String, bool)> = cmd
+            .get_arguments()
+            .flat_map(|a| {
+                let takes = a.get_action().takes_values();
+                a.get_long_and_visible_aliases().unwrap_or_default().into_iter().map(move |l| (l.to_string(), takes))
+            })
+            .chain(cmd.get_arguments().flat_map(|a| {
+                let takes = a.get_action().takes_values();
+                a.get_aliases().unwrap_or_default().into_iter().map(move |l| (l.to_string(), takes))
+            }))
+            .chain([("help".to_string(), false)])
+            .collect();
+        let shorts: Vec<(char, bool)> =
+            cmd.get_arguments().filter_map(|a| Some((a.get_short()?, a.get_action().takes_values()))).collect();
+        let mut words = argv.iter().skip(1);
+        while let Some(w) = words.next() {
+            if w == "--" || subcommands.contains(w) {
+                return None;
+            }
+            if let Some(name) = w.strip_prefix("--") {
+                if name.contains(char::is_whitespace) {
+                    continue;
+                }
+                let (name, inline) = match name.split_once('=') {
+                    Some((n, _)) => (n, true),
+                    None => (name, false),
+                };
+                match longs.iter().find(|(l, _)| l == name) {
+                    Some((_, takes)) => {
+                        if *takes && !inline {
+                            words.next();
+                        }
+                    }
+                    None => {
+                        let near = longs
+                            .iter()
+                            .map(|(l, _)| (kodact_core::commands::edit_distance(name, l), l))
+                            .filter(|(d, l)| *d <= if l.len() < 8 { 1 } else { 2 })
+                            .min_by_key(|(d, _)| *d)
+                            .map(|(_, l)| format!("--{l}"));
+                        return Some((format!("--{name}"), near));
+                    }
+                }
+            } else if let Some(rest) = w.strip_prefix('-') {
+                // `-p`, `-n name`: a short flag that takes a value has it next, unless joined (`-nname`).
+                let mut chars = rest.chars();
+                if let (Some(c), None) = (chars.next(), chars.next()) {
+                    if shorts.iter().any(|(s, takes)| *s == c && *takes) {
+                        words.next();
+                    }
+                }
+            }
+        }
+        None
+    }
+
     pub fn mistyped_flag(&self) -> Option<&str> {
         [self.prompt.as_deref(), self.opts.system_prompt.as_deref(), self.opts.append_system_prompt.as_deref()]
             .into_iter()

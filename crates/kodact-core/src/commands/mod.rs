@@ -743,7 +743,7 @@ pub fn command_text_any(content: &kodact_types::MessageContent) -> Option<String
 }
 
 /// Letters to add, remove, change or swap to turn `a` into `b`.
-fn edit_distance(a: &str, b: &str) -> usize {
+pub fn edit_distance(a: &str, b: &str) -> usize {
     let (a, b): (Vec<char>, Vec<char>) = (a.chars().collect(), b.chars().collect());
     let mut d = vec![vec![0usize; b.len() + 1]; a.len() + 1];
     for (i, row) in d.iter_mut().enumerate() {

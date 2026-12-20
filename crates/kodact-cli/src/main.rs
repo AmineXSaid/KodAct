@@ -1019,16 +1019,37 @@ fn adopt_forgecli_env() {
     }
 }
 
+/// Usage error for a flag kodact doesn't have, naming the one it was likely meant to be.
+fn unknown_flag_exit((flag, near): (String, Option<String>)) -> ! {
+    let msg = match near {
+        Some(near) => format!("unexpected argument '{flag}' found\n\n  tip: a similar argument exists: '{near}'"),
+        None => format!("unexpected argument '{flag}' found (a prompt that starts with a dash needs a space in it)"),
+    };
+    Cli::command().error(clap::error::ErrorKind::UnknownArgument, msg).exit()
+}
+
 fn main() {
     adopt_forgecli_env();
     // clap prints help and version and exits (0) or reports usage errors (2) before anything else starts.
-    let mut cli = Cli::parse();
+    let argv: Vec<String> = std::env::args_os().map(|a| a.to_string_lossy().into_owned()).collect();
+    let mut cli = match Cli::try_parse_from(std::env::args_os()) {
+        Ok(cli) => cli,
+        Err(e) => match Cli::unknown_long_flag(&argv) {
+            // A mistyped flag, taken as the prompt: say it and the flag it was meant to be, not
+            // the word after it.
+            Some(flag) if e.use_stderr() => unknown_flag_exit(flag),
+            _ => e.exit(),
+        },
+    };
     // Stream-json input is a host on the other end of a pipe, never a person: print mode.
     // The Agent SDK launches the CLI with `--input-format stream-json` and no `-p`.
     if cli.opts.input_format == InputFormat::StreamJson {
         cli.opts.print = true;
     }
     if let Some(word) = cli.mistyped_flag() {
+        if let Some(flag) = Cli::unknown_long_flag(&argv) {
+            unknown_flag_exit(flag);
+        }
         let msg = format!("unexpected argument '{word}' found (text that starts with a dash needs a space in it)");
         Cli::command().error(clap::error::ErrorKind::UnknownArgument, msg).exit();
     }

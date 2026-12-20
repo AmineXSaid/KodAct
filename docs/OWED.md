@@ -67,6 +67,7 @@ known to help until it is measured.
 | A destructive command (`rm -rf`, `git reset --hard`, a force-push…) is offered Allow once or Deny, never an "Always allow" rule | this commit | failure recovery / irreversible actions taken without a question (0) | none: a headless eval has no prompt to answer; covered by `tui::render::tests::a_destructive_command_offers_no_always_rule` | none owed: no model behaviour changes | — |
 | A retry notice says the attempt out of how many; the first retry of an unattended run with no bound of its own also says how long retries can go on and how to stop them sooner | this commit | failure recovery / time a script waits on a dead endpoint without knowing why | none: a model run against a working endpoint never retries; covered by `e2e::a_script_is_told_how_long_retries_can_go_on` | none owed: no model behaviour changes | — |
 | `-p` in text: a failed run reports what ended it (a limit, an endpoint error) before the model's last words | this commit | compatibility / a script can tell why a run stopped | none: the eval check reads the repository, not stderr; covered by `e2e::a_run_cut_at_max_turns_says_so_in_text` | none owed: no model behaviour changes | — |
+| A mistyped `--flag` is named with the flag it was meant to be (`--permision-mode` → `--permission-mode`), not the word after it | this commit | compatibility / a mistyped flag fixed on the first try | none: a usage error before any model call; covered by `e2e::a_mistyped_flag_is_named_with_the_one_meant` | none owed: no model behaviour changes | — |
 
 ## Done
 
