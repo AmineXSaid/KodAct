@@ -1976,6 +1976,26 @@ impl Engine {
         }
     }
 
+    /// The notice for a retry: the error, the wait, and the attempt out of how many. The first
+    /// retry of an unattended run with no bound of its own (`--max-time`, `KODACT_MAX_RETRIES`)
+    /// also says how long the retries can go on and how to stop them sooner: a script on a dead
+    /// endpoint otherwise waits minutes with nothing saying for how long.
+    pub(crate) fn retry_notice(&self, what: &str, e: &ApiError, wait: Duration, attempt: u32) -> String {
+        let cap = self.api_retry_cap();
+        let mut text =
+            format!("{what}: {e}. Retrying in {}s (attempt {attempt} of {cap}).", wait.as_secs_f64().ceil() as u64);
+        let bounded = self.cfg.time_limit.is_some() || std::env::var_os("KODACT_MAX_RETRIES").is_some();
+        if attempt == 1 && (self.cfg.autonomous || self.cfg.one_shot) && !bounded {
+            let total: Duration =
+                (0..cap).map(|r| self.cfg.api_retry_wait.saturating_mul(1 << r.min(6)).min(API_RETRY_MAX_WAIT)).sum();
+            let minutes = total.as_secs().div_ceil(60).max(1);
+            text.push_str(&format!(
+                " Retries go on for up to about {minutes} min; --max-time or KODACT_MAX_RETRIES=<n> stops them sooner."
+            ));
+        }
+        text
+    }
+
     /// How many retries [`Self::api_retry_wait`] allows at most: `KODACT_MAX_RETRIES`, else
     /// more for a run with a time limit, which stops on its clock instead.
     fn api_retry_cap(&self) -> u32 {
@@ -3130,13 +3150,7 @@ impl Engine {
                     }
                     if let Some(wait) = self.api_retry_wait(&e, api_retries) {
                         api_retries += 1;
-                        self.notice(
-                            NoticeLevel::Warning,
-                            format!(
-                                "API Error: {e}. Retrying in {}s (attempt {api_retries}).",
-                                wait.as_secs_f64().ceil() as u64
-                            ),
-                        );
+                        self.notice(NoticeLevel::Warning, self.retry_notice("API Error", &e, wait, api_retries));
                         // The SDK's `SDKAPIRetryMessage`: an IDE shows "Endpoint error 502.
                         // Retrying 3/10…" from `error_status` and `max_retries`.
                         let status = match &e {

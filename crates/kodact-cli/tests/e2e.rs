@@ -895,6 +895,37 @@ async fn retries_transient_errors() {
     assert_eq!(api.requests().len(), 2);
 }
 
+/// A script on a failing endpoint is told how many tries there will be and, on the first,
+/// how long they can go on and how to stop them sooner: with nothing set, a dead endpoint
+/// keeps `-p` waiting for minutes (test report 2026-12-20, about ten minutes on HTTP 500).
+#[tokio::test]
+async fn a_script_is_told_how_long_retries_can_go_on() {
+    let e = env();
+    // The client's own quick retries come first: four failures reach the engine as one.
+    let failing = |n: usize| {
+        let mut turns: Vec<MockTurn> = (0..n).map(|_| MockTurn::http_error(500, "api_error")).collect();
+        turns.push(MockTurn::text("after retry"));
+        turns
+    };
+    let api = MockApi::start(failing(4)).await;
+    let mut c = command(&kodact_bin(), &e.cwd, &e.home, &api.url, &["-p", "hi"]);
+    c.env_remove("KODACT_MAX_RETRIES").stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    let out = tokio::time::timeout(Duration::from_secs(60), c.output()).await.unwrap().unwrap();
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "after retry", "{err}");
+    assert!(err.contains("(attempt 1 of 10)"), "the attempt out of how many: {err}");
+    assert!(err.contains("Retries go on for up to about 8 min"), "how long: {err}");
+    assert!(err.contains("--max-time or KODACT_MAX_RETRIES=<n> stops them sooner"), "how to stop sooner: {err}");
+
+    // Bounded by the person, the count follows their bound and nothing more is said.
+    let api = MockApi::start(failing(4)).await;
+    let mut c = command(&kodact_bin(), &e.cwd, &e.home, &api.url, &["-p", "hi"]);
+    c.env("KODACT_MAX_RETRIES", "2").stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    let out = tokio::time::timeout(Duration::from_secs(60), c.output()).await.unwrap().unwrap();
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(err.contains("(attempt 1 of 2)") && !err.contains("Retries go on"), "{err}");
+}
+
 /// A spent quota is said at once, in an everyday run too; a 429 asking for a short wait is
 /// waited out; one asking for longer than a retry sleeps is told with the wait, not tried
 /// again a minute apart.

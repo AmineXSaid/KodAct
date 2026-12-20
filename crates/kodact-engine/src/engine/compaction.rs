@@ -395,13 +395,7 @@ impl Engine {
             }
             let Some(wait) = self.api_retry_wait(e, retries) else { break outcome };
             retries += 1;
-            self.notice(
-                NoticeLevel::Warning,
-                format!(
-                    "API Error while summarizing: {e}. Retrying in {}s (attempt {retries}).",
-                    wait.as_secs_f64().ceil() as u64
-                ),
-            );
+            self.notice(NoticeLevel::Warning, self.retry_notice("API Error while summarizing", e, wait, retries));
             let status = match e {
                 ApiError::Http { status, .. } => json!(status),
                 _ => Value::Null,
