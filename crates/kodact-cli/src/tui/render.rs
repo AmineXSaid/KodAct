@@ -359,7 +359,7 @@ fn status(app: &App, w: usize, now: Instant) -> Line<'static> {
         vec![Span::styled(left, left_style)]
     };
     // While a turn runs, readouts in brackets take the folder's place, as a dashboard's
-    // footer: `opus [ working ]  agents [ 2 live ]  ctx [ 8.7k ]`.
+    // footer: `opus [ working ]  agents [ 2 live ]  context [ 8.7k ]`.
     let left_spans = if folder && app.busy && w >= 60 { readouts_line(app).unwrap_or(left_spans) } else { left_spans };
     let left: String = left_spans.iter().map(|s| s.content.as_ref()).collect();
     let room = w.saturating_sub(text_width(&left) + 2 * lead + 2);
@@ -409,7 +409,7 @@ fn readouts_line(app: &App) -> Option<Vec<Span<'static>>> {
     if s.context_tokens > 0 {
         out.push(Span::raw("  "));
         let held = tokens(s.context_tokens).replace(" tokens", "");
-        out.extend(field("ctx".into(), t.subtle(), held, t.role(palette::RETURN)));
+        out.extend(field("context".into(), t.subtle(), held, t.role(palette::RETURN)));
     }
     Some(out)
 }
@@ -1875,6 +1875,23 @@ mod tests {
         let text = draw(&live_view(&b, 100, 14), 100).0.join("\n");
         assert!(text.contains("running  Explore core"), "{text}");
         assert!(text.contains("Waiting for 1 agent… (2 of 3 done · 0s)"), "{text}");
+    }
+
+    #[test]
+    fn the_working_line_names_the_context_in_words() {
+        let mut a = app(false);
+        a.look = crate::tui::look::Look::Frame;
+        a.status.model = "quick-thinking".into();
+        typed(&mut a, "ola");
+        a.on_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+        let mut s = a.status.clone();
+        s.context_tokens = 8_100;
+        s.session_tokens = 27_900;
+        a.on_event(UiEvent::Status(s));
+        let text = draw(&live_view(&a, 140, 14), 140).0.join("\n");
+        // Two counts, two names: the context now on the line, the session's total in the box.
+        assert!(text.contains("context [ 8.1k ]"), "{text}");
+        assert!(text.contains("27.9k tokens used"), "{text}");
     }
 
     #[test]

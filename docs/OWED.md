@@ -58,6 +58,7 @@ known to help until it is measured.
 | `/model` (or any command) after a turn no longer repeats the turn's line | this commit | compatibility / one summary line per turn | none: TUI display only, no model in the loop; covered by `tui::render::tests::switching_models_after_a_turn_adds_no_turn_line` | none owed: nothing a model run measures | — |
 | A mistyped command names the one it was probably meant to be (`/modem` → `/model`) | this commit | tool design / commands found on the first try | none: no model in the loop; covered by `tui::session::tests::turns_commands_questions_and_exit_go_through_the_channels` | none owed: nothing a model run measures | — |
 | A turn silent from its start says its time once ("no data for 36s", not "… (36s)") | this commit | compatibility / spinner says each fact once | none: TUI display only; covered by `tui::render::tests::a_silent_endpoint_shows_as_waiting_with_its_silence_and_retries` | none owed: nothing a model run measures | — |
+| The working line names the context: `context [ 8.1k ]`, not `ctx [ 8.1k ]` | this commit | compatibility / counts read without a legend | none: TUI display only; covered by `tui::render::tests::the_working_line_names_the_context_in_words` | none owed: nothing a model run measures | — |
 
 ## Done
 
