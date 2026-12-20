@@ -368,6 +368,30 @@ impl Catalog {
             .collect()
     }
 
+    /// The command a mistyped `/name` most likely meant: a name on `surface` one or two
+    /// letters away (one, for names under five letters), when exactly one is that close.
+    /// `/modem` → `model`. Spelling only, so it says the same in every language.
+    pub fn closest(&self, name: &str, surface: Surface) -> Option<String> {
+        let name = name.to_lowercase();
+        let reach = if name.chars().count() < 5 { 1 } else { 2 };
+        let mut best: Vec<(usize, String)> = self
+            .names(surface)
+            .into_iter()
+            .filter_map(|n| {
+                let d = edit_distance(&name, &n.to_lowercase());
+                (d <= reach).then_some((d, n))
+            })
+            .collect();
+        best.sort();
+        best.dedup_by(|a, b| a.1 == b.1);
+        match best.as_slice() {
+            [] => None,
+            [(_, n)] => Some(n.clone()),
+            [(d0, n), (d1, _), ..] if d0 < d1 => Some(n.clone()),
+            _ => None,
+        }
+    }
+
     /// The `initialize` response's `commands`: `{name, description, argumentHint}`.
     pub fn catalog_json(&self, surface: Surface) -> Vec<Value> {
         let row = |name: &str, desc: &str, hint: &str| json!({"name": name, "description": desc, "argumentHint": hint});
@@ -716,6 +740,28 @@ pub fn command_text_any(content: &kodact_types::MessageContent) -> Option<String
         kodact_types::MessageContent::Blocks(b) if b.len() == 1 => b[0].as_text().map(str::to_string),
         _ => None,
     }
+}
+
+/// Letters to add, remove, change or swap to turn `a` into `b`.
+fn edit_distance(a: &str, b: &str) -> usize {
+    let (a, b): (Vec<char>, Vec<char>) = (a.chars().collect(), b.chars().collect());
+    let mut d = vec![vec![0usize; b.len() + 1]; a.len() + 1];
+    for (i, row) in d.iter_mut().enumerate() {
+        row[0] = i;
+    }
+    for (j, cell) in d[0].iter_mut().enumerate() {
+        *cell = j;
+    }
+    for i in 1..=a.len() {
+        for j in 1..=b.len() {
+            let cost = usize::from(a[i - 1] != b[j - 1]);
+            d[i][j] = (d[i - 1][j] + 1).min(d[i][j - 1] + 1).min(d[i - 1][j - 1] + cost);
+            if i > 1 && j > 1 && a[i - 1] == b[j - 2] && a[i - 2] == b[j - 1] {
+                d[i][j] = d[i][j].min(d[i - 2][j - 2] + 1);
+            }
+        }
+    }
+    d[a.len()][b.len()]
 }
 
 #[cfg(test)]
