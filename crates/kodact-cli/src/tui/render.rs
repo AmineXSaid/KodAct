@@ -2103,6 +2103,29 @@ mod tests {
         }
     }
 
+    /// `/help` in a panel: a line too long for the box wraps under its indent, whole, instead of
+    /// being cut with "…" (test report 2026-12-20: "(also /b…" then "/share)"), and End scrolls
+    /// to the last wrapped row.
+    #[test]
+    fn help_wraps_in_its_panel_and_scrolls_to_the_end() {
+        let mut a = app(false);
+        typed(&mut a, "/help");
+        a.on_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+        let help = kodact_core::commands::Catalog::default().help(kodact_core::commands::Surface::Tui);
+        a.on_event(UiEvent::Action { text: help, is_error: false });
+        assert!(a.viewer().is_some(), "a panel");
+        let w = 72;
+        let (rows, _) = draw(&live_view(&a, w as u16, 30), w as u16);
+        let text = rows.join("\n");
+        assert!(rows.iter().filter(|r| r.contains('│')).all(|r| !r.contains("…")), "nothing cut: {text}");
+        assert!(text.contains("/add-dir"), "{text}");
+        a.on_key(KeyEvent::new(KeyCode::End, KeyModifiers::NONE));
+        let (rows, _) = draw(&live_view(&a, w as u16, 30), w as u16);
+        let text = rows.join("\n");
+        assert!(text.contains("arguments."), "the last row is reached: {text}");
+        assert!(rows.iter().filter(|r| r.contains('│')).all(|r| !r.contains("…")), "nothing cut: {text}");
+    }
+
     /// `!git status`: the command on its own line, its output under it line for line, as a
     /// terminal shows it (test report 2026-12-20: "$ git status On branch main Untracked files:").
     #[test]

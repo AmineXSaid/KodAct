@@ -421,6 +421,8 @@ pub struct App {
     pub status_text: Option<String>,
     /// Rows a screen showed last time it was drawn (PageUp/PageDown move by this).
     pub viewer_page: std::cell::Cell<usize>,
+    /// Rows the open screen took when last drawn, after wrapping: what its scroll keys count.
+    pub viewer_rows: std::cell::Cell<usize>,
     /// Inner width a screen was last drawn at (the `/diff` viewer lays its rows out at it).
     pub viewer_inner_w: std::cell::Cell<usize>,
     /// The change the open approval dialog's edit would make, as `structuredPatch` hunks with
@@ -568,6 +570,7 @@ impl App {
             clipboard: None,
             status_text: None,
             viewer_page: std::cell::Cell::new(10),
+            viewer_rows: std::cell::Cell::new(0),
             viewer_inner_w: std::cell::Cell::new(0),
             edit_hunks: None,
             dialog_preview_scroll: std::cell::Cell::new(0),
@@ -2447,7 +2450,9 @@ impl App {
         let last = actions.len().saturating_sub(1);
         // Nothing to choose: the keys scroll the page, and no row is highlighted.
         if actions.iter().all(|a| a.is_none()) {
-            let bottom = actions.len().saturating_sub(page);
+            // The rows as drawn, wrapped to the box: more than the screen's own when lines wrap.
+            let drawn = self.viewer_rows.get().max(actions.len());
+            let bottom = drawn.saturating_sub(page);
             *top = match key.code {
                 KeyCode::Up => top.saturating_sub(1),
                 KeyCode::Down => (*top + 1).min(bottom),
@@ -3592,14 +3597,11 @@ pub fn is_action_candidate(text: &str) -> bool {
 /// off mid-word is lost).
 fn action_panel(title: &str, text: &str, is_error: bool) -> Screen {
     use kodact_core::commands::screens::{Row, Tone};
-    let cols = crossterm::terminal::size().map(|(c, _)| c as usize).unwrap_or(80);
-    // The viewer's frame and row marker take 8 columns.
-    let width = cols.saturating_sub(8).max(20);
+    // Rows as written: the viewer wraps them at the width it draws them (a width guessed
+    // here from the terminal's was wider than the box, and the wrapped rows were cut).
     let rows = text
         .lines()
-        .flat_map(|l| wrap_words(l, width))
         .map(|l| {
-            let l = l.as_str();
             let tone = if is_error || l.starts_with("FAIL") {
                 Tone::Removed
             } else if l.starts_with("ok ") {
@@ -3615,7 +3617,7 @@ fn action_panel(title: &str, text: &str, is_error: bool) -> Screen {
 
 /// `line` broken at spaces into lines at most `width` columns wide; a word wider than that
 /// gets a line of its own. A wrapped line keeps the original's indent.
-fn wrap_words(line: &str, width: usize) -> Vec<String> {
+pub(super) fn wrap_words(line: &str, width: usize) -> Vec<String> {
     use unicode_width::UnicodeWidthStr;
     if line.width() <= width {
         return vec![line.to_string()];

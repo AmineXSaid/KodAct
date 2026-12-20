@@ -117,12 +117,35 @@ pub(super) fn viewer(app: &App, w: usize, room: usize) -> Vec<Line<'static>> {
         Some(d) => d.into_iter().map(|r| (r.spans, r.action)).collect(),
         None => screen.rows.iter().map(|r| (screen_spans(app, &r.spans), r.action.clone())).collect(),
     };
+    // A screen with nothing to choose scrolls; it highlights no row.
+    let pick = rows.iter().any(|r| r.1.is_some());
+    // Its text is wrapped at the box's width, keeping each line's indent, rather than cut: the
+    // scroll keys count these rows ([`App::viewer_rows`]). Rows to choose and diffs stay one a line.
+    let rows = if pick || is_diff {
+        rows
+    } else {
+        let mut out = vec![];
+        for (spans, action) in rows {
+            let line = Line::from(spans);
+            if line.width() <= inner {
+                out.push((line.spans, action));
+            } else if line.spans.len() == 1 {
+                let style = line.spans[0].style;
+                for l in super::app::wrap_words(&line.spans[0].content, inner) {
+                    out.push((vec![Span::styled(l, style)], None));
+                }
+            } else {
+                out.extend(super::text::wrap(vec![line], inner as u16).into_iter().map(|l| (l.spans, None)));
+            }
+        }
+        out
+    };
+    app.viewer_rows.set(rows.len());
     let n = rows.len();
     let cursor = cursor.min(n.saturating_sub(1));
     // The highlighted row stays in view even if the terminal shrank.
-    let top = top.min(cursor).max((cursor + 1).saturating_sub(page));
-    // A screen with nothing to choose scrolls; it highlights no row.
-    let pick = rows.iter().any(|r| r.1.is_some());
+    let top =
+        if pick { top.min(cursor).max((cursor + 1).saturating_sub(page)) } else { top.min(n.saturating_sub(page)) };
     let cursor = if pick { cursor } else { usize::MAX };
     let mut body = vec![];
     for (i, (row_spans, _)) in rows.iter().enumerate().skip(top).take(page) {
