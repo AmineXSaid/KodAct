@@ -1982,8 +1982,11 @@ impl Engine {
     /// endpoint otherwise waits minutes with nothing saying for how long.
     pub(crate) fn retry_notice(&self, what: &str, e: &ApiError, wait: Duration, attempt: u32) -> String {
         let cap = self.api_retry_cap();
-        let mut text =
-            format!("{what}: {e}. Retrying in {}s (attempt {attempt} of {cap}).", wait.as_secs_f64().ceil() as u64);
+        let mut text = format!(
+            "{what}: {} Retrying in {}s (attempt {attempt} of {cap}).",
+            e.sentence(),
+            wait.as_secs_f64().ceil() as u64
+        );
         let bounded = self.cfg.time_limit.is_some() || std::env::var_os("KODACT_MAX_RETRIES").is_some();
         if attempt == 1 && (self.cfg.autonomous || self.cfg.one_shot) && !bounded {
             let total: Duration =

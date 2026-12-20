@@ -259,8 +259,20 @@ impl ApiError {
     /// One line for people: what failed, the cause, and what to do next.
     pub fn describe(&self) -> String {
         match self.hint() {
-            Some(h) => format!("{self}. {h}"),
+            Some(h) => format!("{} {h}", self.sentence()),
             None => self.to_string(),
+        }
+    }
+
+    /// The error as a sentence: ended with a period, unless the server's own words already end
+    /// one ("The model `x` does not exist." stays as it is, not "exist..").
+    pub fn sentence(&self) -> String {
+        let s = self.to_string();
+        let s = s.trim_end();
+        if s.ends_with(['.', '!', '?']) {
+            s.to_string()
+        } else {
+            format!("{s}.")
         }
     }
 

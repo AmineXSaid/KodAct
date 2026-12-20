@@ -75,6 +75,7 @@ known to help until it is measured.
 | An outage's retries are written once (the first, saying KodAct waits and retries); the next ones move the spinner's count; the last failure is written | this commit | failure recovery / a readable transcript through an outage | none: TUI display only; covered by `tui::render::tests::an_outages_retries_are_written_once` | none owed: nothing a model run measures | — |
 | `kodact config` with nothing set says on stderr how to set a setting and where they are read (stdout stays `{}`) | this commit | compatibility / settings found without the docs | none: no model call; covered by `e2e::config_with_nothing_set_says_how_to_set_one` | none owed: no model behaviour changes | — |
 | `sessions list` rows show when each session last changed and how many messages it has, so sessions begun with the same prompt are told apart | this commit | long-horizon execution / the right session resumed | none: no model call; covered by `e2e::sessions_list_keeps_each_session_on_one_line` | none owed: no model behaviour changes | — |
+| An endpoint error that already ends a sentence gets no second period before its hint or retry note | this commit | compatibility / error messages that read cleanly | none: no model behaviour; covered by `e2e::an_endpoint_error_and_its_hint_read_as_sentences` | none owed: no model behaviour changes | — |
 
 ## Done
 

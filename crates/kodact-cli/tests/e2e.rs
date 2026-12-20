@@ -895,6 +895,30 @@ async fn retries_transient_errors() {
     assert_eq!(api.requests().len(), 2);
 }
 
+/// An endpoint's message that already ends a sentence isn't given a second period before the
+/// hint (test report 2026-12-20: "The model `no-such-model` does not exist.. Check the model name").
+#[tokio::test]
+async fn an_endpoint_error_and_its_hint_read_as_sentences() {
+    let e = env();
+    let missing = || MockTurn::HttpError {
+        status: 404,
+        kind: "not_found_error".into(),
+        message: "The model `no-such-model` does not exist.".into(),
+    };
+    let api = MockApi::start(vec![missing(), missing(), missing(), missing()]).await;
+    let mut c = command(&kodact_bin(), &e.cwd, &e.home, &api.url, &["-p", "hi", "--model", "no-such-model"]);
+    c.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    let out = tokio::time::timeout(Duration::from_secs(30), c.output()).await.unwrap().unwrap();
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        err.contains("does not exist. Check the model name"),
+        "{err} / code {:?} / out {}",
+        out.status.code(),
+        String::from_utf8_lossy(&out.stdout)
+    );
+    assert!(!err.contains(".."), "{err}");
+}
+
 /// `kodact config` with nothing set prints `{}` and says, on stderr, how to set one and where
 /// settings are read (test report 2026-12-20: `{}` alone).
 #[tokio::test]
