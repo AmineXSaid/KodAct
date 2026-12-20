@@ -911,7 +911,18 @@ fn run_config(action: Option<ConfigAction>) -> Result<i32, Fail> {
     }
     let pretty = |v: &Value| serde_json::to_string_pretty(&kodact_config::redact(v)).unwrap_or_default();
     match action {
-        None | Some(ConfigAction::List { origin: false }) => outln!("{}", pretty(&settings.merged)),
+        None | Some(ConfigAction::List { origin: false }) => {
+            outln!("{}", pretty(&settings.merged));
+            // Nothing set: `{}` alone says nothing of where settings go or how to add one. The
+            // note is on stderr, so stdout stays JSON for a script.
+            if action.is_none() && settings.merged.as_object().is_none_or(|m| m.is_empty()) {
+                eprintln!(
+                    "kodact: no settings are set here. `kodact config set <key> <value>` adds one (--scope user, \
+                     project or local); `kodact config paths` shows the files read; `kodact config --help` lists \
+                     the rest."
+                );
+            }
+        }
         Some(ConfigAction::List { origin: true }) => {
             let mut out = serde_json::Map::new();
             for (k, v) in settings.merged.as_object().into_iter().flatten() {

@@ -895,6 +895,20 @@ async fn retries_transient_errors() {
     assert_eq!(api.requests().len(), 2);
 }
 
+/// `kodact config` with nothing set prints `{}` and says, on stderr, how to set one and where
+/// settings are read (test report 2026-12-20: `{}` alone).
+#[tokio::test]
+async fn config_with_nothing_set_says_how_to_set_one() {
+    let e = env();
+    let api = MockApi::start(vec![]).await;
+    let mut c = command(&kodact_bin(), &e.cwd, &e.home, &api.url, &["config"]);
+    c.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    let out = c.output().await.unwrap();
+    assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "{}", "stdout stays JSON");
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(err.contains("kodact config set <key> <value>") && err.contains("kodact config paths"), "{err}");
+}
+
 /// A mistyped flag is named, with the flag it was meant to be, wherever it stands; not the
 /// word after it (test report 2026-12-20: `--permision-mode plan` → "unrecognized subcommand
 /// 'plan', did you mean 'plugin'?", and `--bogus-flag -p x` → "unexpected argument 'x'").
