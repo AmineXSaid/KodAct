@@ -1872,6 +1872,46 @@ mod tests {
     }
 
     #[test]
+    fn switching_models_after_a_turn_adds_no_turn_line() {
+        use kodact_engine::EngineEvent;
+        let mut a = app(false);
+        a.status.model = "quick-thinking".into();
+        typed(&mut a, "ola");
+        a.on_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+        let start = kodact_types::ApiMessage {
+            id: "m".into(),
+            kind: "message".into(),
+            role: kodact_types::Role::Assistant,
+            model: "m".into(),
+            content: vec![],
+            stop_reason: None,
+            stop_sequence: None,
+            usage: Default::default(),
+        };
+        a.on_event(UiEvent::Engine(EngineEvent::Stream {
+            event: kodact_types::StreamEvent::MessageStart { message: start },
+            parent_tool_use_id: None,
+        }));
+        let mut s = a.status.clone();
+        s.session_tokens += 8_100;
+        a.on_event(UiEvent::Status(s));
+        a.on_event(UiEvent::Idle);
+        let lines: Vec<String> = a.take_pending().iter().map(crate::tui::text::plain).collect();
+        assert!(lines.last().unwrap().ends_with("0s · 8.1k tokens"), "{lines:?}");
+        // `/model` several times: each is a command, not a turn, and reaches no model.
+        for model in ["deep-thinking", "quick-thinking", "deep-thinking"] {
+            typed(&mut a, &format!("/model {model}"));
+            a.on_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+            let mut s = a.status.clone();
+            s.model = model.into();
+            a.on_event(UiEvent::Status(s));
+            a.on_event(UiEvent::Idle);
+            let lines: Vec<String> = a.take_pending().iter().map(crate::tui::text::plain).collect();
+            assert!(!lines.iter().any(|l| l.contains("tokens") || l.trim_end().ends_with("0s")), "{model}: {lines:?}");
+        }
+    }
+
+    #[test]
     fn a_destructive_command_starts_on_deny_and_needs_y() {
         let mut a = app(false);
         a.look = crate::tui::look::Look::Frame;

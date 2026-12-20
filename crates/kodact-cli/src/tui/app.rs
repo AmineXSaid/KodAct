@@ -1041,6 +1041,10 @@ impl App {
                     self.commit_tool(r, ToolEnd::Stopped);
                 }
                 self.turn_summary();
+                // The summary belongs to this turn alone: a command run after it (`/model`,
+                // `/status`) reaches no model, and must not print this turn's line again.
+                self.turn_requests = 0;
+                self.turn_tokens_from = self.status.session_tokens;
                 self.busy = false;
                 self.forcing_queue = false;
                 self.busy_since = None;
