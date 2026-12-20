@@ -90,7 +90,14 @@ fn run(action: SessionsAction) -> Result<(Value, String), String> {
             let list = store.list(&cwd);
             let text = list
                 .iter()
-                .map(|s| format!("{}  {}", s.session_id, list_line(s.title.as_deref().unwrap_or(&s.first_prompt))))
+                // When and how long, so two sessions that began with the same prompt are told apart.
+                .map(|s| {
+                    let when = chrono::DateTime::<chrono::Local>::from(s.modified).format("%Y-%m-%d %H:%M");
+                    let n = s.message_count;
+                    let msgs = format!("{n} message{}", if n == 1 { "" } else { "s" });
+                    let title = list_line(s.title.as_deref().unwrap_or(&s.first_prompt));
+                    format!("{}  {when}  {msgs:>12}  {title}", s.session_id)
+                })
                 .collect::<Vec<_>>()
                 .join("\n");
             Ok((json!(list.iter().map(info).collect::<Vec<_>>()), text))

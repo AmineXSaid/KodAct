@@ -2386,7 +2386,20 @@ async fn sessions_list_keeps_each_session_on_one_line() {
     }
     let row = lines.iter().find(|l| l.contains("Fix the parser.")).unwrap();
     assert!(row.contains("Fix the parser. Steps: - read lexer.rs") && row.ends_with('…'), "{row}");
-    assert!(row.chars().count() <= 36 + 2 + 100, "{row}");
+    // id, date and time, the message count, then the prompt.
+    assert!(row.chars().count() <= 36 + 2 + 16 + 2 + 12 + 2 + 100, "{row}");
+    // Two sessions begun with the same prompt are told apart by when they changed and how long.
+    let (code, _, err) = run(&e, &api, &["-p", "short one"], None).await;
+    assert_eq!(code, 0, "{err}");
+    let (_, out, _) = run(&e, &api, &["sessions", "list"], None).await;
+    let same: Vec<&str> = out.lines().filter(|l| l.ends_with("short one")).collect();
+    assert_eq!(same.len(), 2, "{out}");
+    for l in same {
+        let cols: Vec<&str> = l.split_whitespace().collect();
+        let (date, time) = (cols[1], cols[2]);
+        assert!(date.len() == 10 && date.as_bytes()[4] == b'-' && time.len() == 5 && time.contains(':'), "{l}");
+        assert!(l.contains(" messages  ") || l.contains(" message  "), "{l}");
+    }
     // --json keeps the prompt as written.
     let (_, out, _) = run(&e, &api, &["sessions", "list", "--json"], None).await;
     assert!(out.contains("Steps:\\n- read lexer.rs"), "{out}");
