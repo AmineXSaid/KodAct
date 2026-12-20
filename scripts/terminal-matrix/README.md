@@ -31,6 +31,7 @@ KODACT_BIN=target/release/kodact scripts/terminal-matrix/run.py
 | `run.py` | The runner and the ledger. A check calls `c.ok(condition, what, saw)` for each thing it looks at; `c.known(..)` records a fault seen and left, `c.notrun(..)` one that could not be run here |
 | `checks/a_start.py` … `g_safety.py` | The matrix, a section per file. Section B takes the commands from `kodact_core::commands::BUILTINS` (read from the source), so a command added later is covered |
 | `mcp_stub.py` | A small MCP server on stdio, with a tool that kills it |
+| `screens.py` | Screenshots of the real TUI for `docs/screens`: a scene per moment (the agents board, a model switch), drawn from pyte's screen with its colours and saved as PNG through Playwright's Chromium |
 
 ## What is stubbed, and what is not
 
