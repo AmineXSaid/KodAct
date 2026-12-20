@@ -888,8 +888,12 @@ fn live_view_inner(app: &App, width: u16, max_height: u16, now: Instant, front_b
                 }
                 None => verb,
             };
+            // Under the board, the totals its rows leave out: how many are done, and what the
+            // agents have read in their own contexts.
             let done = if agents > 0 {
-                format!("{} of {} done · ", app.agents_done, agents + app.agents_done)
+                let read = super::board::read_tokens(app);
+                let read = if read > 0 { format!("read {} · ", tokens(read)) } else { String::new() };
+                format!("{} of {} done · {read}", app.agents_done, agents + app.agents_done)
             } else {
                 String::new()
             };
@@ -1616,12 +1620,9 @@ mod tests {
         a.running.push(agent("t2", "Find the config", serde_json::json!({})));
         let (rows, _) = draw(&live_view_at(&a, 100, 20, start + Duration::from_secs(4)), 100);
         let text = rows.join("\n");
-        // Two agents: the board, the lane naming both models, the session's first.
+        // Two agents: the board, the kind's row naming the model that isn't the session's.
         let lane = rows.iter().position(|r| r.contains("general-purpose")).unwrap_or_else(|| panic!("{text}"));
-        assert!(
-            rows[lane + 1].contains("kgpt-reasoning-text") || rows[lane + 1].contains("deep-thinking +1"),
-            "{text}"
-        );
+        assert!(rows[lane].contains("0/2  kgpt-reasoning-text · "), "{text}");
         // One agent alone keeps its row, with the model badge before its time.
         a.running.remove(1);
         let (rows, _) = draw(&live_view_at(&a, 100, 20, start + Duration::from_secs(4)), 100);
@@ -1892,6 +1893,65 @@ mod tests {
         // Two counts, two names: the context now on the line, the session's total in the box.
         assert!(text.contains("context [ 8.1k ]"), "{text}");
         assert!(text.contains("27.9k tokens used"), "{text}");
+    }
+
+    /// The board's rows from the engine's events: a sub-agent silent for half a minute is named on
+    /// its kind's row until it sends something; the spinner under the board says what the agents
+    /// have read.
+    #[test]
+    fn a_sub_agent_silent_for_a_while_is_flagged_until_it_speaks() {
+        use kodact_engine::EngineEvent;
+        let mut a = app(true);
+        typed(&mut a, "fan out");
+        a.on_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+        let call = |id: &str, kind: &str| kodact_types::ContentBlock::ToolUse {
+            id: id.into(),
+            name: "Task".into(),
+            input: serde_json::json!({"subagent_type": kind, "description": format!("job {id}"), "prompt": "p"}),
+            cache_control: None,
+            provider: None,
+        };
+        let msg = |content: Vec<kodact_types::ContentBlock>| kodact_types::ApiMessage {
+            id: "m".into(),
+            kind: "message".into(),
+            role: kodact_types::Role::Assistant,
+            model: "m".into(),
+            content,
+            stop_reason: None,
+            stop_sequence: None,
+            usage: Default::default(),
+        };
+        a.on_event(UiEvent::Engine(EngineEvent::Assistant {
+            message: msg(vec![call("t1", "Explore"), call("t2", "Plan")]),
+            parent_tool_use_id: None,
+            uuid: "u".into(),
+        }));
+        let mut m = msg(vec![]);
+        m.usage.input_tokens = 3_600;
+        a.on_event(UiEvent::Engine(EngineEvent::Assistant {
+            message: m.clone(),
+            parent_tool_use_id: Some("t1".into()),
+            uuid: "u1".into(),
+        }));
+        let later = Instant::now() + Duration::from_secs(45);
+        let text = |a: &App| draw(&live_view_at(a, 120, 30, later), 120).0.join("\n");
+        let seen = text(&a);
+        assert!(seen.contains("⚠ no data for 4"), "both have been quiet 45 s: {seen}");
+        assert!(seen.contains("read 3.6k tokens"), "the spinner says what they read: {seen}");
+        // A minute on, the Plan agent speaks: its row stops warning; the Explore one still does.
+        for r in &mut a.agent_log {
+            r.heard = Instant::now().checked_sub(Duration::from_secs(60)).unwrap();
+        }
+        a.on_event(UiEvent::Engine(EngineEvent::Assistant {
+            message: msg(vec![]),
+            parent_tool_use_id: Some("t2".into()),
+            uuid: "u2".into(),
+        }));
+        let later = Instant::now() + Duration::from_secs(5);
+        let seen = draw(&live_view_at(&a, 120, 30, later), 120).0;
+        let row = |k: &str| seen.iter().find(|r| r.trim_start().starts_with(k)).cloned().unwrap_or_default();
+        assert!(!row("Plan").contains('⚠'), "{seen:#?}");
+        assert!(row("Explore").contains("⚠ no data for 6"), "{seen:#?}");
     }
 
     #[test]
@@ -2745,14 +2805,13 @@ mod tests {
         let start = a.running[0].since;
         let v = live_view_at(&a, 100, 40, start + Duration::from_millis(250));
         let (rows, _) = draw(&v, 100);
-        // Five agents: the board, one lane for their kind, a block an agent, and what the
+        // Five agents: the board, one row for their kind, a mark an agent, and what the
         // latest step is, from the folder; no row of its own for each.
         let all = rows.join("\n");
-        assert!(rows.iter().any(|r| r.trim() == "5 agents"), "{all}");
         let lane = rows.iter().find(|r| r.contains("Explore")).expect("the lane");
-        assert_eq!(lane.matches('[').count(), 5, "a block an agent: {lane}");
-        assert!(lane.trim_end_matches(" │").ends_with('░'), "the bar ends the lane, no percentage: {lane}");
-        assert!(all.contains("● 0/5 agents · Reading src/lib.rs"), "{all}");
+        assert!(lane.trim_end().ends_with("0/5  Reading src/lib.rs"), "{lane}");
+        let marks = lane.chars().filter(|c| kodact_core::glyphs::SPINNER.iter().any(|s| s.starts_with(*c))).count();
+        assert_eq!(marks, 5, "a mark an agent: {lane}");
         assert!(!rows.iter().any(|r| r.contains(" running  ")), "{all}");
         assert!(!all.contains("Delegating"), "{all}");
         assert!(rows.iter().any(|r| r.contains("Waiting for 5 agents…")), "{rows:#?}");

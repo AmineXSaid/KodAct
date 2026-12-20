@@ -2083,7 +2083,8 @@ mod tests {
         }
         f.draw(&a).unwrap();
         let bottom = rows(f.terminal.backend()).join("\n");
-        assert!(bottom.lines().any(|l| l.trim() == "3 agents"), "the board at the bottom:\n{bottom}");
+        let on_board = |l: &str| l.trim_start().starts_with("general-purpose") && l.contains("0/3");
+        assert!(bottom.lines().any(on_board), "the board at the bottom:\n{bottom}");
         // Scroll all the way up: the board folds, and the first message shows.
         for _ in 0..4 {
             f.scroll_by(10_000);
@@ -2092,11 +2093,11 @@ mod tests {
         let top = rows(f.terminal.backend()).join("\n");
         assert!(top.contains("the very first question"), "the first message can be read:\n{top}");
         assert!(top.contains("» 3 agents · 0/3 done · End to see the board"), "{top}");
-        assert!(!top.lines().any(|l| l.trim() == "3 agents"), "the board is folded:\n{top}");
+        assert!(!top.lines().any(on_board), "the board is folded:\n{top}");
         // Back to the end: the board again.
         f.scroll_by(-10_000);
         f.draw(&a).unwrap();
-        assert!(rows(f.terminal.backend()).join("\n").lines().any(|l| l.trim() == "3 agents"));
+        assert!(rows(f.terminal.backend()).join("\n").lines().any(on_board));
     }
 
     #[test]

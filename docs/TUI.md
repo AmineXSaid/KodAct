@@ -570,51 +570,33 @@ with `{"text", "cwd"}`:
   (`#f2c75c`) for warnings; vermilion still means failed. On a light
   background each deepens so it reads on paper.
 - **The agents board** (`tui/board.rs`): while a turn runs that sent work to
-  two or more sub-agents, the live region shows them above the spinner as
-  lanes, one boxed lane per kind (`docs/screens/tui-agents-board.png`):
+  two or more sub-agents, the live region shows them above the spinner, one
+  row per kind of agent (`docs/screens/tui-agents-board.png`):
   ```
-  12 agents · 3 kinds · read 1.5M tokens · ≈86 back
-  ╭──────────────────────────────────────────────────────────────────────╮
-  │ explore     [✓] [✓] [✓] [✓] [✓] [✓] [⠋] [⠋]   ████████████████████░░░░░ │
-  │ haiku                                         ● 6/8 agents · scan area 7 │
-  ╰──────────────────────────────────────────────────────────────────────╯
+    Explore    ✓ ✓ ⠋ ⠋   2/4  Reading src/auth/refresh.ts
+    general    ⠋ ⠋       0/2  Editing src/auth/session.ts
+    Plan       ⠋         0/1  deep-thinking · ⚠ no data for 45s
+
+  ⠋ Waiting for 7 agents… (2 of 7 done · read 3.6k tokens · 12s · esc to interrupt)
   ```
-  On the left the kind (bold) and, when it isn't the session's own, the model
-  its agents run on (in the kind's colour; `model +1` when they differ; the
-  session's model is on the status line, so lanes don't repeat it); then a block per agent, three columns,
-  filled in the kind's colour with `✓` when done, a spinner on a raised
-  surface while it works, vermilion `✗` when it failed, `■` when stopped
-  (`+N` when they don't fit); on the right a solid bar of how far the lane has
-  got (a finished agent counts whole, one at work by its task list; no
-  percentage, which only repeated the count), and under it `● 6/8 agents · <the latest step>` while they work,
-  `✓ 8 done · <the first line of the last report>` once done, `✗ 1 failed ·
-  2 done · <why>` when one failed. The lane's edge is the kind's colour while
-  its agents work, sage when all are done, vermilion when one failed. Below 64
-  columns inside a lane the bar and the status go under the blocks. The board
-  takes at most half the window's height: short of room the lanes lose their
-  boxes, then the last kinds are counted (`… 2 more kinds of agent ·
-  /manager`). While it shows, the agents' own running rows stand aside; a turn
-  with one agent keeps that agent's row. Without colour the blocks read
-  `[✓]`, `[⠋]`, `[✗]`, and the bar is `█` on `░`.
-  Above the lanes, **one line of facts**: how many agents of how many kinds,
-  the tokens they have read in their own contexts (counted live from their
-  messages, then from their result's `subagentUsage`), and what has come back
-  into the main context (their reports, about four characters a token;
-  `nothing back yet` until one finishes). No slogans and no second context
-  bar: the status line already shows the main context. When the main session
-  keeps a plan, **its box** follows (`<model> · main session  [ orchestrating
-  ]`, dashed while the turn runs, green `signed off ✓` when every step is
-  done): the plan with the agents each step sent while it was in progress
-  (`[✓] map the bug  → explore ×8`). With no plan there is no box. Under the lanes, **the session log**: the latest
-  lines, each its wall-clock time, who (you, the main model in lavender, a
-  kind of agent in its colour), what, and a tag flush right (`plan`,
-  `spawn`, `read`, `edit`, `run`, `done`, `failed`), the latest marked `›`.
-  The lanes come first: short of room the log shortens, then goes, then the
-  plan's box goes. The board takes at most half the window, so the
-  conversation keeps the rest. **Scrolled up** to read back the
-  conversation, the board folds to one line (`» 3 agents · 0/3 done · End
-  to see the board`) and the history gets the window, down to its first
-  message; End, or scrolling back to the bottom, unfolds it.
+  A row is the kind (bold, in its colour), a mark per agent (`✓` done in the
+  kind's colour, its spinner at work, `✗` failed in vermilion, `■` stopped;
+  eight, then `+N`), how many have finished, then one thing worth reading:
+  why one failed (`✗ 1 failed · <the first line of its error>`); while some
+  run, the model when it isn't the session's (the status line names that
+  one), then the agent silent longest once it has sent nothing for 30 s
+  (`⚠ <what it was asked> · no data for 45s`, in the warning colour) or else
+  the latest step; once all are done, the start of the last report. The
+  totals the rows leave out are on the spinner under them: done of all, the
+  tokens the agents have read in their own contexts, the time. No boxes, no
+  bars, no log: the board is as many rows as there are kinds, so the
+  conversation keeps the window. Short of room the last kinds are counted
+  (`… 2 more kinds · /manager to see them all`); `/manager` has the boxed
+  lanes and every agent's steps. While the board shows, the agents' own
+  running rows stand aside; a turn with one agent keeps that agent's row.
+  **Scrolled up** to read back the conversation, the board folds to one
+  line (`» 3 agents · 0/3 done · End to see the board`); End, or scrolling
+  back to the bottom, unfolds it.
 - **Approvals**: a box titled `◆ Approve <tool>?`. A command shows its lines
   and description, an edit its change, and any other tool every argument it
   will be sent (each line of each value). Choices: `Allow once` (y), the

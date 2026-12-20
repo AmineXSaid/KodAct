@@ -334,9 +334,6 @@ pub struct App {
     /// Where the latest turn's agents start in [`agent_log`](Self::agent_log): the sidebar's
     /// lanes show them (and any still running) until the next turn begins.
     pub agents_from: usize,
-    /// What happened in the session, a line an event, for the board's session log: the person's
-    /// prompts, the plan, the agents sent, their steps and how each ended (the latest [`LOG_KEPT`]).
-    pub log: Vec<LogEntry>,
     /// The mode and the model the last turn's summary named: the next names them again only
     /// when they change, since the input's panel always shows them.
     summary_named: Option<(String, String)>,
@@ -522,7 +519,6 @@ impl App {
             ran_on: Default::default(),
             agent_log: Vec::new(),
             agents_from: 0,
-            log: Vec::new(),
             summary_named: None,
             answer_panel: false,
             running: vec![],
@@ -1148,8 +1144,6 @@ impl App {
         self.activity = "Working".into();
         self.first_line = true;
         self.agents_from = self.agent_log.len();
-        let first = text.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or("").to_string();
-        self.logged(LogEntry::new("you", None, &first, "", LogTone::You));
         self.agents_done = 0;
         self.turn_requests = 0;
         self.turn_tokens_from = self.status.session_tokens;
@@ -1185,6 +1179,14 @@ impl App {
             | EngineEvent::User { parent_tool_use_id: None, .. }
             | EngineEvent::PromptAccepted { .. }
             | EngineEvent::ToolProgress { .. } => self.last_data = Some(Instant::now()),
+            // A sub-agent sent something: it is not silent.
+            EngineEvent::Stream { parent_tool_use_id: Some(p), .. }
+            | EngineEvent::Assistant { parent_tool_use_id: Some(p), .. }
+            | EngineEvent::User { parent_tool_use_id: Some(p), .. } => {
+                if let Some(rec) = self.agent_log.iter_mut().find(|a| &a.id == p) {
+                    rec.heard = Instant::now();
+                }
+            }
             _ => {}
         }
         match e {
@@ -1203,8 +1205,7 @@ impl App {
                         rec.todos = Some(t);
                     }
                 }
-                // Its steps, for the session log once its row has them.
-                let mut steps: Vec<(String, &'static str)> = vec![];
+                // Its steps, on the row of the call that runs it.
                 if let Some(r) = self.running.iter_mut().find(|r| r.id == parent) {
                     for b in &message.content {
                         if let ContentBlock::ToolUse { name, input, .. } = b {
@@ -1212,19 +1213,9 @@ impl App {
                             let words: String = header.iter().map(|s| s.content.as_ref()).collect();
                             r.step = Some(words.clone());
                             r.steps += 1;
-                            r.trail.push(words.clone());
-                            steps.push((words, tool_tag(name)));
+                            r.trail.push(words);
                         }
                     }
-                }
-                let kind = self
-                    .agent_log
-                    .iter()
-                    .find(|a| a.id == parent)
-                    .map(|a| a.agent_type.clone())
-                    .unwrap_or_else(|| "agent".into());
-                for (words, tag) in steps {
-                    self.logged(LogEntry::new(&kind, Some(&kind), &words, tag, LogTone::Quiet));
                 }
                 // A skill a sub-agent used is used in this session too.
                 for b in &message.content {
@@ -1329,22 +1320,11 @@ impl App {
                         ContentBlock::ToolUse { name, .. } if self.focus => self.activity = format!("Running {name}"),
                         ContentBlock::ToolUse { id, name, input, .. } => {
                             self.calls.insert(id.clone(), (name.clone(), input.clone()));
-                            let who = self.main_name();
                             if is_agent_tool(name) {
                                 let mut rec = AgentRecord::started(id, input);
                                 rec.plan_step =
                                     self.todos.iter().find(|(st, _)| st == "in_progress").map(|(_, c)| c.clone());
-                                let what = format!("Task({}) · {}", rec.agent_type, rec.description);
-                                let kind = rec.agent_type.clone();
                                 self.agent_log.push(rec);
-                                self.logged(LogEntry::new(&who, Some(&kind), &what, "spawn", LogTone::Spawn));
-                            } else if name != "TodoWrite" {
-                                let words: String =
-                                    relative_spans(tool_header(&self.theme, name, input, false), &self.status.cwd)
-                                        .iter()
-                                        .map(|s| s.content.as_ref())
-                                        .collect();
-                                self.logged(LogEntry::new(&who, None, &words, tool_tag(name), LogTone::Quiet));
                             }
                             let header = self.header(name, input, false);
                             self.running.push(Running {
@@ -1386,15 +1366,6 @@ impl App {
                             self.agents_done += 1;
                             if let Some(rec) = self.agent_log.iter_mut().find(|a| a.id == *tool_use_id) {
                                 rec.finished(&content.to_text(), failed, tool_use_result.as_ref());
-                                let (tag, tone) = match rec.state {
-                                    AgentState::Failed => ("failed", LogTone::Failed),
-                                    AgentState::Stopped => ("stopped", LogTone::Quiet),
-                                    _ => ("done", LogTone::Done),
-                                };
-                                let first =
-                                    rec.report.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or("").to_string();
-                                let kind = rec.agent_type.clone();
-                                self.logged(LogEntry::new(&kind, Some(&kind), &first, tag, tone));
                             }
                             // The model it really ran on, from its result.
                             if let Some(ran) =
@@ -3268,66 +3239,6 @@ pub enum AgentState {
     Stopped,
 }
 
-/// The session log keeps this many lines.
-pub const LOG_KEPT: usize = 200;
-
-/// How a line of the session log is drawn: its tag's colour.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum LogTone {
-    /// The person's own prompt.
-    You,
-    /// The plan changed.
-    Plan,
-    /// An agent was sent.
-    Spawn,
-    /// An agent finished its work.
-    Done,
-    /// An agent failed.
-    Failed,
-    /// Any other step.
-    Quiet,
-}
-
-/// One line of the session log: when (the wall clock), who (the person, the main session's
-/// model or a kind of agent), what, and a one-word tag (`spawn`, `read`, `done`…).
-#[derive(Debug, Clone)]
-pub struct LogEntry {
-    pub at: String,
-    pub who: String,
-    /// The kind of agent it concerns, for its colour.
-    pub kind: Option<String>,
-    pub what: String,
-    pub tag: String,
-    pub tone: LogTone,
-}
-
-impl LogEntry {
-    pub fn new(who: &str, kind: Option<&str>, what: &str, tag: &str, tone: LogTone) -> Self {
-        LogEntry {
-            at: chrono::Local::now().format("%H:%M:%S").to_string(),
-            who: who.to_string(),
-            kind: kind.map(str::to_string),
-            what: what.to_string(),
-            tag: tag.to_string(),
-            tone,
-        }
-    }
-}
-
-/// A tool call's tag in the session log: what kind of step it is, in one word.
-fn tool_tag(name: &str) -> &'static str {
-    match name {
-        "Read" | "NotebookRead" => "read",
-        "Grep" | "Glob" | "LS" | "WebSearch" => "search",
-        "Edit" | "MultiEdit" | "Write" | "NotebookEdit" => "edit",
-        "Bash" | "BashOutput" => "run",
-        "WebFetch" => "fetch",
-        "TodoWrite" => "plan",
-        "Skill" => "skill",
-        _ => "tool",
-    }
-}
-
 /// One sub-agent of the session, as the UI saw it: its call, its steps and its result.
 #[derive(Debug, Clone)]
 pub struct AgentRecord {
@@ -3359,6 +3270,9 @@ pub struct AgentRecord {
     pub read_tokens: u64,
     /// The plan's step in progress when it was sent, if the main session kept a plan.
     pub plan_step: Option<String>,
+    /// When it last sent anything (a streamed token, a message, a tool result): how long a
+    /// running agent has been silent.
+    pub heard: Instant,
 }
 
 impl AgentRecord {
@@ -3390,6 +3304,7 @@ impl AgentRecord {
             kept: false,
             read_tokens: 0,
             plan_step: None,
+            heard: Instant::now(),
         }
     }
 
@@ -3459,35 +3374,10 @@ impl App {
         self.manager().is_some() && self.agent_log.iter().any(|a| a.state == AgentState::Running)
     }
 
-    /// Add a line to the session log, keeping the latest [`LOG_KEPT`].
-    fn logged(&mut self, e: LogEntry) {
-        self.log.push(e);
-        if self.log.len() > LOG_KEPT {
-            self.log.drain(..self.log.len() - LOG_KEPT);
-        }
-    }
-
     /// The model's plan for the sidebar, from a TodoWrite call or a task tool's result (`todos`).
     fn set_plan(&mut self, list: &Value) {
         self.todos = todo_items(list);
         self.todo_active = active_task(list);
-        let done = self.todos.iter().filter(|(st, _)| st == "completed").count();
-        let what = match &self.todo_active {
-            Some(a) => format!("plan {done}/{} · {a}", self.todos.len()),
-            None => format!("plan {done}/{}", self.todos.len()),
-        };
-        let who = self.main_name();
-        self.logged(LogEntry::new(&who, None, &what, "plan", LogTone::Plan));
-    }
-
-    /// How the session log names the main session: its model, short.
-    fn main_name(&self) -> String {
-        let m = self.status.model.rsplit('/').next().unwrap_or("").trim();
-        if m.is_empty() {
-            "main".into()
-        } else {
-            m.to_string()
-        }
     }
 
     /// The colour of a kind of agent: the next of [`super::palette::AGENT_HUES`] as each kind first
