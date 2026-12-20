@@ -977,7 +977,14 @@ impl App {
         }
         let text = human.as_ref().map(|(head, _)| head.as_str()).unwrap_or(text);
         // The mark in the column of every other mark (❯, ●, ✓), the words in the text's.
-        for (i, l) in super::format::reflow(text).iter().enumerate() {
+        // A shell command's transcript (`!git status`: `$ cmd` then its output) keeps its lines; prose
+        // is reflowed, which would join the command with its output's first lines.
+        let rows: Vec<String> = if text.starts_with("$ ") {
+            text.lines().map(str::to_string).collect()
+        } else {
+            super::format::reflow(text)
+        };
+        for (i, l) in rows.iter().enumerate() {
             let lead = if i == 0 { Span::styled(format!("{mark} "), mark_st) } else { Span::raw("  ") };
             self.pending.push(Line::from(vec![lead, Span::styled(l.to_string(), st)]));
         }

@@ -2103,6 +2103,22 @@ mod tests {
         }
     }
 
+    /// `!git status`: the command on its own line, its output under it line for line, as a
+    /// terminal shows it (test report 2026-12-20: "$ git status On branch main Untracked files:").
+    #[test]
+    fn a_shell_commands_output_keeps_its_lines() {
+        let mut a = app(false);
+        a.on_event(UiEvent::Engine(kodact_engine::EngineEvent::Notice {
+            level: kodact_engine::NoticeLevel::Info,
+            text: "$ git status\nOn branch main\nUntracked files:\n  auth.py".into(),
+        }));
+        let lines: Vec<String> = a.take_pending().iter().map(crate::tui::text::plain).collect();
+        let at = lines.iter().position(|l| l.contains("$ git status")).expect("the command is shown");
+        assert_eq!(lines[at].trim_end(), "· $ git status", "{lines:?}");
+        assert_eq!(lines[at + 1].trim(), "On branch main", "{lines:?}");
+        assert_eq!(lines[at + 2].trim(), "Untracked files:", "{lines:?}");
+    }
+
     /// A command refused in the dialog is shown as refused: `✗ Denied rm -rf build/`, "You said
     /// no", not "Ran rm [ failed ]" over a box of the note written for the model.
     #[test]
