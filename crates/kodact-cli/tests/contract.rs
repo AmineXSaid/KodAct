@@ -423,7 +423,7 @@ async fn rate_limits_are_waited_out_and_reported() {
     let e = env();
     let api = MockApi::start(vec![MockTurn::http_error(429, "rate_limit_error"), MockTurn::text("answered")]).await;
     let mut c = with_api(kodact(&e, &["-p", "hello"]), &api);
-    c.env("KODACT_MAX_CONCURRENT_REQUESTS", "2");
+    c.env("KODACT_MAX_CONCURRENT_REQUESTS", "2").env("KODACT_MAX_RETRIES", "1");
     let (code, out, err) = tokio::task::spawn_blocking(move || run(c)).await.unwrap();
     assert_eq!(code, 0, "{err}");
     assert_eq!(out.trim(), "answered");
@@ -432,6 +432,21 @@ async fn rate_limits_are_waited_out_and_reported() {
         "{err}"
     );
     assert_eq!(api.requests().len(), 2);
+}
+
+/// An endpoint that keeps answering 429: the person's cap on retries is the number of retries.
+/// Three layers each retried (the provider, the rate limiter, the engine), so a run capped at 2
+/// retries sent 64 requests over 78 seconds.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_cap_on_retries_caps_the_requests_sent() {
+    let e = env();
+    let turns = (0..40).map(|_| MockTurn::http_error(429, "rate_limit_error")).collect();
+    let api = MockApi::start(turns).await;
+    let mut c = with_api(kodact(&e, &["-p", "hello"]), &api);
+    c.env("KODACT_MAX_RETRIES", "2");
+    let (code, _, err) = tokio::task::spawn_blocking(move || run(c)).await.unwrap();
+    assert_ne!(code, 0, "{err}");
+    assert_eq!(api.requests().len(), 3, "the first request and 2 retries: {err}");
 }
 
 /// A one-request OpenAI-compatible server: records the body, streams "ok".

@@ -2,14 +2,15 @@
 //! agent, sub-agents, compaction, goal checks and side questions all share it.
 //!
 //! A request waits for a free slot instead of failing. When the endpoint
-//! answers 429 (too many requests), the limit halves (never below 1), the
-//! request waits and is sent again, honouring `Retry-After`; after a run of
-//! successes the limit grows back by one, up to the configured maximum.
+//! answers 429 (too many requests), the limit halves (never below 1) and the
+//! error goes back to the engine, the one layer that retries (honouring
+//! `Retry-After`, `KODACT_MAX_RETRIES` and the run's clock): retrying here too
+//! multiplied the attempts. After a run of successes the limit grows back by
+//! one, up to the configured maximum.
 
 use std::pin::Pin;
 use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll};
-use std::time::Duration;
 
 use futures::Stream;
 use kodact_types::{MessagesRequest, StreamEvent};
@@ -20,11 +21,6 @@ use crate::{ApiError, EventStream, Provider};
 
 /// Requests in a row that must succeed before the limit grows by one.
 const GROW_AFTER: u32 = 8;
-/// Extra attempts for a rate-limited request, on top of the provider's own retries.
-const RATE_LIMIT_RETRIES: u32 = 6;
-/// The longest wait between attempts.
-const MAX_WAIT: Duration = Duration::from_secs(60);
-
 /// Something to tell the person: the limit changed, or a request waits for a slot.
 pub type Notifier = Arc<dyn Fn(String) + Send + Sync>;
 
@@ -159,20 +155,6 @@ impl LimitedProvider {
     }
 }
 
-/// How long to wait before attempt `n` (0-based) of a rate-limited request.
-fn wait_for(attempt: u32, retry_after: Option<Duration>) -> Duration {
-    if let Some(r) = retry_after {
-        return r.min(MAX_WAIT);
-    }
-    use std::sync::atomic::{AtomicU64, Ordering};
-    static N: AtomicU64 = AtomicU64::new(0);
-    let base = Duration::from_secs(2u64.saturating_pow(attempt + 1));
-    // Spread the retries of requests that failed together.
-    let n = N.fetch_add(1, Ordering::Relaxed);
-    let jitter = Duration::from_millis(n.wrapping_mul(2_654_435_761) % 1000);
-    (base + jitter).min(MAX_WAIT)
-}
-
 #[async_trait::async_trait]
 impl Provider for LimitedProvider {
     fn name(&self) -> &str {
@@ -184,38 +166,21 @@ impl Provider for LimitedProvider {
     }
 
     async fn stream(&self, request: MessagesRequest, cancel: CancellationToken) -> Result<EventStream, ApiError> {
-        let mut attempt = 0;
-        loop {
-            let slot = self.limiter.acquire(&cancel).await?;
-            match self.inner.stream(request.clone(), cancel.clone()).await {
-                Ok(s) => {
-                    self.limiter.succeeded();
-                    return Ok(Box::pin(Held { inner: s, _slot: slot }));
-                }
-                Err(e @ ApiError::Http { status: 429, .. }) if attempt < RATE_LIMIT_RETRIES && e.retries_quickly() => {
-                    let retry_after = match &e {
-                        ApiError::Http { retry_after, .. } => *retry_after,
-                        _ => None,
-                    };
-                    let wait = wait_for(attempt, retry_after);
-                    let lowered = self.limiter.rate_limited();
-                    drop(slot);
-                    match lowered {
-                        Some(n) => self.tell(format!(
-                            "The endpoint is limiting requests (HTTP 429). KodAct now sends at most {n} at a time \
-                             and retries in {}s.",
-                            wait.as_secs().max(1)
-                        )),
-                        None => tracing::warn!(attempt, ?wait, "rate limited; retrying"),
-                    }
-                    attempt += 1;
-                    tokio::select! {
-                        _ = cancel.cancelled() => return Err(ApiError::Cancelled),
-                        _ = tokio::time::sleep(wait) => {}
-                    }
-                }
-                Err(e) => return Err(e),
+        let slot = self.limiter.acquire(&cancel).await?;
+        match self.inner.stream(request, cancel).await {
+            Ok(s) => {
+                self.limiter.succeeded();
+                Ok(Box::pin(Held { inner: s, _slot: slot }))
             }
+            Err(e @ ApiError::Http { status: 429, .. }) => {
+                if let Some(n) = self.limiter.rate_limited() {
+                    self.tell(format!(
+                        "The endpoint is limiting requests (HTTP 429). KodAct now sends at most {n} at a time."
+                    ));
+                }
+                Err(e)
+            }
+            Err(e) => Err(e),
         }
     }
 
@@ -265,7 +230,7 @@ mod tests {
             let c = CancellationToken::new();
             l2.acquire(&c).await.map(|_| ()).is_ok()
         });
-        tokio::time::sleep(Duration::from_millis(50)).await;
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
         assert_eq!(l.waiting(), 1, "the third waits");
         drop(a);
         assert!(waiter.await.unwrap(), "and gets the freed slot");
@@ -286,8 +251,10 @@ mod tests {
         assert_eq!(l.limit(), 2);
     }
 
+    /// A 429 lowers the limit and goes back to the engine, which retries: sending again here
+    /// too multiplied the attempts (a run capped at 2 retries sent 64 requests).
     #[tokio::test(start_paused = true)]
-    async fn a_rate_limited_request_is_retried_with_a_lower_limit() {
+    async fn a_rate_limited_request_lowers_the_limit_and_is_sent_once() {
         let inner = Arc::new(MockProvider::new(vec![
             MockTurn::http_error(429, "rate_limit_error"),
             MockTurn::http_error(429, "rate_limit_error"),
@@ -302,10 +269,10 @@ mod tests {
         let p = LimitedProvider::new(inner.clone(), limiter.clone(), Some(notify));
         let req: MessagesRequest =
             serde_json::from_value(serde_json::json!({"model": "m", "max_tokens": 10, "messages": []})).unwrap();
-        let msg = crate::complete(&p, req, &CancellationToken::new()).await.unwrap();
-        assert_eq!(msg.to_message().text(), "finally");
-        assert_eq!(inner.requests().len(), 3);
-        assert_eq!(limiter.limit(), 1);
-        assert!(told.load(Ordering::SeqCst) >= 1, "the person is told the limit changed");
+        let e = crate::complete(&p, req, &CancellationToken::new()).await.err().expect("the 429 is handed back");
+        assert!(matches!(e, ApiError::Http { status: 429, .. }), "{e:?}");
+        assert_eq!(inner.requests().len(), 1, "sent once");
+        assert_eq!(limiter.limit(), 1, "halved from what was in use");
+        assert_eq!(told.load(Ordering::SeqCst), 1, "the person is told the limit changed");
     }
 }

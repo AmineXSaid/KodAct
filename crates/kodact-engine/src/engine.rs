@@ -1969,7 +1969,9 @@ impl Engine {
         let nanos =
             std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().subsec_nanos();
         let jitter = backoff.mul_f64(f64::from(nanos % 1000) / 4000.0);
-        let wait = (backoff + jitter).max(retry_after).min(API_RETRY_MAX_WAIT);
+        // The endpoint's own `Retry-After`, when it gives one, says when to come back: neither
+        // sooner nor, by a backoff of our own on top, later.
+        let wait = if retry_after.is_zero() { backoff + jitter } else { retry_after }.min(API_RETRY_MAX_WAIT);
         match &self.cfg.time_limit {
             Some(t) => (retries < API_RETRY_MAX_ATTEMPTS && t.remaining() > wait + API_RETRY_RESERVE).then_some(wait),
             None => (retries < API_RETRY_ATTEMPTS).then_some(wait),

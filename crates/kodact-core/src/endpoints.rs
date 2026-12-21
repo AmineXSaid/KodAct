@@ -86,7 +86,8 @@ fn endpoint(
             (None, Some(cmd)) => Some(super::run_key_helper(cmd, "endpoints.apiKeyHelper", shell)?),
             (None, None) => None,
         };
-    let retries = super::env_nonempty("KODACT_MAX_RETRIES").and_then(|v| v.trim().parse().ok());
+    // The engine is the one layer that retries (see `SESSION_PROVIDER_RETRIES`).
+    let retries = Some(super::SESSION_PROVIDER_RETRIES);
     let provider: Arc<dyn Provider> = match s("type").unwrap_or("openai") {
         "openai" => {
             let base_url = s("baseUrl").ok_or("an openai endpoint needs \"baseUrl\"")?.to_string();

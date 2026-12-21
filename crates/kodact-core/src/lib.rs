@@ -627,9 +627,7 @@ fn make_provider_with_shell(
                 key_helper: helper_name,
                 ..Default::default()
             };
-            if let Some(n) = env_nonempty("KODACT_MAX_RETRIES").and_then(|v| v.trim().parse().ok()) {
-                cfg.max_retries = n;
-            }
+            cfg.max_retries = SESSION_PROVIDER_RETRIES;
             Ok(Arc::new(OpenAiProvider::new(cfg)?))
         }
         kodact_api::auth::Backend::Gemini => {
@@ -653,9 +651,7 @@ fn make_provider_with_shell(
                 key_helper: helper_name,
                 ..Default::default()
             };
-            if let Some(n) = env_nonempty("KODACT_MAX_RETRIES").and_then(|v| v.trim().parse().ok()) {
-                cfg.max_retries = n;
-            }
+            cfg.max_retries = SESSION_PROVIDER_RETRIES;
             Ok(Arc::new(GeminiProvider::new(cfg)?))
         }
         kodact_api::auth::Backend::Messages => {
@@ -668,10 +664,17 @@ fn make_provider_with_shell(
             cfg.auth_token = r.token.clone();
             cfg.key_helper = helper_name;
             cfg.betas = betas.to_vec();
+            cfg.max_retries = SESSION_PROVIDER_RETRIES;
             Ok(Arc::new(MessagesProvider::new(cfg)?))
         }
     }
 }
+
+/// A session's providers retry nothing themselves: the engine is the one layer that retries a
+/// failed request, with the person's cap (`KODACT_MAX_RETRIES`), the run's clock, the endpoint's
+/// `Retry-After` and a notice for each attempt. Retries in the provider and in the rate limiter
+/// under it multiplied: a run capped at 2 retries sent 64 requests to an endpoint answering 429.
+pub(crate) const SESSION_PROVIDER_RETRIES: u32 = 0;
 
 /// A key helper (`apiKeyHelper`, `openai.apiKeyHelper`): a command that prints
 /// the key. Every way it can fail is named, with the command redacted.
