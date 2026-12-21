@@ -104,6 +104,7 @@ known to help until it is measured.
 | Binary tool output replaced by a short note | Harbor run on tasks that touch binaries (builds, images): compare input tokens per task with main | No Harbor machine in this session |
 | /config shows the values in use and suggests a mistyped key | None for scores (settings display); nothing the model sees changes | Not a harness change |
 | /goal pause names the fix that fits the unclear verdict | None for scores (message only); a Harbor goal run would show whether people pick the right goalCheckModel | Not a harness change |
+| `kodact -p /help` and other model-free commands run without a key | None for scores: these runs ask no model | Not a harness change |
 
 ## Done
 

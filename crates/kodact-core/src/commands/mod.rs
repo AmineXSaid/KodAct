@@ -368,6 +368,42 @@ impl Catalog {
             .collect()
     }
 
+    /// Whether `prompt` is a built-in command that never asks the model (`/help`, `/doctor`,
+    /// `/config`): such a run needs no key.
+    pub fn runs_without_a_model(prompt: &str) -> bool {
+        const LOCAL: &[&str] = &[
+            "help",
+            "doctor",
+            "checkup",
+            "status",
+            "config",
+            "settings",
+            "release-notes",
+            "permissions",
+            "allowed-tools",
+            "hooks",
+            "mcp",
+            "memory",
+            "skills",
+            "agents",
+            "output-style",
+            "sandbox",
+            "usage",
+            "cost",
+            "stats",
+            "context",
+            "diff",
+            "export",
+            "tasks",
+            "bashes",
+            "plugin",
+            "plugins",
+        ];
+        let Some(rest) = prompt.trim().strip_prefix('/') else { return false };
+        let name = rest.split_whitespace().next().unwrap_or("");
+        LOCAL.contains(&name)
+    }
+
     /// The command a mistyped `/name` most likely meant: a name on `surface` one or two
     /// letters away (one, for names under five letters), when exactly one is that close.
     /// `/modem` → `model`. Spelling only, so it says the same in every language.

@@ -141,6 +141,9 @@ pub struct LaunchOptions {
     pub shells: Option<Arc<kodact_tools::shells::ShellManager>>,
     /// Replace the provider (tests, embedding).
     pub provider: Option<Arc<dyn Provider>>,
+    /// The run is one command that never asks the model (`kodact -p /help`): a missing key
+    /// doesn't stop it. A request that is made anyway fails with what is missing.
+    pub no_model_needed: bool,
     /// Where sessions live (default `~/.kodact/projects`).
     pub store_root: Option<PathBuf>,
 }
@@ -573,6 +576,24 @@ pub const DEFAULT_CONCURRENT_REQUESTS: usize = 4;
 /// Task agents running at once unless `maxParallelAgents` or `KODACT_MAX_PARALLEL_AGENTS` says otherwise.
 pub const DEFAULT_PARALLEL_AGENTS: usize = 4;
 
+/// The provider of a run that needs no model and has no key: each request fails with what the
+/// key check found.
+struct NoKey(String);
+
+#[async_trait::async_trait]
+impl Provider for NoKey {
+    fn name(&self) -> &str {
+        "none"
+    }
+    async fn stream(
+        &self,
+        _: kodact_types::MessagesRequest,
+        _: tokio_util::sync::CancellationToken,
+    ) -> Result<kodact_api::EventStream, kodact_api::ApiError> {
+        Err(kodact_api::ApiError::Stream { kind: "authentication_error".into(), message: self.0.clone() })
+    }
+}
+
 /// The provider for this session: an OpenAI-compatible endpoint when one is
 /// configured, the Messages API otherwise (see [`endpoint`] for the rules).
 pub fn make_provider(settings: &LoadedSettings, betas: &[String]) -> Result<Arc<dyn Provider>, CoreError> {
@@ -957,7 +978,10 @@ pub fn build_session(
     let named = endpoints::configured(&settings, &mut warnings);
     let provider: Arc<dyn Provider> = match opts.provider.clone() {
         Some(p) => limit(p),
-        None if named.is_empty() => limit(make_provider_with_shell(&settings, &opts.betas, &shell, &mut warnings)?),
+        None if named.is_empty() => match make_provider_with_shell(&settings, &opts.betas, &shell, &mut warnings) {
+            Err(CoreError::Auth(why)) if opts.no_model_needed => Arc::new(NoKey(why)),
+            p => limit(p?),
+        },
         None => {
             // Several endpoints: each request goes to the one serving its model (endpoints.rs).
             let mut own_warnings = vec![];

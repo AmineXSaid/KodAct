@@ -2706,3 +2706,27 @@ async fn a_goal_check_in_prose_is_told_as_a_format_problem() {
     assert!(err.contains("a model that answers in the check's JSON format"), "{err}");
     assert!(!err.contains("reply cap"), "the cap had nothing to do with it: {err}");
 }
+
+/// Before any key is set, `kodact -p /help` and `/doctor` answer: they ask no model. A prompt
+/// still stops at once, saying which key is missing.
+#[tokio::test]
+async fn commands_that_ask_no_model_run_without_a_key() {
+    let e = env();
+    let api = MockApi::start(vec![]).await;
+    let no_key = |args: &[&str]| {
+        let mut c = command(&kodact_bin(), &e.cwd, &e.home, &api.url, args);
+        c.env_remove("KODACT_API_KEY").stdin(Stdio::null());
+        c
+    };
+    let out = no_key(&["-p", "/help"]).output().await.unwrap();
+    let (stdout, stderr) = (String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    assert_eq!(out.status.code(), Some(0), "{stderr}");
+    assert!(stdout.contains("/doctor"), "{stdout}");
+    let out = no_key(&["-p", "/doctor"]).output().await.unwrap();
+    let all = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    assert!(all.contains("credentials") && all.contains("KODACT_API_KEY"), "{all}");
+    let out = no_key(&["-p", "explain this repo"]).output().await.unwrap();
+    assert_eq!(out.status.code(), Some(3), "a prompt still needs the key");
+    assert!(String::from_utf8_lossy(&out.stderr).contains("no API key"));
+    assert!(api.requests().is_empty());
+}

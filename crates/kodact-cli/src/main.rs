@@ -179,6 +179,7 @@ fn launch_options(o: &Opts) -> Result<LaunchOptions, Fail> {
         mcp: None,
         shells: None,
         provider: None,
+        no_model_needed: false,
         store_root: None,
     })
 }
@@ -385,6 +386,9 @@ async fn run_print(cli_prompt: Option<String>, o: Opts) -> Result<i32, Fail> {
             return Err(f);
         }
     };
+    // `kodact -p /help` and the like ask no model: a missing key doesn't stop them.
+    lo.no_model_needed =
+        !stream_in && first_prompt.as_deref().is_some_and(kodact_core::commands::Catalog::runs_without_a_model);
 
     let out = Arc::new(Out::default());
     let pending = Arc::new(Mutex::new(Default::default()));
