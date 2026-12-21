@@ -1723,13 +1723,17 @@ mod tests {
             steps: 0,
             trail: vec![],
         };
-        a.running.push(agent("t1", "Summarize the logs", serde_json::json!({"model": "kgpt-reasoning-text"})));
-        a.running.push(agent("t2", "Find the config", serde_json::json!({})));
+        let summarize = serde_json::json!({"model": "kgpt-reasoning-text", "description": "Summarize the logs"});
+        a.running.push(agent("t1", "Summarize the logs", summarize));
+        a.running.push(agent("t2", "Find the config", serde_json::json!({"description": "Find the config"})));
         let (rows, _) = draw(&live_view_at(&a, 100, 20, start + Duration::from_secs(4)), 100);
         let text = rows.join("\n");
-        // Two agents: the board, the kind's row naming the model that isn't the session's.
+        // Two agents of one kind: the board, the kind's row, and a row each saying what it was
+        // asked, naming the model that isn't the session's.
         let lane = rows.iter().position(|r| r.contains("general-purpose")).unwrap_or_else(|| panic!("{text}"));
-        assert!(rows[lane].contains("0/2  kgpt-reasoning-text · "), "{text}");
+        assert!(rows[lane].trim_end().ends_with("0/2"), "{text}");
+        assert!(rows[lane + 1].ends_with(" Summarize the logs · kgpt-reasoning-text"), "{text}");
+        assert!(rows[lane + 2].ends_with(" Find the config"), "{text}");
         // One agent alone keeps its row, with the model badge before its time.
         a.running.remove(1);
         let (rows, _) = draw(&live_view_at(&a, 100, 20, start + Duration::from_secs(4)), 100);

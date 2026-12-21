@@ -90,6 +90,7 @@ known to help until it is measured.
 | In a picker, a digit no row contains picks that numbered row (the `/rewind` actions); one a row contains still filters | this commit | tool design / numbered rows answer to their numbers | none: TUI keys only; covered by `tui::app::tests::pickers_filter_and_run_command_text` | none owed: nothing a model run measures | — |
 | A paste over 10 lines or 1,000 characters stands in the input and the transcript as `[Pasted text #1 +400 lines]`; the prompt sent carries all of it | this commit | context management / a big paste leaves the input readable | none: TUI input only; covered by `tui::app::tests::a_big_paste_is_folded_in_the_input_and_sent_whole` | none owed: the model gets the same text as before | — |
 | `/model <id>` the endpoint doesn't list switches for the session only: not saved as default, and names the listed id it most likely meant | this commit | failure recovery / a typo never breaks the next session | none: the endpoint's list is a mock; covered by `driver_tests::model_refuses_words_and_says_when_the_endpoint_does_not_list_the_id` | none owed: no model behaviour changes | — |
+| On the agents board, a kind with two to four agents gets a row each (what it was asked, its latest step), room allowing | this commit | long-horizon execution / parallel agents told apart at a glance | none: TUI drawing only; covered by `tui::render::tests::a_running_agent_on_another_model_shows_it` and `tui::board::tests::the_board_is_a_row_per_kind` | none owed: no model behaviour changes | — |
 
 ## Done
 

@@ -590,7 +590,10 @@ with `{"text", "cwd"}`:
   totals the rows leave out are on the spinner under them: done of all, the
   tokens the agents have read in their own contexts, the time. No boxes, no
   bars, no log: the board is as many rows as there are kinds, so the
-  conversation keeps the window. Short of room the last kinds are counted
+  conversation keeps the window. A kind with two to four agents gets, room
+  allowing, a row for each under its own (`├ ⠋ <what it was asked> · <its
+  latest step>`), so two agents of one kind can be told apart; a bigger
+  fan-out stays counted on its kind's row. Short of room the last kinds are counted
   (`… 2 more kinds · /manager to see them all`); `/manager` has the boxed
   lanes and every agent's steps. While the board shows, the agents' own
   running rows stand aside; a turn with one agent keeps that agent's row.

@@ -426,6 +426,12 @@ pub fn draw(app: &App, w: usize, room: usize, now: Instant) -> Vec<Line<'static>
     let marks_w = most * 2 + usize::from(lanes.iter().any(|(_, l)| l.len() > MARKS)) * 3;
     let count_w = lanes.iter().map(|(_, l)| format!("{0}/{0}", l.len()).len()).max().unwrap_or(3);
     let shown = if lanes.len() > room { room.saturating_sub(1).max(1) } else { lanes.len() };
+    // A kind with a few agents gets a row for each, under its own, when the room allows: two
+    // agents of one kind were one row and a spinner each, with no way to tell what each one
+    // was asked. A big fan-out stays counted on its kind's row.
+    let split = |l: &[&Instance]| (2..=SPLIT).contains(&l.len());
+    let rows_needed: usize = lanes.iter().map(|(_, l)| 1 + if split(l) { l.len() } else { 0 }).sum();
+    let split_room = rows_needed <= room;
     let mut out = vec![];
     for (kind, lane) in lanes.iter().take(shown) {
         let hue = t.role(app.agent_hue(kind));
@@ -449,6 +455,22 @@ pub fn draw(app: &App, w: usize, room: usize, now: Instant) -> Vec<Line<'static>
         let finished = lane.iter().filter(|i| i.state != AgentState::Running).count();
         spans.push(Span::styled(format!(" {:>count_w$}  ", format!("{finished}/{}", lane.len())), t.dim()));
         let used: usize = spans.iter().map(|s| text_width(&s.content)).sum();
+        if split_room && split(lane) {
+            if let Some(count) = spans.last_mut() {
+                count.content = count.content.trim_end().to_string().into();
+            }
+            out.push(Line::from(spans));
+            for (n, i) in lane.iter().enumerate() {
+                let branch = if n + 1 == lane.len() { "└ " } else { "├ " };
+                let mut row = vec![Span::raw("    "), Span::styled(branch, t.subtle()), mark(&t, hue, i, now)];
+                row.push(Span::raw(" "));
+                row.push(Span::styled(i.asked.clone(), t.dim()));
+                let used: usize = row.iter().map(|s| text_width(&s.content)).sum();
+                row.extend(fit_line(agent_status(app, i, now), w.saturating_sub(used)));
+                out.push(Line::from(row));
+            }
+            continue;
+        }
         spans.extend(fit_line(row_status(app, lane, now), w.saturating_sub(used)));
         out.push(Line::from(spans));
     }
@@ -462,6 +484,34 @@ pub fn draw(app: &App, w: usize, room: usize, now: Instant) -> Vec<Line<'static>
 
 /// Marks shown on a row before the rest are counted.
 const MARKS: usize = 8;
+
+/// The most agents of one kind that get a row each on the board.
+const SPLIT: usize = 4;
+
+/// What an agent's own row says after what it was asked: why it failed, that it has been
+/// silent, its latest step while it runs, or the start of its report once done; the model when
+/// it isn't the session's.
+fn agent_status(app: &App, i: &Instance, now: Instant) -> Vec<Span<'static>> {
+    let t = app.theme;
+    let first_line = |s: &str| s.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or("").to_string();
+    let mut v = vec![];
+    if i.state == AgentState::Running && !super::format::same_model(&i.model, &app.status.model) && !i.model.is_empty()
+    {
+        v.push(Span::styled(format!(" · {}", i.model), t.role(app.agent_hue(&i.kind))));
+    }
+    let (what, style) = match i.state {
+        AgentState::Failed => (first_line(&i.report), t.error()),
+        AgentState::Running if now.saturating_duration_since(i.heard) >= AGENT_SILENT => {
+            (format!("⚠ no data for {}s", now.saturating_duration_since(i.heard).as_secs()), t.warning())
+        }
+        AgentState::Running => (i.step.clone().unwrap_or_default(), t.subtle()),
+        _ => (first_line(&i.report), t.subtle()),
+    };
+    if !what.is_empty() {
+        v.push(Span::styled(format!(" · {what}"), style));
+    }
+    v
+}
 
 /// An agent's mark on its kind's row: `✓` done in the kind's colour, its spinner at work, `✗`
 /// failed in red, `■` stopped.
@@ -687,7 +737,7 @@ mod tests {
         for w in [40, 64, 80, 104, 140] {
             let rows = text(&draw(&a, w, 20, now));
             let all = rows.join("\n");
-            assert_eq!(rows.len(), 2, "a row a kind\n{all}");
+            assert_eq!(rows.len(), 4, "a row a kind, and one for each of a few agents of a kind\n{all}");
             for r in &rows {
                 assert!(text_width(r) <= w, "{w}: {r:?}");
                 assert!(!r.contains('╭') && !r.contains('█') && !r.contains('│'), "no boxes or bars: {r}");
@@ -700,12 +750,18 @@ mod tests {
             rows[0]
         );
         assert!(rows[0].contains("+2"), "eight marks, then a count: {}", rows[0]);
-        assert!(rows[1].starts_with("  fixer") && rows[1].contains("0/2  Reading f1.rs"), "{}", rows[1]);
+        // Two of a kind: each says what it was asked, so they can be told apart.
+        assert!(rows[1].starts_with("  fixer") && rows[1].ends_with("0/2"), "{}", rows[1]);
+        assert!(rows[2].starts_with("    ├ ") && rows[2].ends_with(" job f0 · Reading f0.rs"), "{}", rows[2]);
+        assert!(rows[3].starts_with("    └ ") && rows[3].ends_with(" job f1 · Reading f1.rs"), "{}", rows[3]);
         assert!(!rows.join("\n").contains("deep-thinking"), "the session's own model is on the status line");
         // A kind on another model names it.
         a.running.iter_mut().filter(|r| r.id.starts_with('f')).for_each(|r| r.input["model"] = json!("haiku"));
         let rows = text(&draw(&a, 120, 20, now));
-        assert!(rows[1].contains("haiku · Reading f1.rs"), "{}", rows[1]);
+        assert!(rows[3].contains("haiku · Reading f1.rs"), "{}", rows[3]);
+        // Short of room, the few are counted on their kind's row again.
+        let rows = text(&draw(&a, 120, 3, now));
+        assert!(rows.len() == 2 && rows[1].contains("0/2  haiku · Reading f1.rs"), "{rows:#?}");
     }
 
     /// An agent that has sent nothing for [`AGENT_SILENT`] is named on its kind's row, in place of
@@ -726,6 +782,9 @@ mod tests {
         r.report = "Error: the file is locked\nmore".into();
         a.agent_log.push(r);
         let rows = text(&draw(&a, 120, 20, start));
+        assert!(rows[0].contains("1/2") && rows[1].ends_with("✗ job x1 · Error: the file is locked"), "{rows:#?}");
+        // Counted on one row, the kind's row says why.
+        let rows = text(&draw(&a, 120, 2, start));
         assert!(rows[0].contains("1/2") && rows[0].ends_with("✗ 1 failed · Error: the file is locked"), "{rows:#?}");
     }
 
