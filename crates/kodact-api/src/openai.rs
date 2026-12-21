@@ -624,6 +624,9 @@ enum OpenKind {
     Tool,
 }
 
+/// How much of a payload that isn't JSON its error repeats.
+const PARSE_ECHO: usize = 60;
+
 impl ChunkTranslator {
     pub fn new(model: &str) -> Self {
         ChunkTranslator { model: model.into(), gemini: gemini_rules::is_gemini(model), ..Default::default() }
@@ -739,7 +742,12 @@ impl ChunkTranslator {
             self.finish_into(&mut out);
             return Ok(out);
         }
-        let v: Value = serde_json::from_str(data).map_err(|e| ApiError::Parse(format!("{e}: {data}")))?;
+        // The error names the start of what came: enough to recognise it, not a page of JSON.
+        let v: Value = serde_json::from_str(data).map_err(|e| {
+            let start: String = data.chars().take(PARSE_ECHO).collect();
+            let more = if data.chars().count() > PARSE_ECHO { "…" } else { "" };
+            ApiError::Parse(format!("{e}; the stream sent {start}{more}"))
+        })?;
         if let Some(err) = v.get("error") {
             return Err(ApiError::Stream {
                 kind: "api_error".into(),
@@ -2093,6 +2101,16 @@ mod gemini_tests {
         tr.push(half).unwrap();
         assert!(!tr.push("[DONE]").unwrap().is_empty());
         assert!(tr.end_of_body().is_empty());
+    }
+
+    #[test]
+    fn a_payload_that_is_not_json_is_named_by_its_start() {
+        let mut tr = ChunkTranslator::new("m");
+        let cut = format!(r#"{{"choices":[{{"delta":{{"content":"{}"#, "x".repeat(5000));
+        let e = tr.push(&cut).unwrap_err().to_string();
+        assert!(e.starts_with("could not parse API response: EOF while parsing"), "{e}");
+        assert!(e.contains(r#"the stream sent {"choices":[{"delta":{"content":"xx"#) && e.ends_with('…'), "{e}");
+        assert!(e.len() < 200, "{e}");
     }
 
     /// A silent reasoner gets longer before its stream counts as dropped, the higher its level.
