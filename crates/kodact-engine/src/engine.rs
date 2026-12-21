@@ -1490,6 +1490,44 @@ impl Engine {
         }
     }
 
+    /// A prompt bigger than half the model's window (a log piped in, a big paste) can't be sent
+    /// whole: the request fails, or the window fills with it and nothing else fits. Such a text
+    /// is saved in the session's spill folder, and the model gets its start and its end and where
+    /// the whole is, to Grep or Read in parts; the person is told. The limit is the model's own
+    /// window, so a model with a large one gets more of it.
+    fn fit_prompt_to_window(&mut self, blocks: &mut [ContentBlock]) {
+        let model = self.handle.model();
+        let window = self.context_window(&model);
+        let limit = usize::try_from(window).unwrap_or(usize::MAX).saturating_mul(kodact_compact::BYTES_PER_TOKEN) / 2;
+        for b in blocks.iter_mut() {
+            let ContentBlock::Text { text, .. } = b else { continue };
+            if text.len() <= limit || text.trim_start().starts_with("<system-reminder>") {
+                continue;
+            }
+            let Some(path) = kodact_tools::spill_numbered(self.shared.tool_ctx.spill_dir.as_deref(), "prompt", text)
+            else {
+                continue;
+            };
+            let tokens = text.len() / kodact_compact::BYTES_PER_TOKEN;
+            let lines = text.lines().count();
+            let kept = kodact_tools::truncate_middle(text, limit / 4);
+            *text = format!(
+                "{kept}\n\n[This message is {lines} lines, about {tokens} tokens: more than half of {model}'s \
+                 {window}-token context window. Above are its start and end; the whole message is saved at {}. Grep \
+                 it, or Read it with offset and limit, for the parts the task needs.]",
+                path.display()
+            );
+            self.notice(
+                NoticeLevel::Warning,
+                format!(
+                    "Your message is about {tokens} tokens, more than half of {model}'s window: the model gets its \
+                     start and end, and reads the rest from {} as it needs.",
+                    path.display()
+                ),
+            );
+        }
+    }
+
     /// The window compaction is measured against, for `model`.
     pub fn context_window(&self, model: &str) -> u64 {
         self.compact_window(model)
@@ -2729,6 +2767,7 @@ impl Engine {
         let typed: Vec<&str> =
             texts.iter().copied().filter(|t| !t.trim_start().starts_with("<system-reminder>")).collect();
         let prompt_text = if typed.is_empty() { texts.join("\n") } else { typed.join("\n") };
+        self.fit_prompt_to_window(&mut blocks);
 
         // Sub-agents get their context but no session hooks.
         if !self.session_started && self.cfg.is_subagent {

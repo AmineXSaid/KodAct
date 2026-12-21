@@ -84,6 +84,40 @@ async fn print_json_and_piped_stdin() {
     assert_eq!(sent, "some piped data\n\nwhat is this?");
 }
 
+/// `cat big.log | kodact -p "summarize"` sent a 3.8 MB log whole, to a model with a 200k-token
+/// window. A prompt over half the model's window is saved to a file; the model gets its start,
+/// its end and the path, and the person is told.
+#[tokio::test]
+async fn a_piped_input_bigger_than_half_the_window_is_saved_and_named() {
+    let e = env();
+    let api = MockApi::start(vec![MockTurn::text("summarized")]).await;
+    let log: String = (0..10_000).map(|i| format!("line {i} INFO all good\n")).collect();
+    let args = ["-p", "--model", "small-model", "summarize the log"];
+    let mut c = command(&kodact_bin(), &e.cwd, &e.home, &api.url, &args);
+    c.env("KODACT_CONTEXT_WINDOW", "20000");
+    c.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    let mut child = c.spawn().unwrap();
+    {
+        use tokio::io::AsyncWriteExt;
+        let mut si = child.stdin.take().unwrap();
+        si.write_all(log.as_bytes()).await.unwrap();
+    }
+    let out = tokio::time::timeout(Duration::from_secs(30), child.wait_with_output()).await.unwrap().unwrap();
+    let err = String::from_utf8_lossy(&out.stderr).to_string();
+    assert_eq!(out.status.code(), Some(0), "{err}");
+    // The last request: an unknown model's window is asked first.
+    let reqs = api.requests();
+    let sent = reqs.last().unwrap()["messages"][0]["content"].as_array().unwrap().last().unwrap()["text"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert!(sent.len() < 40_000, "at most half the window is sent: {} bytes", sent.len());
+    assert!(sent.starts_with("line 0 INFO") && sent.contains("summarize the log"), "start and end kept");
+    let path = sent.split("saved at ").nth(1).and_then(|r| r.split(". Grep").next()).expect("the path is named");
+    assert_eq!(std::fs::read_to_string(path).unwrap().len(), log.len() + "\n\nsummarize the log".len() - 1);
+    assert!(err.contains("more than half of") && err.contains(path), "{err}");
+}
+
 #[tokio::test]
 async fn print_attaches_at_mentions() {
     let e = env();
