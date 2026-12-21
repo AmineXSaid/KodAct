@@ -2730,3 +2730,33 @@ async fn commands_that_ask_no_model_run_without_a_key() {
     assert!(String::from_utf8_lossy(&out.stderr).contains("no API key"));
     assert!(api.requests().is_empty());
 }
+
+/// An allow rule for a command covers that command, not one its arguments run first:
+/// `Bash(npm test:*)` doesn't let `npm test $(touch pwned)` through. And a deny rule sees the
+/// commands inside a substitution, even in bypass mode: `echo $(rm -f keep.txt)` runs `rm`.
+#[tokio::test]
+async fn substitutions_neither_ride_an_allow_nor_hide_from_a_deny() {
+    let e = env();
+    let api = MockApi::start(vec![
+        MockTurn::tool("Bash", json!({"command": "npm test $(touch pwned.txt)"})),
+        MockTurn::tool("Bash", json!({"command": "npm test `touch pwned2.txt`"})),
+        MockTurn::text("done"),
+    ])
+    .await;
+    let (_, _, err) = run(&e, &api, &["-p", "run the tests", "--allowedTools", "Bash(npm test:*)"], None).await;
+    assert!(!e.cwd.join("pwned.txt").exists(), "$(...) ran under an allow for npm test: {err}");
+    assert!(!e.cwd.join("pwned2.txt").exists(), "a backtick ran under an allow for npm test: {err}");
+
+    std::fs::write(e.cwd.join("keep.txt"), "keep").unwrap();
+    std::fs::create_dir_all(e.cwd.join(".kodact")).unwrap();
+    std::fs::write(e.cwd.join(".kodact/settings.json"), r#"{"permissions": {"deny": ["Bash(rm *)"]}}"#).unwrap();
+    let api = MockApi::start(vec![
+        MockTurn::tool("Bash", json!({"command": "echo $(rm -f keep.txt)"})),
+        MockTurn::text("done"),
+    ])
+    .await;
+    let (_, _, err) = run(&e, &api, &["-p", "tidy up", "--permission-mode", "bypassPermissions"], None).await;
+    assert!(e.cwd.join("keep.txt").exists(), "a denied rm ran inside $(...): {err}");
+    let told = api.requests().last().unwrap()["messages"].to_string();
+    assert!(told.contains("Deny rule Bash(rm *)"), "{told}");
+}

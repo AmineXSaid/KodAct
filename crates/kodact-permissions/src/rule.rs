@@ -139,10 +139,23 @@ impl Rule {
                 if parts.is_empty() {
                     return false;
                 }
-                let one = |p: &String| self.command_matches(p);
                 match mode {
-                    MatchMode::All => parts.iter().all(one),
-                    MatchMode::Any => parts.iter().any(one),
+                    // An allow covers a command only if what runs is what the rule spells: a
+                    // substitution in its arguments (`npm test $(touch x)`) runs another
+                    // command first, which the rule never named.
+                    MatchMode::All => parts.iter().all(|p| {
+                        self.command_matches(p)
+                            && (substitutions(p).is_empty() || matches!(self.spec, RuleSpec::Exact(_)))
+                    }),
+                    // A deny also sees the commands inside substitutions: `echo $(rm -rf x)`
+                    // runs `rm`.
+                    MatchMode::Any => parts.iter().any(|p| {
+                        self.command_matches(p)
+                            || substitutions(p).iter().any(|inner| {
+                                let sub = Request { subject: Subject::Command(inner.clone()), ..req.clone() };
+                                self.matches(&sub, cwd, MatchMode::Any)
+                            })
+                    }),
                 }
             }
             (RuleSpec::Path(pattern), Subject::Path { path, .. }) => path_matches(pattern, path, cwd),
@@ -164,6 +177,48 @@ impl Rule {
             _ => false,
         }
     }
+}
+
+/// The commands a simple command runs inside substitutions, before it runs: `$(...)`, backticks,
+/// and `<(...)` / `>(...)`. Single quotes keep them as text; double quotes don't.
+pub(crate) fn substitutions(part: &str) -> Vec<String> {
+    let chars: Vec<char> = part.chars().collect();
+    let (mut out, mut i, mut single, mut double) = (vec![], 0, false, false);
+    while i < chars.len() {
+        let c = chars[i];
+        match c {
+            '\\' if !single => i += 1,
+            '\'' if !double => single = !single,
+            '"' if !single => double = !double,
+            '`' if !single => {
+                let start = i + 1;
+                let mut j = start;
+                while j < chars.len() && chars[j] != '`' {
+                    j += if chars[j] == '\\' { 2 } else { 1 };
+                }
+                out.push(chars[start..j.min(chars.len())].iter().collect());
+                i = j;
+            }
+            '$' | '<' | '>' if !single && chars.get(i + 1) == Some(&'(') && (c == '$' || !double) => {
+                let start = i + 2;
+                let (mut j, mut depth) = (start, 1);
+                while j < chars.len() && depth > 0 {
+                    match chars[j] {
+                        '(' => depth += 1,
+                        ')' => depth -= 1,
+                        _ => {}
+                    }
+                    j += 1;
+                }
+                let end = if depth == 0 { j - 1 } else { j };
+                out.push(chars[start..end].iter().collect());
+                i = end;
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    out.into_iter().map(|s: String| s.trim().to_string()).filter(|s| !s.is_empty()).collect()
 }
 
 /// Shell-style `*` wildcard (matches any run of characters, including none).

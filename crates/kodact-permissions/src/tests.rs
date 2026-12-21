@@ -619,3 +619,14 @@ fn allow_rules_see_through_a_cd_into_the_working_dirs() {
     let offered: Vec<_> = rules.iter().filter_map(|r| r.rule_content.clone()).collect();
     assert_eq!(offered, vec!["python3 -m pytest *".to_string()]);
 }
+
+#[test]
+fn substitutions_are_found_outside_single_quotes() {
+    use crate::rule::substitutions;
+    assert_eq!(substitutions("npm test $(touch x)"), vec!["touch x"]);
+    assert_eq!(substitutions("echo `date` \"$(id -u)\""), vec!["date", "id -u"]);
+    assert_eq!(substitutions("diff <(ls a) <(ls b)"), vec!["ls a", "ls b"]);
+    assert_eq!(substitutions("echo $(echo $(whoami))"), vec!["echo $(whoami)"]);
+    assert!(substitutions("echo '$(not run)' and '`nor this`'").is_empty());
+    assert!(substitutions("npm test -- --grep 'a(b)'").is_empty());
+}
