@@ -82,6 +82,7 @@ fn help_and_version_need_no_credentials_or_network() {
 #[test]
 fn usage_errors_exit_2_on_stderr() {
     let e = env();
+    std::fs::write(e.cwd.join("broken.json"), "{ not json").unwrap();
     for args in [
         &["--bogus"][..],
         &["-p", "--output-format", "yaml", "x"],
@@ -89,6 +90,9 @@ fn usage_errors_exit_2_on_stderr() {
         &["-p", "--effort", "extreme", "x"],
         &["-p", "--session-id", "not-a-uuid", "x"],
         &["-p", "--add-dir", "/does/not/exist", "x"],
+        &["-p", "--settings", "/nope/settings.json", "x"],
+        &["-p", "--settings", "{\"model\": ", "x"],
+        &["-p", "--settings", "broken.json", "x"],
         &["config", "nope"],
     ] {
         let (code, out, err) = run(kodact(&e, args));

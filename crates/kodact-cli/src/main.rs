@@ -96,6 +96,23 @@ fn launch_options(o: &Opts) -> Result<LaunchOptions, Fail> {
             return Err(Fail::usage(format!("invalid --effort {e:?}: expected low, medium, high, xhigh or max")));
         }
     }
+    // Settings asked for by name are needed: a run without them is not the run asked for.
+    if let Some(flag) = o.settings.as_deref().map(str::trim) {
+        if flag.starts_with('{') {
+            if let Err(e) = serde_json::from_str::<serde_json::Value>(flag) {
+                return Err(Fail::usage(format!("--settings is not valid JSON: {e}")));
+            }
+        } else {
+            let path = std::path::Path::new(flag);
+            let text = std::fs::read_to_string(path).map_err(|e| match e.kind() {
+                std::io::ErrorKind::NotFound => Fail::usage(format!("--settings {flag}: no such file")),
+                _ => Fail::usage(format!("--settings {flag}: {e}")),
+            })?;
+            if let Err(e) = serde_json::from_str::<serde_json::Value>(&text) {
+                return Err(Fail::usage(format!("--settings {flag} is not valid JSON: {e}")));
+            }
+        }
+    }
     if let Some(b) = o.max_budget_usd {
         if !(b > 0.0 && b.is_finite()) {
             return Err(Fail::usage("--max-budget-usd must be a positive number"));
