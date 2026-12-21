@@ -87,7 +87,7 @@ fn usage(v: &SessionView) -> String {
         duration(api_time),
         super::run::count(turns as usize, "model call", "model calls"),
         super::run::count(prompts as usize, "prompt", "prompts"),
-        super::run::count(tool_calls as usize, "tool call", "tool calls")
+        super::run::count(tool_calls, "tool call", "tool calls")
     );
     if st.model_usage.is_empty() {
         let _ = writeln!(s, "Usage by model: none yet");
