@@ -236,7 +236,7 @@ async fn config_validates_then_writes_and_applies() {
     assert!(shown.contains("outputStyle              learning  [localSettings]"), "{shown}");
     // What the session uses is shown where no file sets it: the model, auto-compaction.
     let model = d.engine.handle().model();
-    assert!(shown.contains(&format!("model                    {model}  [default, or a flag")), "{shown}");
+    assert!(shown.contains(&format!("model                    {model}\n")), "{shown}");
     assert!(shown.contains("autoCompactEnabled       true"), "{shown}");
     // A slip is answered with the key it most likely meant, by spelling and by the value.
     let slip = fails(d, "/config autoCompat=false").await;

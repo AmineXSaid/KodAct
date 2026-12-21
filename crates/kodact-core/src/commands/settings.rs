@@ -436,7 +436,9 @@ fn same_value(name: &str, used: &str, saved: &str) -> bool {
 
 fn config_show(d: &Driver) -> String {
     let st = &d.info.settings;
-    let mut s = String::from("Settings (the value in use, and where it comes from):\n");
+    let mut s = String::from(
+        "Settings: the value in use, and [the settings file] that sets it (none: a default, a flag or a variable):\n",
+    );
     for k in KEYS {
         let p = pointer(k.name);
         let layer = st.layers.iter().rev().find(|l| l.value.pointer(&p).is_some_and(|v| !v.is_null()));
@@ -447,7 +449,7 @@ fn config_show(d: &Driver) -> String {
                 (used, format!("this session; {} has {saved}", l.source.as_str()))
             }
             (_, Some(saved), Some(l)) => (saved, l.source.as_str().to_string()),
-            (Some(used), _, _) => (used, "default, or a flag or environment variable".into()),
+            (Some(used), _, _) => (used, String::new()),
             (None, _, _) => ("(default)".into(), String::new()),
         };
         let from = if from.is_empty() { from } else { format!("  [{from}]") };
