@@ -113,6 +113,20 @@ pub fn hook_block_reason(text: &str) -> Option<&str> {
     Some(reason.split("\nThe hook stands for the user's rule.").next().unwrap_or(reason).trim())
 }
 
+/// A call to a tool that isn't offered. An MCP server's tool is hidden while the server is
+/// stopped or restarting: say so, and how it comes back, as its first failed call did.
+fn no_such_tool(tools: &kodact_tools::ToolRegistry, name: &str) -> String {
+    let base = format!("Error: No such tool available: {name}");
+    let hidden = tools.iter().any(|t| t.name() == name);
+    match name.strip_prefix("mcp__").and_then(|rest| rest.split_once("__")) {
+        Some((server, _)) if hidden => format!(
+            "{base}. MCP server {server} isn't connected, so its tools are unavailable until the user runs \
+             /mcp reconnect {server}."
+        ),
+        _ => base,
+    }
+}
+
 fn denial(name: &str, id: &str, input: &Value) -> Option<PermissionDenial> {
     Some(PermissionDenial { tool_name: name.into(), tool_use_id: id.into(), tool_input: input.clone() })
 }
@@ -193,7 +207,7 @@ async fn run_one(
         );
     }
     let Some(tool) = shared.tools.get(name) else {
-        return CallResult::plain(id, ToolOutput::error(format!("Error: No such tool available: {name}")));
+        return CallResult::plain(id, ToolOutput::error(no_such_tool(&shared.tools, name)));
     };
     let call_cancel = cancel.child_token();
     let mut ctx = shared.tool_ctx.for_call(id, call_cancel.clone());

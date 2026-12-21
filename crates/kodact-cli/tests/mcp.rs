@@ -587,3 +587,33 @@ async fn host_adds_an_mcp_server_and_uses_it() {
     let (code, _) = h.wait().await;
     assert_eq!(code, 0);
 }
+
+/// A server that stopped mid-session: the first call says so (and how to bring it back); a later
+/// call to one of its tools, now hidden, still says the server isn't connected, not just "no
+/// such tool" (use case r6, 2026-12-20).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_call_to_a_stopped_servers_tool_says_the_server_is_gone() {
+    let e = env();
+    let api = MockApi::start(vec![
+        // The server runs the command itself: it ends the server.
+        MockTurn::tool("mcp__self__Bash", json!({"command": "kill -9 $PPID"})),
+        MockTurn::tool("mcp__self__Bash", json!({"command": "echo again"})),
+        MockTurn::text("done"),
+    ])
+    .await;
+    let config = json!({"mcpServers": {"self": self_server()}}).to_string();
+    let (code, _, err) =
+        kodact(&e, &api.url, &["-p", "go", "--allowedTools", "mcp__self", "--mcp-config", &config]).await;
+    assert_eq!(code, 0, "{err}");
+    let results: Vec<String> = api
+        .requests()
+        .iter()
+        .flat_map(|r| r["messages"].as_array().unwrap().clone())
+        .flat_map(|m| m["content"].as_array().cloned().unwrap_or_default())
+        .filter(|b| b["type"] == "tool_result")
+        .map(|b| b["content"].to_string())
+        .collect();
+    let last = results.last().unwrap();
+    assert!(last.contains("No such tool available: mcp__self__Bash"), "{results:#?}");
+    assert!(last.contains("MCP server self isn't connected") && last.contains("/mcp reconnect self"), "{results:#?}");
+}
