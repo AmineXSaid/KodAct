@@ -1100,11 +1100,21 @@ impl Driver {
                     return false;
                 }
                 Verdict::Unclear => {
+                    // The cap explains an answer that never came or stopped mid-verdict; prose, or a
+                    // verdict it doesn't know, wants a model that keeps to the format; a stall, a
+                    // faster one.
+                    let fix = if reason.contains("no answer") || reason.contains("cut off") {
+                        format!("it may have spent its reply cap of {cap} tokens before answering: set goalCheckModel to a model that answers within it")
+                    } else if reason.contains("time box") {
+                        "set goalCheckModel to a faster model".to_string()
+                    } else {
+                        "set goalCheckModel to a model that answers in the check's JSON format".to_string()
+                    };
                     self.pause(
                         "check unclear",
                         format!(
-                            "Goal paused: the goal check gave no verdict twice ({reason}, reply cap {cap} tokens). \
-                             Send a message to continue, or set goalCheckModel to a model that answers within it."
+                            "Goal paused: the goal check gave no verdict twice ({reason}). Send a message to \
+                             continue, or {fix}."
                         ),
                     );
                     return false;

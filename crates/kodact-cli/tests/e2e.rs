@@ -2688,3 +2688,21 @@ async fn a_fetch_the_proxy_refuses_says_so() {
     assert!(result.contains("the network proxy refused to connect to docs.example.invalid"), "{result}");
     assert!(result.contains("fetching it again won't help"), "{result}");
 }
+
+/// A goal check that answers in prose twice pauses the goal and says what would help: a check
+/// model that keeps to the JSON format. The reply cap is named only for an answer that never
+/// came, which it would explain.
+#[tokio::test]
+async fn a_goal_check_in_prose_is_told_as_a_format_problem() {
+    let e = env();
+    let api = MockApi::start(vec![
+        MockTurn::text("Listed the files."),
+        MockTurn::text("Looks done to me!"),
+        MockTurn::text("Yes, the goal is met."),
+    ])
+    .await;
+    let (_, _, err) = run(&e, &api, &["-p", "/goal the files are listed"], None).await;
+    assert!(err.contains("Goal paused: the goal check gave no verdict twice"), "{err}");
+    assert!(err.contains("a model that answers in the check's JSON format"), "{err}");
+    assert!(!err.contains("reply cap"), "the cap had nothing to do with it: {err}");
+}

@@ -49,6 +49,9 @@ pub fn parse_verdict(text: &str) -> (Verdict, String) {
         };
         return (verdict, reason);
     }
+    if text.contains('{') && !text[text.find('{').unwrap_or(0)..].contains('}') {
+        return (Verdict::Unclear, "the check's answer was cut off".into());
+    }
     (Verdict::Unclear, "the check's answer could not be read".into())
 }
 
