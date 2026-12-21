@@ -2236,6 +2236,60 @@ mod tests {
     }
 
     #[test]
+    fn a_long_outputs_box_counts_what_the_command_printed_not_what_was_kept() {
+        use kodact_types::ContentBlock;
+        let mut a = app(false);
+        a.look = crate::tui::look::Look::Frame;
+        let cmd = "for i in $(seq 1 5000); do echo test-line-$i ok; done";
+        a.on_event(UiEvent::Engine(kodact_engine::EngineEvent::Assistant {
+            message: kodact_types::ApiMessage {
+                id: "m".into(),
+                kind: "message".into(),
+                role: kodact_types::Role::Assistant,
+                model: "m".into(),
+                content: vec![ContentBlock::ToolUse {
+                    id: "t".into(),
+                    name: "Bash".into(),
+                    input: json!({ "command": cmd }),
+                    cache_control: None,
+                    provider: None,
+                }],
+                stop_reason: Some(kodact_types::StopReason::ToolUse),
+                stop_sequence: None,
+                usage: Default::default(),
+            },
+            uuid: "u".into(),
+            parent_tool_use_id: None,
+        }));
+        // The result as the Bash tool makes it: cut to the budget, the whole saved, a note for the model.
+        let d = tempfile::tempdir().unwrap();
+        let mut ctx = kodact_tools::ToolContext::new(d.path());
+        ctx.spill_dir = Some(d.path().join("spill"));
+        let printed: String = (1..=5000).map(|i| format!("test-line-{i} ok\n")).collect();
+        let kept = kodact_tools::fit_output(&ctx, printed.trim_end(), ctx.max_output_chars, "stdout");
+        assert!(kept.contains("Grep it"), "the model's note is there to be taken out");
+        a.on_event(UiEvent::Engine(kodact_engine::EngineEvent::User {
+            message: kodact_types::Message::user(vec![ContentBlock::tool_result("t".to_string(), kept, false)]),
+            uuid: "r".into(),
+            tool_use_result: None,
+            is_meta: false,
+            parent_tool_use_id: None,
+        }));
+        let pending = a.take_pending();
+        let rows = |verbose| -> String {
+            crate::tui::app::lay_out_mode(pending.clone(), 120, verbose)
+                .iter()
+                .map(crate::tui::text::plain)
+                .collect::<Vec<_>>()
+                .join("\n")
+        };
+        let box_ = rows(false);
+        assert!(box_.contains("5000 lines of stdout") && box_.contains("ctrl+o more"), "{box_}");
+        assert!(box_.contains("The whole stdout is in ") && box_.contains("test-line-5000 ok"), "{box_}");
+        assert!(!box_.contains("Grep it") && !box_.contains("1728") && !box_.contains("ctrl+o full"), "{box_}");
+    }
+
+    #[test]
     fn a_command_a_hook_blocked_is_shown_as_blocked_with_its_reason() {
         use kodact_types::ContentBlock;
         let mut a = app(false);

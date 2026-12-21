@@ -45,6 +45,31 @@ pub fn fit_output(ctx: &crate::ToolContext, text: &str, max: usize, label: &str)
     }
 }
 
+/// A note [`fit_output`] left in a result: what was saved, how many lines it had, and where.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SavedOutput {
+    pub label: String,
+    pub lines: usize,
+    pub path: String,
+}
+
+/// `text` without the notes [`fit_output`] added for the model, and those notes. A screen shows
+/// the output and says in its own words how long it was and where the whole of it is.
+pub fn split_saved_output(text: &str) -> (String, Vec<SavedOutput>) {
+    static NOTE: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(
+            r"\n*\[The full (\w+) \((\d+) lines, \d+ characters\) is saved at (.+?)\. Grep it, or Read it with offset and limit, instead of running the command again\.\]",
+        )
+        .expect("valid regex")
+    });
+    let mut notes = vec![];
+    let rest = NOTE.replace_all(text, |c: &regex::Captures| {
+        notes.push(SavedOutput { label: c[1].to_string(), lines: c[2].parse().unwrap_or(0), path: c[3].to_string() });
+        ""
+    });
+    (rest.into_owned(), notes)
+}
+
 /// Save `text` as `name` in the session's spill directory (`ToolContext::spill_dir`), which the
 /// model can read back without a prompt. The file's path, or `None` with no spill directory or
 /// when the write fails.

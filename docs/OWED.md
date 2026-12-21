@@ -78,6 +78,7 @@ known to help until it is measured.
 | An endpoint error that already ends a sentence gets no second period before its hint or retry note | this commit | compatibility / error messages that read cleanly | none: no model behaviour; covered by `e2e::an_endpoint_error_and_its_hint_read_as_sentences` | none owed: no model behaviour changes | — |
 | A code line wrapped on a narrow terminal is marked `↪` after the gutter, so it doesn't read as a line of code of its own | this commit | tool design / code readable in a narrow pane | none: TUI display only; covered by `tui::render::tests::a_wrapped_code_line_is_marked_as_a_continuation` | none owed: nothing a model run measures | — |
 | A call a PreToolUse hook blocked shows as `✗ Blocked <command>` / "A hook stopped it; nothing was run: <reason>", not as a failed run over the note written for the model | this commit | tool design / the transcript says what happened | none: TUI display only; covered by `tui::render::tests::a_command_a_hook_blocked_is_shown_as_blocked_with_its_reason` | none owed: nothing a model run measures | — |
+| A command whose output was cut for the model counts what it printed ("5000 lines of stdout"), says where the whole is, and shows `ctrl+o more`, not the kept part's line count and the note written for the model | this commit | tool design / the transcript says what happened | none: TUI display only; covered by `tui::render::tests::a_long_outputs_box_counts_what_the_command_printed_not_what_was_kept` | none owed: nothing a model run measures | — |
 
 ## Done
 

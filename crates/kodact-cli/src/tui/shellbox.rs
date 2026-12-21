@@ -260,8 +260,10 @@ fn rows(st: &Styles, command: &str, output: &str, state: State, width: usize, ve
     }
     rule(&mut out);
 
-    // The output: its last lines, the ones naming an error in red.
-    let (body, total) = output_lines(output);
+    // The output: its last lines, the ones naming an error in red. Output too long for the
+    // model was cut and saved whole; the note saying so is the model's, the screen says it shorter.
+    let (output, saved) = kodact_tools::split_saved_output(output);
+    let (body, total) = output_lines(&output);
     match state {
         State::Running => {
             out.push(row(&[('▍', st.running)], Style::default()));
@@ -287,6 +289,15 @@ fn rows(st: &Styles, command: &str, output: &str, state: State, width: usize, ve
             }
         }
     }
+    if !matches!(state, State::Running) {
+        for n in &saved {
+            let note = format!("The whole {} is in {}", n.label, n.path);
+            let cells: Cells = note.chars().map(|c| (c, st.quiet)).collect();
+            for r in wrap_cells(&cells, inner, 0) {
+                out.push(row(&r, Style::default()));
+            }
+        }
+    }
     rule(&mut out);
 
     // The foot: how it ended, and how much it printed.
@@ -305,13 +316,21 @@ fn rows(st: &Styles, command: &str, output: &str, state: State, width: usize, ve
                 None => " exit 0 ".to_string(),
             };
             push(&mut foot, &badge, if failed { st.fail_badge } else { st.ok_badge });
-            if total > 0 {
-                push(&mut foot, &format!("  {total} {}", if total == 1 { "line" } else { "lines" }), st.quiet);
+            let plural = |n: usize| if n == 1 { "line" } else { "lines" };
+            if !saved.is_empty() {
+                // What it printed, from the notes: the box holds only the part the model was shown.
+                let counts: Vec<String> =
+                    saved.iter().map(|n| format!("{} {} of {}", n.lines, plural(n.lines), n.label)).collect();
+                push(&mut foot, &format!("  {}", counts.join(", ")), st.quiet);
+            } else if total > 0 {
+                push(&mut foot, &format!("  {total} {}", plural(total)), st.quiet);
             }
             if !has_more {
                 ""
             } else if verbose {
                 "ctrl+o less"
+            } else if !saved.is_empty() {
+                "ctrl+o more"
             } else {
                 "ctrl+o full"
             }
