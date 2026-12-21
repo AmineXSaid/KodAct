@@ -297,6 +297,12 @@ pub(super) fn check_mark(t: &Theme, line: &str) -> Option<(&'static str, Style)>
         .find(|(m, _)| line.strip_prefix(m).is_some_and(|r| r.starts_with(' ')))
 }
 
+/// A tool result as a person reads it: without the `<tool_use_error>` tags that mark a
+/// failed call for the model.
+pub fn without_model_tags(text: &str) -> String {
+    text.replace("<tool_use_error>", "").replace("</tool_use_error>", "")
+}
+
 /// How a tool result is shown: a one-line summary that says what happened
 /// under its header (`120 lines`, `2 additions, 1 removal`), then, for edits,
 /// the changed lines with their numbers; for commands, the first lines of output.
@@ -386,6 +392,15 @@ pub fn result_lines(
                 out.push(Line::from(vec![lead, Span::styled(l, t.dim())]));
             }
             out
+        }
+        // A skill's result is its instructions, for the model, under a line naming its folder:
+        // the person reads that it loaded and how much.
+        ("Skill", _) if text.starts_with("Base directory for this skill:") => {
+            let n = text.lines().skip(1).filter(|l| !l.trim().is_empty()).count();
+            one(
+                format!("Loaded {}", kodact_core::commands::count(n, "line of instructions", "lines of instructions")),
+                t.dim(),
+            )
         }
         ("AskUserQuestion", Some(v)) if v["answers"].is_object() => {
             let answers = v["answers"].as_object().unwrap();

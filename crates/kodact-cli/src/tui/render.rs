@@ -2396,6 +2396,56 @@ mod tests {
         assert!(!text.contains("exit 0") && !text.contains("BashOutput") && !text.contains("Ran sleep"), "{text}");
     }
 
+    /// What a result carries for the model stays out of the transcript: an edit that failed
+    /// showed `<tool_use_error>…</tool_use_error>`, and a skill showed the line naming its folder.
+    #[test]
+    fn a_results_model_markup_is_not_shown() {
+        use kodact_types::ContentBlock;
+        let mut a = app(false);
+        a.look = crate::tui::look::Look::Frame;
+        let call = |a: &mut App, id: &str, name: &str, input: serde_json::Value, result: &str, failed: bool| {
+            a.on_event(UiEvent::Engine(kodact_engine::EngineEvent::Assistant {
+                message: kodact_types::ApiMessage {
+                    id: "m".into(),
+                    kind: "message".into(),
+                    role: kodact_types::Role::Assistant,
+                    model: "m".into(),
+                    content: vec![ContentBlock::ToolUse {
+                        id: id.into(),
+                        name: name.into(),
+                        input,
+                        cache_control: None,
+                        provider: None,
+                    }],
+                    stop_reason: Some(kodact_types::StopReason::ToolUse),
+                    stop_sequence: None,
+                    usage: Default::default(),
+                },
+                uuid: "u".into(),
+                parent_tool_use_id: None,
+            }));
+            a.on_event(UiEvent::Engine(kodact_engine::EngineEvent::User {
+                message: kodact_types::Message::user(vec![ContentBlock::tool_result(
+                    id.to_string(),
+                    result.to_string(),
+                    failed,
+                )]),
+                uuid: "r".into(),
+                tool_use_result: None,
+                is_meta: false,
+                parent_tool_use_id: None,
+            }));
+            a.take_pending().iter().map(crate::tui::text::plain).collect::<Vec<_>>().join("\n")
+        };
+        let edit = json!({"file_path": "/p/a.rs", "old_string": "x", "new_string": "y"});
+        let failed = "<tool_use_error>String to replace not found in file.\nString: x</tool_use_error>";
+        let text = call(&mut a, "e", "Edit", edit, failed, true);
+        assert!(text.contains("String to replace not found in file.") && !text.contains("tool_use_error"), "{text}");
+        let skill = "Base directory for this skill: /home/u/.kodact/skills/verify\n\n# Verify\nRun the tests.\n";
+        let text = call(&mut a, "s", "Skill", json!({"skill": "verify"}), skill, false);
+        assert!(text.contains("└ Loaded 2 lines of instructions") && !text.contains("Base directory"), "{text}");
+    }
+
     #[test]
     fn a_command_a_hook_blocked_is_shown_as_blocked_with_its_reason() {
         use kodact_types::ContentBlock;

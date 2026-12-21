@@ -1498,8 +1498,10 @@ impl App {
                         // A shell command: its command and output in one box, laid out at the
                         // width of the moment.
                         let shell = shell_box(self.look, &tool, &input);
+                        // The text as a person reads it: the tags the model's copy carries off.
+                        let shown = super::format::without_model_tags(&content.to_text());
                         let lines = if let Some(cmd) = shell {
-                            let (code, output) = super::shellbox::split_exit(&content.to_text());
+                            let (code, output) = super::shellbox::split_exit(&shown);
                             if super::shellbox::is_collapsible(&output) {
                                 self.has_collapsible = true;
                             }
@@ -1515,13 +1517,7 @@ impl App {
                             if is_collapsible_diff {
                                 self.has_collapsible = true;
                             }
-                            result_lines(
-                                &self.theme,
-                                &tool,
-                                &content.to_text(),
-                                *is_error == Some(true),
-                                tool_use_result.as_ref(),
-                            )
+                            result_lines(&self.theme, &tool, &shown, *is_error == Some(true), tool_use_result.as_ref())
                         };
                         // Plain styles drop the result's `└` and keep it quiet, under the step.
                         let lines = if self.look.plain_steps() {
