@@ -233,7 +233,15 @@ async fn config_validates_then_writes_and_applies() {
     assert_eq!(d.engine.cfg.autocompact_window, Some(200_000));
     assert_eq!(d.engine.handle().runtime().effort.as_deref(), Some("high"));
     let shown = local(d, "/config").await;
-    assert!(shown.contains("outputStyle              \"learning\"  [localSettings]"), "{shown}");
+    assert!(shown.contains("outputStyle              learning  [localSettings]"), "{shown}");
+    // What the session uses is shown where no file sets it: the model, auto-compaction.
+    let model = d.engine.handle().model();
+    assert!(shown.contains(&format!("model                    {model}  [default, or a flag")), "{shown}");
+    assert!(shown.contains("autoCompactEnabled       true"), "{shown}");
+    // A slip is answered with the key it most likely meant, by spelling and by the value.
+    let slip = fails(d, "/config autoCompat=false").await;
+    assert!(slip.contains("Did you mean autoCompactEnabled? /config autoCompactEnabled=false"), "{slip}");
+    assert!(fails(d, "/config verfication.enabled=true").await.contains("Did you mean verification.enabled?"));
 
     // key= removes it again.
     local(d, "/config effortLevel= --scope local").await;

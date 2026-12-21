@@ -411,19 +411,47 @@ fn pointer(name: &str) -> String {
     format!("/{}", name.replace('.', "/"))
 }
 
+/// What the running session uses for `name`, where it knows: a flag, an environment variable or
+/// a command this session may have changed it from what the settings files say.
+fn in_use(d: &Driver, name: &str) -> Option<String> {
+    let rt = d.engine.handle().runtime();
+    Some(match name {
+        "model" => rt.model,
+        "effortLevel" => rt.effort.unwrap_or_else(|| "auto".into()),
+        "fastMode" => rt.fast.to_string(),
+        "alwaysThinkingEnabled" => (rt.max_thinking_tokens != Some(0)).to_string(),
+        "outputStyle" => d.info.init.output_style.clone(),
+        "autoCompactEnabled" => d.engine.cfg.auto_compact.to_string(),
+        "autoCompactWindow" => d.engine.cfg.autocompact_window.map_or_else(|| "auto".into(), |n| n.to_string()),
+        "verification.enabled" => d.engine.cfg.verify.is_some().to_string(),
+        _ => return None,
+    })
+}
+
+/// Whether the session runs on what the settings say: a model shorthand runs as its full id, and
+/// an output style is saved in any case.
+fn same_value(name: &str, used: &str, saved: &str) -> bool {
+    used.eq_ignore_ascii_case(saved) || (name == "model" && kodact_api::resolve_model(saved) == used)
+}
+
 fn config_show(d: &Driver) -> String {
     let st = &d.info.settings;
-    let mut s = String::from("Settings (effective value, and the layer it comes from):\n");
+    let mut s = String::from("Settings (the value in use, and where it comes from):\n");
     for k in KEYS {
         let p = pointer(k.name);
         let layer = st.layers.iter().rev().find(|l| l.value.pointer(&p).is_some_and(|v| !v.is_null()));
-        let value = st.get(&p).map(|v| v.to_string()).unwrap_or_else(|| "(default)".into());
-        let _ = writeln!(
-            s,
-            "  {:<24} {value}{}",
-            k.name,
-            layer.map(|l| format!("  [{}]", l.source.as_str())).unwrap_or_default()
-        );
+        // A string is shown bare, as it is typed after `=`.
+        let saved = st.get(&p).map(|v| v.as_str().map_or_else(|| v.to_string(), str::to_string));
+        let (value, from) = match (in_use(d, k.name), saved, layer) {
+            (Some(used), Some(saved), Some(l)) if !same_value(k.name, &used, &saved) => {
+                (used, format!("this session; {} has {saved}", l.source.as_str()))
+            }
+            (_, Some(saved), Some(l)) => (saved, l.source.as_str().to_string()),
+            (Some(used), _, _) => (used, "default, or a flag or environment variable".into()),
+            (None, _, _) => ("(default)".into(), String::new()),
+        };
+        let from = if from.is_empty() { from } else { format!("  [{from}]") };
+        let _ = writeln!(s, "  {:<24} {value}{from}", k.name);
     }
     let files: Vec<String> = st
         .layers
@@ -436,6 +464,38 @@ fn config_show(d: &Driver) -> String {
         if files.is_empty() { "none".into() } else { files.join(", ") }
     );
     s
+}
+
+/// The keys a mistyped `name` most likely meant, given the value typed with it: those whose name
+/// starts nearly as `name` does (a letter or two off, case aside), and that take that value. A
+/// key with its own command (`theme`) is pointed there.
+fn unknown_key(d: &Driver, name: &str, raw: &str) -> String {
+    let typed = name.to_lowercase();
+    let reach = if typed.chars().count() < 5 { 1 } else { 2 };
+    let mut near: Vec<(usize, &Key)> = KEYS
+        .iter()
+        .map(|k| {
+            let key = k.name.to_lowercase();
+            let head: String = key.chars().take(typed.chars().count()).collect();
+            (super::edit_distance(&typed, &key).min(super::edit_distance(&typed, &head)), k)
+        })
+        .filter(|(dist, k)| *dist <= reach && parse_value(k, raw).is_ok())
+        .collect();
+    near.sort_by_key(|(dist, _)| *dist);
+    if let Some(best) = near.first().map(|(dist, _)| *dist) {
+        near.retain(|(dist, _)| *dist == best);
+    }
+    let names: Vec<&str> = near.iter().map(|(_, k)| k.name).collect();
+    match names.as_slice() {
+        [one] => return format!("Unknown setting {name:?}. Did you mean {one}? /config {one}={raw}"),
+        [_, ..] => return format!("Unknown setting {name:?}. Did you mean {}?", names.join(" or ")),
+        [] => {}
+    }
+    if d.catalog.closest(name, d.surface).is_some_and(|c| c == typed) {
+        return format!("{name} isn't a /config key: /{typed} sets it.");
+    }
+    let all: Vec<&str> = KEYS.iter().map(|k| k.name).collect();
+    format!("Unknown setting {name:?}. Settable here: {}.", all.join(", "))
 }
 
 /// Parse `raw` for `key`; `Ok(None)` removes the key.
@@ -548,8 +608,7 @@ pub(super) fn config(d: &mut Driver, args: &str) -> Exec {
             return err(format!("Expected key=value, got {w:?}. /config --help lists the keys."));
         };
         let Some(k) = KEYS.iter().find(|k| k.name == name) else {
-            let names: Vec<&str> = KEYS.iter().map(|k| k.name).collect();
-            return err(format!("Unknown setting {name:?}. Settable here: {}.", names.join(", ")));
+            return err(unknown_key(d, name, raw));
         };
         let value = match parse_value(k, raw) {
             Ok(v) => v,
