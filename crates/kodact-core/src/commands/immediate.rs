@@ -82,12 +82,12 @@ fn usage(v: &SessionView) -> String {
     }
     let _ = writeln!(
         s,
-        "Duration:       {} wall, {} API · {} model calls for {} prompts · {} tool calls in this conversation",
+        "Duration:       {} wall, {} API · {} for {} · {} in this conversation",
         duration(d.started.elapsed()),
         duration(api_time),
-        turns,
-        prompts,
-        tool_calls
+        super::run::count(turns as usize, "model call", "model calls"),
+        super::run::count(prompts as usize, "prompt", "prompts"),
+        super::run::count(tool_calls as usize, "tool call", "tool calls")
     );
     if st.model_usage.is_empty() {
         let _ = writeln!(s, "Usage by model: none yet");
@@ -193,7 +193,7 @@ fn status(v: &SessionView) -> String {
         })
         .collect();
     let _ = writeln!(s, "Settings:       {}", if files.is_empty() { "none".into() } else { files.join(", ") });
-    let _ = writeln!(s, "Memory:         {} file(s)", d.memory.len());
+    let _ = writeln!(s, "Memory:         {}", super::run::count(d.memory.len(), "file", "files"));
     if let Some(m) = &d.mcp {
         let st = m.status();
         let count = |w: &str| st.iter().filter(|(_, s)| s == w).count();

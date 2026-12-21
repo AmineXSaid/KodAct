@@ -393,7 +393,8 @@ fn memory_check(cwd: &Path) -> Check {
     let detail = if files.is_empty() {
         "no memory files".to_string()
     } else {
-        format!("{} file(s), about {} tokens sent with every request", files.len(), bytes / 4)
+        let n = files.len();
+        format!("{n} {}, about {} tokens sent with every request", if n == 1 { "file" } else { "files" }, bytes / 4)
     };
     Check { note: false, ok: true, name: "memory", detail }
 }

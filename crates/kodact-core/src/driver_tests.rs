@@ -853,12 +853,12 @@ async fn rewind_restores_code_and_conversation() {
     assert_eq!(std::fs::read_to_string(&a).unwrap(), "two");
 
     let list = local(&mut t.d, "/rewind").await;
-    assert!(list.contains("1. create a  · 1 file(s) changed since"), "{list}");
-    assert!(list.contains("2. change a  · 1 file(s) changed since") && list.contains("3. hello\n"), "{list}");
+    assert!(list.contains("1. create a  · 1 file changed since"), "{list}");
+    assert!(list.contains("2. change a  · 1 file changed since") && list.contains("3. hello\n"), "{list}");
 
     // Code only: the file goes back, the conversation stays.
     let n = t.d.engine.state.messages.len();
-    assert_eq!(local(&mut t.d, "/rewind 2 code").await, "Restored 1 file(s). The conversation is unchanged.");
+    assert_eq!(local(&mut t.d, "/rewind 2 code").await, "Restored 1 file. The conversation is unchanged.");
     assert_eq!(std::fs::read_to_string(&a).unwrap(), "one");
     assert_eq!(t.d.engine.state.messages.len(), n);
 
@@ -873,7 +873,7 @@ async fn rewind_restores_code_and_conversation() {
 
     // Both, from the first prompt: a.txt didn't exist before it.
     let out = local(&mut t.d, "/rewind 1 both").await;
-    assert!(out.contains("Restored 0 file(s), deleted 1 new one(s).") && out.ends_with("create a"), "{out}");
+    assert!(out.contains("Deleted 1 new file.") && out.ends_with("create a"), "{out}");
     assert!(!a.exists());
     assert!(t.d.engine.state.messages.is_empty());
     assert!(fails(&mut t.d, "/rewind").await.contains("Nothing to rewind"));
@@ -1336,7 +1336,7 @@ async fn rewind_skips_synthetic_messages_and_rewinds_code_after_a_note() {
     );
     // The shell note started no turn of its own: rewinding code there undoes the turns after it.
     let out = local(&mut t.d, "/rewind 2 code").await;
-    assert!(out.starts_with("Restored 0 file(s), deleted 1 new one(s)"), "{out}");
+    assert!(out.starts_with("Deleted 1 new file"), "{out}");
     assert!(!a.exists());
 }
 
@@ -1579,7 +1579,7 @@ async fn pickers_list_choices_that_are_command_text() {
     let r = picker(&t.d, "/undo").unwrap();
     assert_eq!(r.choices.iter().map(|c| c.label.as_str()).collect::<Vec<_>>(), ["hello", "create a"]);
     assert_eq!(r.choices[1].pick, Pick::Step("/rewind 1".into()));
-    assert_eq!(r.choices[1].detail, "1 file(s) changed since");
+    assert_eq!(r.choices[1].detail, "1 file changed since");
     let step = picker(&t.d, "/rewind 1").unwrap();
     assert_eq!(step.choices.len(), 5);
     assert_eq!(step.choices[0].pick, Pick::RunThenEdit { command: "/rewind 1 both".into(), edit: "create a".into() });
@@ -1588,7 +1588,7 @@ async fn pickers_list_choices_that_are_command_text() {
     assert!(picker(&t.d, "/rewind 9").is_none());
     // What a row runs is what a person could type.
     let Pick::Run(cmd) = &step.choices[2].pick else { panic!() };
-    assert_eq!(local(&mut t.d, cmd).await, "Restored 0 file(s), deleted 1 new one(s). The conversation is unchanged.");
+    assert_eq!(local(&mut t.d, cmd).await, "Deleted 1 new file. The conversation is unchanged.");
 
     let s = picker(&t.d, "/output-style").unwrap();
     assert!(s.choices.iter().any(|c| c.current && c.label == "default"));
@@ -1811,7 +1811,7 @@ async fn immediate_commands_answer_from_the_view_during_a_turn() {
         // After the turn's first model call (and its tool batch), the view has moved on.
         wait_for(|| snap.engine().turn.as_ref().is_some_and(|p| p.api_calls == 1 && p.tool_calls == 1)).await;
         let (usage, _) = immediate(&view, "/usage").await;
-        assert!(usage.contains("1 model calls for 1 prompts · 1 tool calls"), "{usage}");
+        assert!(usage.contains("1 model call for 1 prompt · 1 tool call"), "{usage}");
         assert!(!usage.contains("Total cost:     $0.0000"), "{usage}");
         let (status, _) = immediate(&view, "/status").await;
         assert!(status.contains("Model:") && status.contains("Permissions:    default mode"), "{status}");
@@ -1823,7 +1823,7 @@ async fn immediate_commands_answer_from_the_view_during_a_turn() {
     assert_eq!(r.result.as_deref(), Some("Done looking."));
     assert!(view.engine().turn.is_none());
     let usage = local(&mut t.d, "/usage").await;
-    assert!(usage.contains("2 model calls for 1 prompts"), "{usage}");
+    assert!(usage.contains("2 model calls for 1 prompt"), "{usage}");
 }
 
 #[tokio::test]
@@ -2495,4 +2495,18 @@ async fn the_model_runs_custom_commands_through_skill() {
     assert!(!skill.description.contains("release"), "disable-model-invocation keeps it out");
     let sent = serde_json::to_string(&t.p.requests()[1].messages).unwrap();
     assert!(sent.contains("Add a line to CHANGELOG.md for: fixed the login"), "{sent}");
+}
+
+/// `/compact` says how big the conversation was the way the rest of the screen writes numbers.
+#[tokio::test]
+async fn compact_says_the_size_it_had_with_thousands_marked() {
+    let mut t = driver();
+    let usage = kodact_types::Usage { input_tokens: 12_345, ..Default::default() };
+    t.p.push(MockTurn::text("noted").with_usage(usage));
+    t.p.push(MockTurn::text("A summary of the conversation."));
+    run(&mut t.d, "remember this").await;
+    let r = run(&mut t.d, "/compact").await;
+    let out = r.result.unwrap_or_default();
+    let n = out.split("about ").nth(1).and_then(|s| s.split(" tokens before").next()).unwrap_or_default().to_string();
+    assert!(out.starts_with("Compacted the conversation") && n.starts_with("12,3"), "{out}");
 }

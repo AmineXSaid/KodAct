@@ -245,7 +245,9 @@ pub async fn execute(d: &mut Driver, text: &str) -> Exec {
         Builtin::Exit => Exec::Exit,
         Builtin::Clear => super::switching::clear(d, args).await,
         Builtin::Compact => match d.engine.compact(Some(args).filter(|a| !a.is_empty())).await {
-            Ok(info) => ok(format!("Compacted the conversation (about {} tokens before).", info.pre_tokens)),
+            Ok(info) => {
+                ok(format!("Compacted the conversation (about {} tokens before).", thousands(info.pre_tokens)))
+            }
             Err(e) => err(format!("Could not compact: {e}")),
         },
         // Immediate commands read the session view, idle or mid-turn (C17): one implementation.
@@ -324,7 +326,12 @@ pub async fn execute(d: &mut Driver, text: &str) -> Exec {
     }
 }
 
-pub(super) fn thousands(n: u64) -> String {
+/// `n` and the word for it: "1 file", "2 files", "1,200 files".
+pub(crate) fn count(n: usize, one: &str, many: &str) -> String {
+    format!("{} {}", thousands(n as u64), if n == 1 { one } else { many })
+}
+
+pub(crate) fn thousands(n: u64) -> String {
     let s = n.to_string();
     let mut out = String::new();
     for (i, c) in s.chars().enumerate() {
@@ -386,7 +393,7 @@ async fn memory_command(d: &mut Driver, args: &str) -> Exec {
                 // The files as they are now reach the model with the next prompt.
                 d.engine.reattach_context();
                 let n = kodact_config::load_memory(&d.info.cwd).len();
-                ok(format!("Memory reloaded: {n} file(s) in use from the next message."))
+                ok(format!("Memory reloaded: {} in use from the next message.", count(n, "file", "files")))
             }
             Err(e) => err(format!("Could not reload: {e}")),
         },

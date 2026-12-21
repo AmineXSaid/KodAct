@@ -200,7 +200,7 @@ pub(super) async fn rewind(d: &mut Driver, args: &str) -> Exec {
             let first: String = p.text.lines().next().unwrap_or("").chars().take(70).collect();
             let files = match p.changed_files.len() {
                 0 => String::new(),
-                n => format!("  · {n} file(s) changed since"),
+                n => format!("  · {} changed since", super::run::count(n, "file", "files")),
             };
             let _ = writeln!(s, "  {:>2}. {first}{files}", i + 1);
         }
@@ -220,11 +220,17 @@ pub(super) async fn rewind(d: &mut Driver, args: &str) -> Exec {
             return Ok("No files to restore.".into());
         }
         let plan = d.engine.rewind_code(point.index)?;
-        Ok(format!(
-            "Restored {} file(s){}.",
-            plan.restore.len(),
-            if plan.delete.is_empty() { String::new() } else { format!(", deleted {} new one(s)", plan.delete.len()) }
-        ))
+        // Only what happened: "Restored 2 files", "Deleted 1 new file", or both.
+        let mut done = vec![];
+        if !plan.restore.is_empty() {
+            done.push(format!("restored {}", super::run::count(plan.restore.len(), "file", "files")));
+        }
+        if !plan.delete.is_empty() {
+            done.push(format!("deleted {}", super::run::count(plan.delete.len(), "new file", "new files")));
+        }
+        let mut text = if done.is_empty() { "nothing to restore".to_string() } else { done.join(", ") };
+        text[..1].make_ascii_uppercase();
+        Ok(format!("{text}."))
     };
     let prompt_back = |text: &str| format!("Your prompt was:\n\n{text}");
     match action {
@@ -259,7 +265,7 @@ pub(super) async fn rewind(d: &mut Driver, args: &str) -> Exec {
                 Ok(info) => ok(format!(
                     "Summarized the conversation {} prompt {which} (about {} tokens before).",
                     if action == "summarize-from" { "from" } else { "before" },
-                    info.pre_tokens
+                    super::run::thousands(info.pre_tokens)
                 )),
                 Err(e) => err(format!("Could not summarize: {e}")),
             }

@@ -138,7 +138,7 @@ fn rewind(d: &Driver) -> Option<Picker> {
         .map(|(i, p)| {
             let detail = match p.changed_files.len() {
                 0 => String::new(),
-                n => format!("{n} file(s) changed since"),
+                n => format!("{} changed since", super::run::count(n, "file", "files")),
             };
             choice(p.text.lines().next().unwrap_or(""), detail, Pick::Step(format!("/rewind {}", i + 1)))
         })
