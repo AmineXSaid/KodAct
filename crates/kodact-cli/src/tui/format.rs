@@ -213,6 +213,26 @@ pub enum ToolEnd {
 /// What a destructive command would do, in a few words, for the permission
 /// question: removing files, rewriting history, wiping a disk or a table.
 /// Files outside `cwd` (the project) are named as such.
+/// The credentials a permission question would reach (`/root/.ssh/id_rsa`): the path a file
+/// tool asks about, or a path a shell command names. Such a question is answered once at most.
+pub fn secret_of(prompt: &kodact_engine::PermissionPrompt) -> Option<String> {
+    let secret = |p: &str| {
+        let home = std::env::var("HOME").unwrap_or_default();
+        let p = match p.strip_prefix('~') {
+            Some(rest) if rest.is_empty() || rest.starts_with('/') => format!("{home}{rest}"),
+            _ => p.to_string(),
+        };
+        kodact_permissions::is_secret(std::path::Path::new(&p)).then_some(p)
+    };
+    if let Some(found) = prompt.blocked_path.as_deref().and_then(secret) {
+        return Some(found);
+    }
+    let cmd = prompt.input["command"].as_str().filter(|_| prompt.tool_name == "Bash")?;
+    cmd.split(|c: char| c.is_whitespace() || matches!(c, ';' | '|' | '&' | '<' | '>' | '"' | '\'' | '(' | ')'))
+        .filter(|w| w.contains('/') || w.starts_with('.') || w.starts_with('~'))
+        .find_map(secret)
+}
+
 pub fn danger_of(tool: &str, input: &Value, cwd: &str) -> Option<String> {
     if tool != "Bash" {
         return None;

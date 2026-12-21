@@ -1445,6 +1445,56 @@ mod tests {
         });
     }
 
+    /// Credentials are allowed once at most: the "allow ~/.ssh for this session" the permission
+    /// engine suggests is not offered, the prompt says why, and the answer starts on Deny.
+    #[test]
+    fn a_read_of_credentials_offers_no_session_wide_allow() {
+        use kodact_permissions::Suggestion;
+        let mut a = app(false);
+        a.busy = true;
+        let (tx, mut rx) = tokio::sync::oneshot::channel();
+        a.on_event(UiEvent::Ask {
+            prompt: PermissionPrompt {
+                tool_name: "Read".into(),
+                tool_use_id: "t".into(),
+                input: json!({"file_path": "/root/.ssh/id_rsa"}),
+                reason: "/root/.ssh/id_rsa is outside the working directories".into(),
+                suggestions: vec![Suggestion::AddDirectories {
+                    directories: vec!["/root/.ssh".into()],
+                    destination: "session".into(),
+                }],
+                blocked_path: Some("/root/.ssh/id_rsa".into()),
+            },
+            reply: tx,
+        });
+        let (rows, _) = draw(&live_view(&a, 100, 40), 100);
+        let text = rows.join("\n");
+        assert!(text.contains("/root/.ssh/id_rsa holds credentials, so it is allowed once at most."), "{text}");
+        assert!(!text.contains("for this session") && text.contains("❯ 2. Deny"), "{text}");
+        a.on_key(KeyEvent::new(KeyCode::Char('a'), KeyModifiers::NONE));
+        assert!(a.dialog.is_some() && rx.try_recv().is_err(), "`a` answers nothing");
+        // A shell command that names a key file is the same.
+        let (tx, _rx) = tokio::sync::oneshot::channel();
+        a.dialog = None;
+        a.on_event(UiEvent::Ask {
+            prompt: PermissionPrompt {
+                tool_name: "Bash".into(),
+                tool_use_id: "t2".into(),
+                input: json!({"command": "cat ~/.aws/credentials | head"}),
+                reason: String::new(),
+                suggestions: vec![Suggestion::AddDirectories {
+                    directories: vec!["/x".into()],
+                    destination: "session".into(),
+                }],
+                blocked_path: None,
+            },
+            reply: tx,
+        });
+        let (rows, _) = draw(&live_view(&a, 100, 40), 100);
+        let text = rows.join("\n");
+        assert!(text.contains(".aws/credentials holds credentials") && !text.contains("for this session"), "{text}");
+    }
+
     /// A destructive command is never offered as an "always" rule, even when the permission
     /// engine suggests one: its prompt has Allow once and Deny, and `a` allows nothing.
     #[test]

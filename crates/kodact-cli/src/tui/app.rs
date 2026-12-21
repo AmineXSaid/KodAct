@@ -162,6 +162,9 @@ enum DialogKind {
         /// What a destructive command would do (`deletes files: build/`): the answer
         /// starts on Deny, and only `y` allows it.
         danger: Option<String>,
+        /// A file or folder that holds credentials (`~/.ssh/id_rsa`): allowed once at most, and
+        /// the answer starts on Deny.
+        secret: Option<String>,
     },
     Plan,
     Questions {
@@ -1644,13 +1647,22 @@ impl App {
                 let danger = danger_of(&prompt.tool_name, &prompt.input, &self.status.cwd);
                 // What can't be undone is allowed once or not at all: an "always" rule for
                 // `rm -rf ./*` would run every later deletion like it without a question.
-                let always = if danger.is_some() { None } else { prompt.suggestions.first().and_then(rule_text) };
-                DialogKind::Permission { always, danger }
+                // Nor are credentials: "allow ~/.ssh for this session" would hand every key in
+                // it to whatever the model does next.
+                let secret = secret_of(&prompt);
+                let always = if danger.is_some() || secret.is_some() {
+                    None
+                } else {
+                    prompt.suggestions.first().and_then(rule_text)
+                };
+                DialogKind::Permission { always, danger, secret }
             }
         };
         // A destructive command starts on Deny, so a stray Enter never runs it.
         let selected = match &kind {
-            DialogKind::Permission { always, danger: Some(_) } => 1 + usize::from(always.is_some()),
+            DialogKind::Permission { always, danger, secret } if danger.is_some() || secret.is_some() => {
+                1 + usize::from(always.is_some())
+            }
             _ => 0,
         };
         // An edit is shown as the change it makes to the file, worked out once, here.
@@ -1848,6 +1860,14 @@ impl App {
             return v;
         }
         relative_spans(tool_header(&self.theme, name, input, done), &self.status.cwd)
+    }
+
+    /// The credentials the open question would reach (`/root/.ssh/id_rsa`), if any.
+    pub fn dialog_secret(&self) -> Option<&str> {
+        match &self.dialog.as_ref()?.kind {
+            DialogKind::Permission { secret, .. } => secret.as_deref(),
+            _ => None,
+        }
     }
 
     /// The destructive effect of the command the open question is about, if any.
@@ -2243,7 +2263,7 @@ impl App {
             }
             return vec![];
         }
-        if let DialogKind::Permission { always, danger } = &d.kind {
+        if let DialogKind::Permission { always, danger, .. } = &d.kind {
             if key.code == KeyCode::BackTab {
                 return self.cycle_mode();
             }

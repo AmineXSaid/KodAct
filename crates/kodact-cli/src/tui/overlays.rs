@@ -299,6 +299,14 @@ pub(super) fn dialog(app: &App, w: usize, room: usize) -> Vec<Line<'static>> {
             Span::styled(format!("This {danger}. It can't be undone."), t.error()),
         ]));
     }
+    // Credentials: said plainly, since "outside the working directories" undersells it.
+    if let Some(secret) = app.dialog_secret() {
+        danger_rows.push(Line::default());
+        danger_rows.push(Line::from(vec![
+            Span::styled("▲ ", t.warning()),
+            Span::styled(format!("{secret} holds credentials, so it is allowed once at most."), t.warning()),
+        ]));
+    }
     let selected = app.dialog_selected();
     let options = app.dialog_options();
     let permission = options.first().is_some_and(|(_, k)| k == "y");
