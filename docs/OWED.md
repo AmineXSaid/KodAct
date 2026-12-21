@@ -83,6 +83,7 @@ known to help until it is measured.
 | A permission question about credentials (a file tool on `~/.ssh/id_rsa`, a command naming `~/.aws/credentials`) offers no session-wide allow, says the path holds credentials, and starts on Deny | this commit | tool design / no standing grant on secrets | none: TUI dialog only; covered by `tui::render::tests::a_read_of_credentials_offers_no_session_wide_allow` | none owed: nothing a model run measures | — |
 | A bare `--resume` at the terminal opens the `/resume` picker instead of the latest conversation (`-p` still takes the latest) | this commit | compatibility / PARITY `-r/--resume` row | none: startup choice only; covered by `tui_pty::a_bare_resume_lists_the_conversations_to_choose_from` | none owed: nothing a model run measures | — |
 | A letter typed while the "press y to enable Dangerous" question is up skips it and is typed into the prompt (`n` stays a silent no), instead of being swallowed | this commit | tool design / keys typed are not lost | none: TUI keys only; covered by `tui::app::tests::esc_ctrl_c_and_shift_tab` | none owed: nothing a model run measures | — |
+| A failed tool result sent to an OpenAI-format endpoint says "Error:" once: text that already starts with it is not prefixed again | this commit | failure recovery / clean error text to the model | none: wire text only; covered by `openai::gemini_tests::a_failed_tool_result_says_error_once` | none owed: one prefix less in failed results; nothing a run would show | — |
 
 ## Done
 

@@ -459,7 +459,8 @@ fn push_message(out: &mut Vec<Value>, m: &Message, w: &Writing) {
                 match b {
                     ContentBlock::ToolResult { tool_use_id, content, is_error, .. } => {
                         let mut text = tool_result_text(content, &mut tool_images);
-                        if is_error == &Some(true) {
+                        // Chat completions has no error flag, so the text says it; once.
+                        if is_error == &Some(true) && !text.starts_with("Error") {
                             text = format!("Error: {text}");
                         }
                         let mut tool = json!({"role": "tool", "tool_call_id": tool_use_id, "content": text});
@@ -1939,6 +1940,39 @@ mod gemini_tests {
         assert!(calls[1].get("extra_content").is_none());
         let body = to_chat_request(&request("gpt-5", history, vec![], None));
         assert!(body["messages"][1]["tool_calls"][0].get("extra_content").is_none());
+    }
+
+    #[test]
+    fn a_failed_tool_result_says_error_once() {
+        let call = |id: &str| ContentBlock::ToolUse {
+            id: id.into(),
+            name: "Frob".into(),
+            input: json!({}),
+            cache_control: None,
+            provider: None,
+        };
+        let req = request(
+            "m",
+            vec![
+                Message::user_text("hi"),
+                Message::assistant(vec![call("t1"), call("t2")]),
+                Message::user(vec![
+                    ContentBlock::tool_result("t1", "Error: No such tool available: Frob", true),
+                    ContentBlock::tool_result("t2", "file not found", true),
+                ]),
+            ],
+            vec![],
+            None,
+        );
+        let body = to_chat_request(&req);
+        let sent: Vec<&str> = body["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|m| m["role"] == "tool")
+            .map(|m| m["content"].as_str().unwrap())
+            .collect();
+        assert_eq!(sent, ["Error: No such tool available: Frob", "Error: file not found"]);
     }
 
     fn request(model: &str, messages: Vec<Message>, tools: Vec<ToolSpec>, effort: Option<&str>) -> MessagesRequest {
