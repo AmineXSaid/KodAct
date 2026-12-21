@@ -327,11 +327,12 @@ pub async fn execute(d: &mut Driver, text: &str) -> Exec {
 }
 
 /// `n` and the word for it: "1 file", "2 files", "1,200 files".
-pub(crate) fn count(n: usize, one: &str, many: &str) -> String {
+pub fn count(n: usize, one: &str, many: &str) -> String {
     format!("{} {}", thousands(n as u64), if n == 1 { one } else { many })
 }
 
-pub(crate) fn thousands(n: u64) -> String {
+/// `1200` as `1,200`.
+pub fn thousands(n: u64) -> String {
     let s = n.to_string();
     let mut out = String::new();
     for (i, c) in s.chars().enumerate() {

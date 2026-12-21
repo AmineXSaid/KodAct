@@ -2245,3 +2245,21 @@ fn slash_skill_surfaces_loaded_skills_in_menu() {
     let mid: Vec<&str> = a.menu().into_iter().map(|c| c.name.as_str()).collect();
     assert_eq!(mid, vec!["i-have-adhd"]);
 }
+
+/// A 400-line paste filled the input box and the transcript: it stands as one line, and the
+/// prompt sent carries all of it.
+#[test]
+fn a_big_paste_is_folded_in_the_input_and_sent_whole() {
+    let mut a = app();
+    let big: String = (1..=400).map(|i| format!("line {i}\n")).collect();
+    typed(&mut a, "fix this: ");
+    a.on_term_event(Event::Paste(big.clone()));
+    typed(&mut a, " thanks");
+    assert_eq!(a.editor.text(), "fix this: [Pasted text #1 +400 lines] thanks");
+    assert_eq!(a.on_key(key(KeyCode::Enter)), vec![Action::Send(format!("fix this: {big} thanks"))]);
+    assert_eq!(texts(&a.take_pending()), ["", "❯ fix this: [Pasted text #1 +400 lines] thanks"]);
+    // A small paste stays as it is.
+    a.on_event(UiEvent::Idle);
+    a.on_term_event(Event::Paste("a\nb".into()));
+    assert_eq!(a.editor.text(), "a\nb");
+}

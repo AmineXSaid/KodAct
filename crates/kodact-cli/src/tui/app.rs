@@ -351,6 +351,8 @@ pub struct App {
     pub running: Vec<Running>,
     pub theme: Theme,
     pub editor: Editor,
+    /// Big pastes, folded in the input to `[Pasted text #N …]` and put back when sent.
+    pastes: Vec<String>,
     pub status: StatusView,
     pub busy: bool,
     pub busy_since: Option<Instant>,
@@ -535,6 +537,7 @@ impl App {
             running: vec![],
             theme,
             editor: Editor::with_history(history),
+            pastes: Vec::new(),
             status: StatusView::default(),
             busy: false,
             busy_since: None,
@@ -1189,6 +1192,7 @@ impl App {
     /// A message goes to the session: echo it and mark the session busy.
     fn start(&mut self, text: String) -> String {
         self.echo_prompt(&text);
+        let text = self.unfold_pastes(&text);
         self.busy = true;
         self.busy_since = Some(Instant::now());
         self.last_data = self.busy_since;
@@ -2885,12 +2889,46 @@ impl App {
                 if let Some(e) = self.dialog.as_mut().and_then(|d| d.typing.as_mut()) {
                     e.insert(&text);
                 } else if self.dialog.is_none() {
+                    let text = self.fold_paste(text);
                     self.editor.insert(&text);
                 }
                 vec![]
             }
             _ => vec![],
         }
+    }
+
+    /// A paste too big to read in the input box stands there as one line, `[Pasted text #1
+    /// +400 lines]`; the prompt sent carries the whole text (`unfold_pastes`).
+    fn fold_paste(&mut self, text: String) -> String {
+        const MAX_LINES: usize = 10;
+        const MAX_CHARS: usize = 1000;
+        let text = text.replace("\r\n", "\n").replace('\r', "\n");
+        let lines = text.trim_end_matches('\n').lines().count();
+        let chars = text.chars().count();
+        if lines <= MAX_LINES && chars <= MAX_CHARS {
+            return text;
+        }
+        self.pastes.push(text);
+        let n = self.pastes.len();
+        let size = if lines > 1 {
+            format!("+{} lines", kodact_core::commands::thousands(lines as u64))
+        } else {
+            format!("{} chars", kodact_core::commands::thousands(chars as u64))
+        };
+        format!("[Pasted text #{n} {size}]")
+    }
+
+    /// The prompt as sent: each folded paste put back in its place.
+    fn unfold_pastes(&self, text: &str) -> String {
+        let mut out = text.to_string();
+        for (i, paste) in self.pastes.iter().enumerate() {
+            let n = i + 1;
+            let Some(at) = out.find(&format!("[Pasted text #{n} ")) else { continue };
+            let Some(len) = out[at..].find(']') else { continue };
+            out.replace_range(at..at + len + 1, paste);
+        }
+        out
     }
 
     fn set_hint(&mut self, text: &str) {
@@ -3363,7 +3401,7 @@ impl App {
             // turn to end.
             if kodact_core::commands::immediate(&text, &kodact_core::commands::Catalog::default()) {
                 self.action = Some(text.trim().to_string());
-                return vec![Action::Send(text)];
+                return vec![Action::Send(self.unfold_pastes(&text))];
             }
             self.queued.push_back(text);
             return vec![];
@@ -3375,7 +3413,7 @@ impl App {
             self.busy = true;
             self.busy_since = Some(Instant::now());
             self.activity = format!("Running {}", text.split_whitespace().next().unwrap_or(""));
-            return vec![Action::Send(text)];
+            return vec![Action::Send(self.unfold_pastes(&text))];
         }
         if !self.pending_images.is_empty() {
             let imgs = std::mem::take(&mut self.pending_images);
