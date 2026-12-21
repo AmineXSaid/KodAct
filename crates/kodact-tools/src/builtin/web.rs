@@ -111,7 +111,7 @@ impl WebFetch {
             .header("accept", "text/markdown, text/html;q=0.9, text/plain;q=0.8, */*;q=0.5")
             .send()
             .await
-            .map_err(|e| format!("Could not fetch {url}: {}", kodact_api_error(&e)))?;
+            .map_err(|e| fetch_failure(&url, &e))?;
         let status = resp.status();
         if status.is_redirection() {
             let to = resp.headers().get("location").and_then(|v| v.to_str().ok()).unwrap_or("?");
@@ -169,6 +169,36 @@ impl WebFetch {
         self.cache.lock().unwrap().insert(url.to_string(), (Instant::now(), md.clone()));
         Ok(md)
     }
+}
+
+/// Why a request got no answer, said in words that point at the cause (the proxy, the name, the
+/// server), with the transport's own text in brackets. A network failure is not the page's: the
+/// model is told that fetching the same URL again won't help.
+fn fetch_failure(url: &reqwest::Url, e: &reqwest::Error) -> String {
+    let detail = kodact_api_error(e);
+    let host = url.host_str().unwrap_or("the host");
+    let low = detail.to_lowercase();
+    let why = if low.contains("tunnel") || low.contains("proxy") {
+        format!(
+            "the network proxy refused to connect to {host} ({detail}). The network this session \
+             runs in may not allow {host}, or the name may not exist"
+        )
+    } else if low.contains("dns error")
+        || low.contains("failed to lookup address")
+        || low.contains("name or service not known")
+        || low.contains("nodename nor servname")
+    {
+        format!("{host} wasn't found: its name didn't resolve ({detail}). Check the spelling, or the network")
+    } else if low.contains("connection refused") {
+        format!("{host} refused the connection: nothing answers on that port ({detail})")
+    } else if e.is_timeout() {
+        return format!("Could not fetch {url}: {host} didn't answer in time ({detail}).");
+    } else if low.contains("certificate") {
+        format!("{host}'s certificate couldn't be verified ({detail})")
+    } else {
+        return format!("Could not fetch {url}: {detail}");
+    };
+    format!("Could not reach {url}: {why}. This is the network, not the page: fetching it again won't help.")
 }
 
 fn kodact_api_error(e: &reqwest::Error) -> String {

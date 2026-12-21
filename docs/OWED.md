@@ -100,6 +100,7 @@ known to help until it is measured.
 | A prompt over half the model's window (piped stdin, a big paste) is saved to the spill folder; the model gets its start, its end and the path | this commit | context management / prompts that fit the window | none yet: a task needs a log bigger than half the window piped in; covered by `e2e::a_piped_input_bigger_than_half_the_window_is_saved_and_named` | `kodact-eval run` with a task that pipes a 2 MB log to `kodact -p "which worker fails most"` on a 128k-window model, before and after: before fails (the request is refused), after should pass by Grep on the saved file | no Harbor machine or API key in this session |
 | Approve a project MCP server from the session (`/mcp approve`) | Harbor run on a task with a project `.mcp.json`, compare tool-use success with main | No Harbor machine in this session |
 | PostToolUse hook warnings drawn after the result | None needed for scores (display order only); a Harbor run with a failing formatter hook would confirm the model still sees the hook feedback | No Harbor machine in this session |
+| WebFetch names a network failure (proxy, DNS, refused, certificate) and says a retry will not help | Harbor run on web tasks behind the egress proxy: count repeated fetches of an unreachable URL before and after | No Harbor machine in this session |
 
 ## Done
 

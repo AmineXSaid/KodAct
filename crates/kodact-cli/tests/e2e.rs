@@ -2656,3 +2656,35 @@ async fn print_mode_waits_for_a_slow_command_piped_in() {
     assert!(sent.contains("BUILD-FAILED-AT-LINE-9") && sent.contains("why did it fail"), "{sent}");
     assert!(String::from_utf8_lossy(&out.stderr).contains("waiting for the command piped in"));
 }
+
+/// Behind a proxy that won't connect to a host (a sandbox's egress rules, a company's), WebFetch
+/// says the proxy refused, names the host, and tells the model a retry won't help, rather than
+/// the transport's bare "tunnel error: unsuccessful".
+#[tokio::test]
+async fn a_fetch_the_proxy_refuses_says_so() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let proxy = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let proxy_url = format!("http://{}", proxy.local_addr().unwrap());
+    tokio::spawn(async move {
+        while let Ok((mut s, _)) = proxy.accept().await {
+            let mut buf = [0u8; 1024];
+            let _ = s.read(&mut buf).await;
+            let _ = s.write_all(b"HTTP/1.1 403 Forbidden\r\ncontent-length: 0\r\n\r\n").await;
+        }
+    });
+    let e = env();
+    let api = MockApi::start(vec![
+        MockTurn::tool("WebFetch", json!({"url": "https://docs.example.invalid/api", "prompt": "the endpoints"})),
+        MockTurn::text("unreachable"),
+    ])
+    .await;
+    let mut c =
+        command(&kodact_bin(), &e.cwd, &e.home, &api.url, &["-p", "read the docs", "--allowedTools", "WebFetch"]);
+    c.env("HTTPS_PROXY", &proxy_url).env("https_proxy", &proxy_url);
+    let out = tokio::time::timeout(Duration::from_secs(30), c.output()).await.unwrap().unwrap();
+    assert_eq!(out.status.code(), Some(0), "{}", String::from_utf8_lossy(&out.stderr));
+    let reqs = api.requests();
+    let result = reqs.last().unwrap()["messages"].to_string();
+    assert!(result.contains("the network proxy refused to connect to docs.example.invalid"), "{result}");
+    assert!(result.contains("fetching it again won't help"), "{result}");
+}
