@@ -1195,7 +1195,20 @@ impl Driver {
         )
         .await;
         let (code, output) = match run {
-            Ok(r) if r.interrupted => return (self.engine.local_result("Interrupted.", true), false),
+            // What it printed before the stop is kept: it is often why it was stopped.
+            Ok(r) if r.interrupted => {
+                let mut so_far = r.stdout;
+                if !r.stderr.trim().is_empty() {
+                    if !so_far.is_empty() && !so_far.ends_with('\n') {
+                        so_far.push('\n');
+                    }
+                    so_far.push_str(&r.stderr);
+                }
+                let so_far = kodact_tools::truncate_middle(so_far.trim_end(), SHELL_OUTPUT_CHARS);
+                let text =
+                    if so_far.is_empty() { "Interrupted.".to_string() } else { format!("{so_far}\nInterrupted.") };
+                return (self.engine.local_result(text, true), false);
+            }
             Ok(r) => {
                 let mut text = r.stdout;
                 if !r.stderr.trim().is_empty() {

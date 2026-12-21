@@ -2529,3 +2529,20 @@ async fn compact_says_the_size_it_had_with_thousands_marked() {
     let n = out.split("about ").nth(1).and_then(|s| s.split(" tokens before").next()).unwrap_or_default().to_string();
     assert!(out.starts_with("Compacted the conversation") && n.starts_with("12,3"), "{out}");
 }
+
+/// A `!command` stopped with Esc keeps what it printed so far: it is often why it was stopped.
+#[tokio::test]
+async fn an_interrupted_shell_command_keeps_its_output_so_far() {
+    let mut t = driver();
+    let h = t.d.engine.handle();
+    tokio::spawn(async move {
+        tokio::time::sleep(std::time::Duration::from_millis(800)).await;
+        h.interrupt();
+    });
+    t.d.surface = Surface::Tui;
+    let r = run(&mut t.d, "!echo step 1; echo warn 1 >&2; sleep 20; echo never").await;
+    let text = r.result.unwrap_or_default();
+    assert!(r.is_error, "{text}");
+    assert!(text.contains("step 1") && text.contains("warn 1") && text.ends_with("Interrupted."), "{text}");
+    assert!(!text.contains("never"), "{text}");
+}
