@@ -2236,6 +2236,49 @@ mod tests {
     }
 
     #[test]
+    fn a_command_a_hook_blocked_is_shown_as_blocked_with_its_reason() {
+        use kodact_types::ContentBlock;
+        let mut a = app(false);
+        a.look = crate::tui::look::Look::Frame;
+        a.on_event(UiEvent::Engine(kodact_engine::EngineEvent::Assistant {
+            message: kodact_types::ApiMessage {
+                id: "m".into(),
+                kind: "message".into(),
+                role: kodact_types::Role::Assistant,
+                model: "m".into(),
+                content: vec![ContentBlock::ToolUse {
+                    id: "t".into(),
+                    name: "Bash".into(),
+                    input: json!({"command": "git push origin main"}),
+                    cache_control: None,
+                    provider: None,
+                }],
+                stop_reason: Some(kodact_types::StopReason::ToolUse),
+                stop_sequence: None,
+                usage: Default::default(),
+            },
+            uuid: "u".into(),
+            parent_tool_use_id: None,
+        }));
+        // The very text the engine sends the model when a PreToolUse hook says no.
+        let note = kodact_engine::hook_block_text("Bash", "Pushing is done by CI, not by hand.");
+        a.on_event(UiEvent::Engine(kodact_engine::EngineEvent::User {
+            message: kodact_types::Message::user(vec![ContentBlock::tool_result("t".to_string(), note, true)]),
+            uuid: "r".into(),
+            tool_use_result: None,
+            is_meta: false,
+            parent_tool_use_id: None,
+        }));
+        let text = a.take_pending().iter().map(crate::tui::text::plain).collect::<Vec<_>>().join("\n");
+        assert!(text.contains("✗ Blocked git push origin main"), "{text}");
+        assert!(text.contains("└ A hook stopped it; nothing was run: Pushing is done by CI, not by hand."), "{text}");
+        assert!(
+            !text.contains("Ran git") && !text.contains("failed") && !text.contains("Don't run it again"),
+            "{text}"
+        );
+    }
+
+    #[test]
     fn a_destructive_command_starts_on_deny_and_needs_y() {
         let mut a = app(false);
         a.look = crate::tui::look::Look::Frame;

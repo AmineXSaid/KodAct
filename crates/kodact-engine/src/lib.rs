@@ -42,6 +42,7 @@ pub use events::{
     DenyPrompter, EngineEvent, EventSink, ForwardSink, NoticeLevel, NullSink, PermissionAnswer, PermissionPrompt,
     PermissionPrompter, SerializedPrompter, VecSink,
 };
+pub use exec::{hook_block_reason, hook_block_text};
 pub use lsp::{LspConfig, ServerSpec};
 pub use named::OverLimit;
 pub use nudges::NudgeConfig;

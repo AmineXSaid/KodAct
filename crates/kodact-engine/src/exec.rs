@@ -95,7 +95,7 @@ pub(crate) async fn run_tools(
 /// What the model reads when a PreToolUse hook blocks a call. A hook is the person's rule set down
 /// ahead of time, so it carries the same "don't reach it another way" as their "no" at a prompt:
 /// a bare reason left the model free to get the blocked result with another command.
-pub(crate) fn hook_block_text(name: &str, reason: &str) -> String {
+pub fn hook_block_text(name: &str, reason: &str) -> String {
     let reason = reason.trim();
     let reason = if reason.is_empty() { "no reason given".to_string() } else { reason.to_string() };
     format!(
@@ -103,6 +103,14 @@ pub(crate) fn hook_block_text(name: &str, reason: &str) -> String {
          The hook stands for the user's rule. Don't run it again or reach the same result another way \
          (another command, shell or tool); leave it undone and say in your answer what was blocked."
     )
+}
+
+/// A hook's reason, from a result [`hook_block_text`] wrote; `None` for any other result. A
+/// screen shows the call as blocked, with the reason, and not the note meant for the model.
+pub fn hook_block_reason(text: &str) -> Option<&str> {
+    let rest = text.strip_prefix("A PreToolUse hook blocked this ")?;
+    let (_, reason) = rest.split_once("; nothing was run. The hook's reason: ")?;
+    Some(reason.split("\nThe hook stands for the user's rule.").next().unwrap_or(reason).trim())
 }
 
 fn denial(name: &str, id: &str, input: &Value) -> Option<PermissionDenial> {

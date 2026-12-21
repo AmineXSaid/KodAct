@@ -873,11 +873,11 @@ impl App {
 
     /// A call the person refused: what it would have done, and that it didn't run.
     /// `✗ Denied rm -rf ./*` / `└ You said no; nothing was run.`
-    fn commit_denied(&mut self, r: &Running) {
+    fn commit_denied(&mut self, r: &Running, verb: &str, why: &str) {
         self.gap();
         let t = self.theme;
         let what = summarize(&r.name, &r.input);
-        let mut spans = vec![Span::styled("✗ ", t.warning()), Span::styled("Denied", t.warning())];
+        let mut spans = vec![Span::styled("✗ ", t.warning()), Span::styled(verb.to_string(), t.warning())];
         if !matches!(r.name.as_str(), "Bash" | "BashOutput") {
             spans.push(Span::raw(format!(" {}", tool_display_name(&r.name))));
         }
@@ -885,10 +885,8 @@ impl App {
             spans.push(Span::raw(format!(" {what}")));
         }
         self.pending.push(Line::from(spans));
-        self.pending.push(Line::from(vec![
-            Span::styled(RESULT_MARK, t.subtle()),
-            Span::styled("You said no; nothing was run.", t.subtle()),
-        ]));
+        self.pending
+            .push(Line::from(vec![Span::styled(RESULT_MARK, t.subtle()), Span::styled(why.to_string(), t.subtle())]));
     }
 
     /// A tool call's header into scrollback, its dot in the colour of how it ended.
@@ -1444,7 +1442,22 @@ impl App {
                         if self.denied.remove(tool_use_id) {
                             if let Some(i) = self.running.iter().position(|r| r.id == *tool_use_id) {
                                 let r = self.running.remove(i);
-                                self.commit_denied(&r);
+                                self.commit_denied(&r, "Denied", "You said no; nothing was run.");
+                            }
+                            continue;
+                        }
+                        // Blocked by a hook: the same, with the hook's reason in place of the
+                        // note that tells the model not to try again.
+                        if let Some(reason) =
+                            failed.then(|| content.to_text()).as_deref().and_then(kodact_engine::hook_block_reason)
+                        {
+                            if let Some(i) = self.running.iter().position(|r| r.id == *tool_use_id) {
+                                let r = self.running.remove(i);
+                                self.commit_denied(
+                                    &r,
+                                    "Blocked",
+                                    &format!("A hook stopped it; nothing was run: {reason}"),
+                                );
                             }
                             continue;
                         }
