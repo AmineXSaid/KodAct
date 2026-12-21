@@ -111,7 +111,7 @@ impl WebFetch {
             .header("accept", "text/markdown, text/html;q=0.9, text/plain;q=0.8, */*;q=0.5")
             .send()
             .await
-            .map_err(|e| fetch_failure(&url, &e))?;
+            .map_err(|e| fetch_failure(url, &e))?;
         let status = resp.status();
         if status.is_redirection() {
             let to = resp.headers().get("location").and_then(|v| v.to_str().ok()).unwrap_or("?");

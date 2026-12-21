@@ -269,7 +269,7 @@ mod tests {
         let p = LimitedProvider::new(inner.clone(), limiter.clone(), Some(notify));
         let req: MessagesRequest =
             serde_json::from_value(serde_json::json!({"model": "m", "max_tokens": 10, "messages": []})).unwrap();
-        let e = crate::complete(&p, req, &CancellationToken::new()).await.err().expect("the 429 is handed back");
+        let e = crate::complete(&p, req, &CancellationToken::new()).await.expect_err("the 429 is handed back");
         assert!(matches!(e, ApiError::Http { status: 429, .. }), "{e:?}");
         assert_eq!(inner.requests().len(), 1, "sent once");
         assert_eq!(limiter.limit(), 1, "halved from what was in use");
