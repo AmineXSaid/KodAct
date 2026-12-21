@@ -588,7 +588,7 @@ fn doctor_checks_mcp_programs_the_state_dir_and_memory() {
     assert_eq!(code, 3, "{out}");
     let line = |name: &str| out.lines().find(|l| l.contains(&format!(" {name} "))).unwrap_or("").to_string();
     assert!(line("mcp").contains("FAIL") && line("mcp").contains("no-such-mcp-server-xyz"), "{out}");
-    assert!(line("memory").contains("1 file(s)"), "{out}");
+    assert!(line("memory").contains("1 file, about"), "{out}");
     std::fs::write(&local, r#"{"mcpServers": {"notes": {"command": "sh"}}}"#).unwrap();
     let (code, out, _) = run(kodact(&e, &["doctor"]).env("KODACT_API_KEY", "x"));
     assert_eq!(code, 0, "{out}");

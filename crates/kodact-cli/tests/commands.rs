@@ -69,7 +69,7 @@ async fn info_commands_answer_locally() {
     let (code, out, _) = run(&["-p", "/status"]).await;
     assert_eq!(code, 0);
     for want in
-        ["KodAct ", "Session:", "Directory:", "Model:", "Permissions:    default mode", "Memory:         1 file(s)"]
+        ["KodAct ", "Session:", "Directory:", "Model:", "Permissions:    default mode", "Memory:         1 file"]
     {
         assert!(out.contains(want), "/status lacks {want:?}:\n{out}");
     }
