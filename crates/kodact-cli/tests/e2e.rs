@@ -1030,13 +1030,13 @@ async fn a_run_cut_at_max_turns_says_so_in_text() {
 #[tokio::test]
 async fn a_script_is_told_how_long_retries_can_go_on() {
     let e = env();
-    // The client's own quick retries come first: four failures reach the engine as one.
+    // Retries are the engine's alone: the first failure is told with the attempt count.
     let failing = |n: usize| {
         let mut turns: Vec<MockTurn> = (0..n).map(|_| MockTurn::http_error(500, "api_error")).collect();
         turns.push(MockTurn::text("after retry"));
         turns
     };
-    let api = MockApi::start(failing(4)).await;
+    let api = MockApi::start(failing(1)).await;
     let mut c = command(&kodact_bin(), &e.cwd, &e.home, &api.url, &["-p", "hi"]);
     c.env_remove("KODACT_MAX_RETRIES").stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
     let out = tokio::time::timeout(Duration::from_secs(60), c.output()).await.unwrap().unwrap();
@@ -1047,7 +1047,7 @@ async fn a_script_is_told_how_long_retries_can_go_on() {
     assert!(err.contains("--max-time or KODACT_MAX_RETRIES=<n> stops them sooner"), "how to stop sooner: {err}");
 
     // Bounded by the person, the count follows their bound and nothing more is said.
-    let api = MockApi::start(failing(4)).await;
+    let api = MockApi::start(failing(1)).await;
     let mut c = command(&kodact_bin(), &e.cwd, &e.home, &api.url, &["-p", "hi"]);
     c.env("KODACT_MAX_RETRIES", "2").stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
     let out = tokio::time::timeout(Duration::from_secs(60), c.output()).await.unwrap().unwrap();
