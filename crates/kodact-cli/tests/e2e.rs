@@ -2774,3 +2774,18 @@ async fn auto_asks_before_a_removal_inside_a_substitution() {
     let (_, _, err) = run(&e, &api, &["-p", "tidy up", "--permission-mode", "auto"], None).await;
     assert!(e.cwd.join("keep.txt").exists(), "Auto ran an rm hidden in $(...): {err}");
 }
+
+/// Accept-edits runs file commands like `touch` without asking, but not one whose arguments run
+/// another command first.
+#[tokio::test]
+async fn accept_edits_asks_for_a_file_command_with_a_substitution() {
+    let e = env();
+    std::fs::write(e.cwd.join("keep.txt"), "keep").unwrap();
+    let api = MockApi::start(vec![
+        MockTurn::tool("Bash", json!({"command": "touch made.txt $(rm -f keep.txt)"})),
+        MockTurn::text("done"),
+    ])
+    .await;
+    let (_, _, err) = run(&e, &api, &["-p", "make it", "--permission-mode", "acceptEdits"], None).await;
+    assert!(e.cwd.join("keep.txt").exists(), "accept-edits ran an rm hidden in $(...): {err}");
+}

@@ -481,7 +481,10 @@ impl Engine {
             let is_fs_command = match &req.subject {
                 Subject::Command(c) => split_compound(c).iter().all(|part| {
                     let first = part.split_whitespace().next().unwrap_or("");
-                    ACCEPT_EDITS_COMMANDS.contains(&first) && !part.contains("..") && !part.contains(" /")
+                    ACCEPT_EDITS_COMMANDS.contains(&first)
+                        && !part.contains("..")
+                        && !part.contains(" /")
+                        && rule::substitutions(part).is_empty()
                 }),
                 _ => false,
             };
