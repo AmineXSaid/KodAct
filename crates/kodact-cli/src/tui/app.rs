@@ -874,10 +874,17 @@ impl App {
     /// A call the person refused: what it would have done, and that it didn't run.
     /// `✗ Denied rm -rf ./*` / `└ You said no; nothing was run.`
     fn commit_denied(&mut self, r: &Running, verb: &str, why: &str) {
+        let style = self.theme.warning();
+        self.commit_aside(r, "✗ ", verb, style, why);
+    }
+
+    /// A call that didn't run the usual way (refused, blocked, started in the background): a
+    /// mark, what it was, and one line saying what happened, in place of a result box.
+    fn commit_aside(&mut self, r: &Running, mark: &str, verb: &str, style: Style, why: &str) {
         self.gap();
         let t = self.theme;
         let what = summarize(&r.name, &r.input);
-        let mut spans = vec![Span::styled("✗ ", t.warning()), Span::styled(verb.to_string(), t.warning())];
+        let mut spans = vec![Span::styled(mark.to_string(), style), Span::styled(verb.to_string(), style)];
         if !matches!(r.name.as_str(), "Bash" | "BashOutput") {
             spans.push(Span::raw(format!(" {}", tool_display_name(&r.name))));
         }
@@ -1458,6 +1465,22 @@ impl App {
                                     "Blocked",
                                     &format!("A hook stopped it; nothing was run: {reason}"),
                                 );
+                            }
+                            continue;
+                        }
+                        // Started in the background: still running, so no exit code and no output yet.
+                        if let Some(task) = tool_use_result
+                            .as_ref()
+                            .and_then(|v| v["backgroundTaskId"].as_str())
+                            .filter(|_| !failed && tool == "Bash")
+                        {
+                            if let Some(i) = self.running.iter().position(|r| r.id == *tool_use_id) {
+                                let r = self.running.remove(i);
+                                let why = format!(
+                                    "Running in the background as {task}: /tasks shows it, /tasks stop {task} ends it."
+                                );
+                                let style = self.theme.info();
+                                self.commit_aside(&r, "◇ ", "Started", style, &why);
                             }
                             continue;
                         }

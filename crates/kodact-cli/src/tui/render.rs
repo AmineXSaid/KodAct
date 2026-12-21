@@ -2290,6 +2290,59 @@ mod tests {
     }
 
     #[test]
+    fn a_command_started_in_the_background_is_shown_as_started_not_as_done() {
+        use kodact_tools::Tool;
+        use kodact_types::ContentBlock;
+        let mut a = app(false);
+        a.look = crate::tui::look::Look::Frame;
+        let input = json!({"command": "sleep 5; echo serving", "run_in_background": true});
+        a.on_event(UiEvent::Engine(kodact_engine::EngineEvent::Assistant {
+            message: kodact_types::ApiMessage {
+                id: "m".into(),
+                kind: "message".into(),
+                role: kodact_types::Role::Assistant,
+                model: "m".into(),
+                content: vec![ContentBlock::ToolUse {
+                    id: "t".into(),
+                    name: "Bash".into(),
+                    input: input.clone(),
+                    cache_control: None,
+                    provider: None,
+                }],
+                stop_reason: Some(kodact_types::StopReason::ToolUse),
+                stop_sequence: None,
+                usage: Default::default(),
+            },
+            uuid: "u".into(),
+            parent_tool_use_id: None,
+        }));
+        // The real Bash tool starts it, and its result is what the engine passes on.
+        let d = tempfile::tempdir().unwrap();
+        let ctx = kodact_tools::ToolContext::new(d.path());
+        let out =
+            tokio::runtime::Runtime::new().unwrap().block_on(kodact_tools::builtin::Bash::default().call(input, &ctx));
+        let structured = out.structured.clone();
+        a.on_event(UiEvent::Engine(kodact_engine::EngineEvent::User {
+            message: kodact_types::Message::user(vec![ContentBlock::tool_result(
+                "t".to_string(),
+                out.content.to_text(),
+                out.is_error,
+            )]),
+            uuid: "r".into(),
+            tool_use_result: structured,
+            is_meta: false,
+            parent_tool_use_id: None,
+        }));
+        let text = a.take_pending().iter().map(crate::tui::text::plain).collect::<Vec<_>>().join("\n");
+        assert!(text.contains("◇ Started sleep 5; echo serving"), "{text}");
+        assert!(
+            text.contains("└ Running in the background as bash_1: /tasks shows it, /tasks stop bash_1 ends it."),
+            "{text}"
+        );
+        assert!(!text.contains("exit 0") && !text.contains("BashOutput") && !text.contains("Ran sleep"), "{text}");
+    }
+
+    #[test]
     fn a_command_a_hook_blocked_is_shown_as_blocked_with_its_reason() {
         use kodact_types::ContentBlock;
         let mut a = app(false);
