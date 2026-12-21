@@ -1052,6 +1052,17 @@ fn adopt_forgecli_env() {
 }
 
 /// Usage error for a flag kodact doesn't have, naming the one it was likely meant to be.
+/// A bare `--resume` at the terminal: the conversations to choose from (`/resume`'s picker), in
+/// place of the latest one, which is what `--continue` is for. A script (`-p`) can't choose, so
+/// there it still resumes the latest.
+fn pick_to_resume(prompt: Option<String>, mut opts: Opts) -> (Option<String>, Opts) {
+    if opts.resume.as_deref() == Some("") && !opts.continue_ && prompt.is_none() {
+        opts.resume = None;
+        return (Some("/resume".into()), opts);
+    }
+    (prompt, opts)
+}
+
 fn unknown_flag_exit((flag, near): (String, Option<String>)) -> ! {
     let msg = match near {
         Some(near) => format!("unexpected argument '{flag}' found\n\n  tip: a similar argument exists: '{near}'"),
@@ -1123,7 +1134,8 @@ fn main() {
                         "For scripts and pipes use print mode: kodact -p \"<prompt>\", or: echo \"<prompt>\" | kodact -p",
                     ))
                 } else if use_tui(&cli.opts, t) {
-                    tui::run(cli.prompt, cli.opts).await
+                    let (prompt, opts) = pick_to_resume(cli.prompt, cli.opts);
+                    tui::run(prompt, opts).await
                 } else {
                     repl::run(cli.prompt, cli.opts).await
                 }

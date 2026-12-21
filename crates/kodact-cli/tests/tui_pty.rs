@@ -413,3 +413,39 @@ async fn a_startup_warning_reads_as_one_sentence_wrapped_once() {
         assert_eq!(indent(r), first, "a row out of line with the text:\n{}", rows[..=end].join("\n"));
     }
 }
+
+/// A bare `--resume` at the terminal lists the conversations to choose from, as `/resume` does;
+/// it used to open the latest one, which is `--continue`'s job (use case r10, 2026-12-20).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_bare_resume_lists_the_conversations_to_choose_from() {
+    let d = dirs();
+    let api =
+        MockApi::start(vec![MockTurn::text("answer to the older task"), MockTurn::text("answer to the newer task")])
+            .await;
+    for prompt in ["the older task", "the newer task"] {
+        let out = std::process::Command::new(kodact_bin())
+            .args(["-p", prompt])
+            .current_dir(&d.cwd)
+            .env_clear()
+            .env("PATH", std::env::var("PATH").unwrap_or_default())
+            .env("HOME", &d.home)
+            .env("KODACT_HOME", d.home.join(".kodact"))
+            .env("KODACT_BASE_URL", &api.url)
+            .env("KODACT_API_KEY", "test-key")
+            .env("KODACT_MAX_RETRIES", "0")
+            .stdin(std::process::Stdio::null())
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        // Sessions are listed newest first by their time; keep the two apart.
+        std::thread::sleep(Duration::from_millis(1100));
+    }
+    let mut tui = Pty::spawn(&kodact_bin(), &d.cwd, &d.home, &api.url, &["--resume"], 100, 30);
+    let screen = tui.wait_for("Resume a conversation", WAIT).unwrap_or_else(|s| panic!("no picker:\n{s}"));
+    assert!(screen.contains("the older task") && screen.contains("the newer task"), "{screen}");
+    tui.keys("older");
+    tui.wait_for("1. the older task", WAIT).unwrap_or_else(|s| panic!("not filtered:\n{s}"));
+    tui.keys("\r");
+    let screen = tui.wait_for("answer to the older task", WAIT).unwrap_or_else(|s| panic!("not resumed:\n{s}"));
+    assert!(!screen.contains("answer to the newer task"), "{screen}");
+}
