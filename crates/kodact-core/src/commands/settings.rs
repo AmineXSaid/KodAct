@@ -153,6 +153,23 @@ fn apply_model(d: &mut Driver, id: &str) -> Result<Vec<String>, String> {
     Ok(notes)
 }
 
+/// The listed model a mistyped id most likely meant: the nearest by spelling, when it is
+/// close for the id's length (one letter in four) and no other is as close.
+fn closest_model(listed: &[String], id: &str) -> Option<String> {
+    let reach = (id.chars().count() / 4).max(1);
+    let mut best: Vec<(usize, &String)> = listed
+        .iter()
+        .map(|m| (super::edit_distance(&id.to_lowercase(), &m.to_lowercase()), m))
+        .filter(|(d, _)| *d <= reach)
+        .collect();
+    best.sort();
+    match best.as_slice() {
+        [(_, m)] => Some(m.to_string()),
+        [(d0, m), (d1, _), ..] if d0 < d1 => Some(m.to_string()),
+        _ => None,
+    }
+}
+
 pub(super) async fn model(d: &mut Driver, args: &str) -> Exec {
     if args.is_empty() {
         let failure = d.load_models().await;
@@ -164,10 +181,9 @@ pub(super) async fn model(d: &mut Driver, args: &str) -> Exec {
         return err(format!("A model id is one word, without spaces: \"{args}\" isn't one. /model lists the models."));
     }
     let id = kodact_api::resolve_model(args);
-    // As a session does at start: give the endpoint a moment to list the model's window.
-    if kodact_api::models::window_unknown(&id) {
-        let _ = tokio::time::timeout(crate::LISTED_WINDOW_WAIT, d.load_models()).await;
-    }
+    // As a session does at start: give the endpoint a moment to list its models (and the
+    // model's window), so a mistyped id is caught before it is saved.
+    let _ = tokio::time::timeout(crate::LISTED_WINDOW_WAIT, d.load_models()).await;
     let mut notes = match apply_model(d, &id) {
         Ok(n) => n,
         Err(e) => return err(e),
@@ -183,9 +199,15 @@ pub(super) async fn model(d: &mut Driver, args: &str) -> Exec {
         format!("{} window", window_label(kodact_api::models::model_info_or_default(&id).context_window))
     };
     // Still switched: a gateway may serve names it doesn't list. But say so before the
-    // first request fails.
+    // first request fails, and keep it out of the saved default: a typo saved there made
+    // every later session fail at its first request.
     if d.endpoint_lists(&id) == Some(false) {
-        notes.push(format!("Your endpoint doesn't list {id}; if requests fail, /model shows the ones it does."));
+        let guess = closest_model(d.models.as_deref().unwrap_or_default(), &id);
+        let guess = guess.map(|m| format!(" Did you mean {m}?")).unwrap_or_default();
+        notes.push(format!(
+            "Your endpoint doesn't list {id}, so it's for this session only, not saved as default.{guess} /model shows the ones it lists."
+        ));
+        return ok(join(&[format!("Model: {id} · {window}."), notes.join(" ")]));
     }
     let saved = save_default(d, Scope::User, &["model"], Some(json!(args)));
     // Short enough for a toast: the full path is in /config.

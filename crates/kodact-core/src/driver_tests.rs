@@ -118,9 +118,20 @@ async fn model_refuses_words_and_says_when_the_endpoint_does_not_list_the_id() {
     t.d.accept_models(Some(Ok(vec!["served-a".into(), "served-b".into()])));
     let out = local(&mut t.d, "/model served-b").await;
     assert!(out.contains("Model: served-b ·") && !out.contains("doesn't list"), "{out}");
+    // In a session that saves defaults: the listed one is saved, a typo isn't, and the
+    // listed id it most likely meant is named.
+    let user = t._dir.path().join("home/settings.json");
+    t.d.surface = Surface::Repl;
+    t.d.info.user_settings = user.clone();
+    local(&mut t.d, "/model served-a").await;
     let out = local(&mut t.d, "/model servd-b").await;
     assert!(out.contains("Model: servd-b ·") && out.contains("Your endpoint doesn't list servd-b"), "{out}");
+    assert!(out.contains("not saved as default. Did you mean served-b?") && !out.contains("(saved"), "{out}");
     assert_eq!(t.d.engine.handle().model(), "servd-b", "a gateway may serve what it doesn't list");
+    assert_eq!(read_json(&user)["model"], "served-a", "the next session starts on a listed model");
+    // Nothing close: no guess.
+    let out = local(&mut t.d, "/model llama-70b").await;
+    assert!(out.contains("not saved as default.") && !out.contains("Did you mean"), "{out}");
 }
 
 #[tokio::test]

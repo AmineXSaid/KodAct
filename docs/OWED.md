@@ -89,6 +89,7 @@ known to help until it is measured.
 | A stream payload that is not JSON is named by its first 60 characters ("…; the stream sent {\"choices\":…"), not echoed whole | this commit | failure recovery / errors a person can read | none: error text only; covered by `openai::gemini_tests::a_payload_that_is_not_json_is_named_by_its_start` | none owed: nothing a model run measures | — |
 | In a picker, a digit no row contains picks that numbered row (the `/rewind` actions); one a row contains still filters | this commit | tool design / numbered rows answer to their numbers | none: TUI keys only; covered by `tui::app::tests::pickers_filter_and_run_command_text` | none owed: nothing a model run measures | — |
 | A paste over 10 lines or 1,000 characters stands in the input and the transcript as `[Pasted text #1 +400 lines]`; the prompt sent carries all of it | this commit | context management / a big paste leaves the input readable | none: TUI input only; covered by `tui::app::tests::a_big_paste_is_folded_in_the_input_and_sent_whole` | none owed: the model gets the same text as before | — |
+| `/model <id>` the endpoint doesn't list switches for the session only: not saved as default, and names the listed id it most likely meant | this commit | failure recovery / a typo never breaks the next session | none: the endpoint's list is a mock; covered by `driver_tests::model_refuses_words_and_says_when_the_endpoint_does_not_list_the_id` | none owed: no model behaviour changes | — |
 
 ## Done
 

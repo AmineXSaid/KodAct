@@ -127,7 +127,7 @@ pub struct Driver {
     /// Background subtasks: running, or finished and not yet handed back.
     pub subtasks: crate::subtask::Subtasks,
     /// The models the endpoint lists, once asked (`/model`); empty when it lists none.
-    models: Option<Vec<String>>,
+    pub(crate) models: Option<Vec<String>>,
     /// When the last listing failed: it isn't asked again for a while, so a
     /// slow or broken endpoint doesn't hold up every `/model`.
     models_failed: Option<Instant>,
