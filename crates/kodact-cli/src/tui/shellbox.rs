@@ -123,7 +123,12 @@ impl Styles {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum State {
     Running,
-    Ended { code: Option<i64>, failed: bool },
+    Ended {
+        code: Option<i64>,
+        failed: bool,
+    },
+    /// Stopped by the user before it ended.
+    Stopped,
 }
 
 /// A command's result text, split into its exit code and its output: the engine
@@ -149,8 +154,12 @@ pub fn placeholder(t: &Theme, command: &str, output: &str, state: State) -> Line
     let (code, failed, running) = match state {
         State::Running => (None, false, true),
         State::Ended { code, failed } => (code, failed, false),
+        State::Stopped => (None, false, false),
     };
-    let body = json!({ "command": command, "output": output, "code": code, "failed": failed, "running": running });
+    let stopped = state == State::Stopped;
+    // A stopped command's result is only the note that it was stopped: the foot says so.
+    let output = if stopped { "" } else { output };
+    let body = json!({ "command": command, "output": output, "code": code, "failed": failed, "running": running, "stopped": stopped });
     spans.push(Span::raw(body.to_string()));
     Line::from(spans)
 }
@@ -179,6 +188,8 @@ pub fn lay_out_mode(l: &Line<'static>, width: u16, verbose: bool) -> Vec<Line<'s
     let output = v["output"].as_str().unwrap_or("");
     let state = if v["running"].as_bool() == Some(true) {
         State::Running
+    } else if v["stopped"].as_bool() == Some(true) {
+        State::Stopped
     } else {
         State::Ended { code: v["code"].as_i64(), failed: v["failed"].as_bool() == Some(true) }
     };
@@ -308,6 +319,10 @@ fn rows(st: &Styles, command: &str, output: &str, state: State, width: usize, ve
         State::Running => {
             push(&mut foot, "running", st.running);
             "esc stops it"
+        }
+        State::Stopped => {
+            push(&mut foot, " stopped ", st.quiet.add_modifier(Modifier::REVERSED));
+            ""
         }
         State::Ended { code, failed } => {
             let badge = match code {

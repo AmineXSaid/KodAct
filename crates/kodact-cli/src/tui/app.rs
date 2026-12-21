@@ -353,6 +353,8 @@ pub struct App {
     pub editor: Editor,
     /// Big pastes, folded in the input to `[Pasted text #N …]` and put back when sent.
     pastes: Vec<String>,
+    /// A conversation is being drawn again (a resume, a rewind): its calls' times aren't known.
+    replaying: bool,
     pub status: StatusView,
     pub busy: bool,
     pub busy_since: Option<Instant>,
@@ -538,6 +540,7 @@ impl App {
             theme,
             editor: Editor::with_history(history),
             pastes: Vec::new(),
+            replaying: false,
             status: StatusView::default(),
             busy: false,
             busy_since: None,
@@ -949,8 +952,9 @@ impl App {
             line.spans.extend(model_badge(&t, &ran));
         }
         // A command keeps how long it ran, in brackets; its box below holds the command itself.
+        // Drawn again from a saved conversation, how long it ran isn't known: no time is shown.
         let boxed = shell_box(self.look, &r.name, &r.input).is_some();
-        if boxed {
+        if boxed && !self.replaying {
             line.spans.push(Span::styled(format!("  [ {} ]", seconds(r.since.elapsed())), t.subtle()));
         }
         // Then how it ended, unless it went well: `[ failed ]`, `[ stopped ]`, never colour alone.
@@ -1134,6 +1138,7 @@ impl App {
         self.reset = Some(recent);
         // Tool calls show in a replay even in focus mode, which is for the work under way.
         let focus = std::mem::take(&mut self.focus);
+        self.replaying = true;
         for m in replay {
             if m.role == Role::User {
                 let said: Vec<&str> = m.content.iter().filter_map(ContentBlock::as_text).collect();
@@ -1173,6 +1178,7 @@ impl App {
         for r in std::mem::take(&mut self.running) {
             self.commit_tool(r, ToolEnd::Stopped);
         }
+        self.replaying = false;
         self.focus = focus;
         self.activity.clear();
         if let Some(text) = echo {
@@ -1491,9 +1497,16 @@ impl App {
                             }
                             continue;
                         }
+                        // Stopped by the user (Esc, Ctrl+C): stopped, not failed.
+                        let stopped = failed && content.to_text().trim() == kodact_tools::INTERRUPTED;
                         if let Some(i) = self.running.iter().position(|r| r.id == *tool_use_id) {
                             let r = self.running.remove(i);
-                            self.commit_tool(r, if failed { ToolEnd::Failed } else { ToolEnd::Done });
+                            let end = match (stopped, failed) {
+                                (true, _) => ToolEnd::Stopped,
+                                (_, true) => ToolEnd::Failed,
+                                _ => ToolEnd::Done,
+                            };
+                            self.commit_tool(r, end);
                         }
                         // A shell command: its command and output in one box, laid out at the
                         // width of the moment.
@@ -1505,7 +1518,11 @@ impl App {
                             if super::shellbox::is_collapsible(&output) {
                                 self.has_collapsible = true;
                             }
-                            let state = super::shellbox::State::Ended { code, failed };
+                            let state = if stopped {
+                                super::shellbox::State::Stopped
+                            } else {
+                                super::shellbox::State::Ended { code, failed }
+                            };
                             vec![super::shellbox::placeholder(&self.theme, &cmd, &output, state)]
                         } else {
                             let is_collapsible_diff = matches!(tool.as_str(), "Edit" | "MultiEdit" | "Write")

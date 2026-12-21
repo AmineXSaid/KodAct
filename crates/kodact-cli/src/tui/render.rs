@@ -2289,6 +2289,68 @@ mod tests {
         assert!(!text.contains("Ran rm") && !text.contains("failed") && !text.contains("Don't run it again"), "{text}");
     }
 
+    /// A command stopped with Ctrl+C read "✗ Ran sleep [ failed ]" over a box saying "Interrupted
+    /// by user" and "failed"; drawn again after `--continue` it had run for "0.0s".
+    #[test]
+    fn a_command_the_user_stopped_reads_as_stopped_and_a_replay_claims_no_time() {
+        use kodact_types::ContentBlock;
+        let mut a = app(false);
+        a.look = crate::tui::look::Look::Frame;
+        let call = ContentBlock::ToolUse {
+            id: "t".into(),
+            name: "Bash".into(),
+            input: json!({ "command": "sleep 30; echo built" }),
+            cache_control: None,
+            provider: None,
+        };
+        let result = ContentBlock::tool_result("t".to_string(), kodact_tools::INTERRUPTED.to_string(), true);
+        a.on_event(UiEvent::Engine(kodact_engine::EngineEvent::Assistant {
+            message: kodact_types::ApiMessage {
+                id: "m".into(),
+                kind: "message".into(),
+                role: kodact_types::Role::Assistant,
+                model: "m".into(),
+                content: vec![call.clone()],
+                stop_reason: Some(kodact_types::StopReason::ToolUse),
+                stop_sequence: None,
+                usage: Default::default(),
+            },
+            uuid: "u".into(),
+            parent_tool_use_id: None,
+        }));
+        a.on_event(UiEvent::Engine(kodact_engine::EngineEvent::User {
+            message: kodact_types::Message::user(vec![result.clone()]),
+            uuid: "r".into(),
+            tool_use_result: None,
+            is_meta: false,
+            parent_tool_use_id: None,
+        }));
+        let shown = |a: &mut App| {
+            let pending = a.take_pending();
+            crate::tui::app::lay_out_mode(pending, 120, false)
+                .iter()
+                .map(crate::tui::text::plain)
+                .collect::<Vec<_>>()
+                .join("\n")
+        };
+        let text = shown(&mut a);
+        assert!(text.contains("■ Ran sleep") && text.contains("[ stopped ]"), "{text}");
+        assert!(!text.contains("failed") && !text.contains("✗") && !text.contains("Interrupted by user"), "{text}");
+        assert!(text.contains(" stopped "), "the box's foot: {text}");
+        // Drawn again from the saved conversation: no time it can't know.
+        a.on_event(UiEvent::Reset {
+            replay: vec![
+                kodact_types::Message::user(vec![ContentBlock::text("long build")]),
+                kodact_types::Message::assistant(vec![call]),
+                kodact_types::Message::user(vec![result]),
+            ],
+            recent: vec![],
+            echo: None,
+        });
+        let text = shown(&mut a);
+        assert!(text.contains("■ Ran sleep") && !text.contains("0.0s"), "{text}");
+    }
+
     #[test]
     fn a_long_outputs_box_counts_what_the_command_printed_not_what_was_kept() {
         use kodact_types::ContentBlock;
