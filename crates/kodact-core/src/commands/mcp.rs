@@ -10,7 +10,8 @@ use super::run::{err, ok};
 use super::{Exec, Surface};
 use crate::view::{Effect, SessionView, ViewState};
 
-const USAGE: &str = "Usage: /mcp [reconnect|enable|disable <server|all>] | /mcp login|logout <server>";
+const USAGE: &str =
+    "Usage: /mcp [reconnect|enable|disable <server|all>] | /mcp approve <server> | /mcp login|logout <server>";
 
 /// `/mcp`, from the session view: it runs mid-turn too. The manager serializes each server's
 /// changes, so tool calls in flight see a consistent state; what the session derives from the
@@ -24,6 +25,18 @@ pub(super) async fn run(v: &SessionView, args: &str) -> Exec {
     let words: Vec<&str> = args.split_whitespace().collect();
     if let ["login" | "logout", name] = words.as_slice() {
         return sign_in(v, d, words[0] == "login", name).await;
+    }
+    if let ["approve", name] = words.as_slice() {
+        let Some(m) = d.mcp.clone() else { return err("No MCP servers configured.") };
+        return match m.approve(name).await {
+            Err(e) => err(e),
+            Ok(o) => {
+                v.record(Effect::RefreshMcp);
+                let (text, bad) = describe(d, ServerAction::Enable, &o);
+                let text = text.replacen("Enabled ", "Approved ", 1);
+                Exec::Local { text, is_error: bad }
+            }
+        };
     }
     let (Some(action), [_, target]) = (words.first().copied().and_then(ServerAction::parse), words.as_slice()) else {
         return err(USAGE);

@@ -448,6 +448,42 @@ impl McpManager {
         self.servers.read().unwrap().iter().filter(|s| s.transport == "sdk").map(|s| s.name.clone()).collect()
     }
 
+    /// `/mcp approve <name>`: trust a `.mcp.json` server that waits for approval, save that in the
+    /// project's local settings (as `kodact mcp approve` does), and start it in this session.
+    pub async fn approve(&self, name: &str) -> Result<Outcome, String> {
+        let Some(opts) = self.opts.clone() else { return Err("MCP servers can't be started here.".into()) };
+        let waiting = self.servers().into_iter().find(|s| s.name == name && s.config.is_none());
+        let Some(waiting) = waiting else {
+            return match self.servers().iter().any(|s| s.name == name) {
+                true => Err(format!("{name} is already trusted. /mcp shows how it is.")),
+                false => Err(format!("No MCP server {name} waits for approval. /mcp lists them.")),
+            };
+        };
+        let project = opts.cwd.clone();
+        let named = config::project_server(&project, name)
+            .ok_or_else(|| format!("{name} is no longer in {}.", config::project_file(&project).display()))?;
+        let file = kodact_config::project_dir(&opts.cwd).join("settings.local.json");
+        config::approve_project_server(&file, name)
+            .map_err(|e| format!("Could not save the approval for {name}: {e}"))?;
+        let state = match start(&named, &opts).await {
+            Ok((c, tools, prompts)) => ServerState::connected(c, tools, prompts),
+            Err(e) => ServerState::off(Status::Failed(e)),
+        };
+        let entry = Arc::new(ServerEntry::new(
+            named.name.clone(),
+            named.scope.as_str(),
+            named.config.transport(),
+            Some(named),
+            state,
+        ));
+        let mut list = self.servers.write().unwrap();
+        if let Some(at) = list.iter().position(|s| Arc::ptr_eq(s, &waiting)) {
+            list[at] = entry.clone();
+        }
+        drop(list);
+        Ok(outcome(&entry, false, Some(file)))
+    }
+
     pub async fn apply(&self, action: ServerAction, target: &str) -> Result<Vec<Result<Outcome, String>>, String> {
         let all = target == "all";
         let servers: Vec<Arc<ServerEntry>> = self
@@ -461,10 +497,7 @@ impl McpManager {
     async fn apply_one(&self, action: ServerAction, s: &ServerEntry) -> Result<Outcome, String> {
         let _one_at_a_time = s.op.lock().await;
         let Some(named) = &s.config else {
-            return Err(format!(
-                "MCP server {0} (.mcp.json) needs approval: run `kodact mcp approve {0}`, then start a new session.",
-                s.name
-            ));
+            return Err(format!("MCP server {} (.mcp.json) {}.", s.name, config::approval_hint(&s.name)));
         };
         let Some(opts) = &self.opts else { return Err("MCP servers can't be restarted here.".into()) };
         if self.closed.load(Ordering::SeqCst) {

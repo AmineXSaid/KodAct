@@ -622,20 +622,7 @@ fn approve(cwd: &std::path::Path, name: Option<String>, all: bool) -> Result<i32
     let Some(name) = name else {
         return Err(Fail::usage("name a server to approve, or pass --all"));
     };
-    let current: Value =
-        std::fs::read_to_string(&local).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or(json!({}));
-    let mut list: Vec<Value> =
-        current.get("enabledMcpjsonServers").and_then(Value::as_array).cloned().unwrap_or_default();
-    if !list.iter().any(|v| v.as_str() == Some(&name)) {
-        list.push(json!(name));
-    }
-    let disabled: Vec<Value> = current
-        .get("disabledMcpjsonServers")
-        .and_then(Value::as_array)
-        .map(|a| a.iter().filter(|v| v.as_str() != Some(&name)).cloned().collect())
-        .unwrap_or_default();
-    write(&["enabledMcpjsonServers"], json!(list))?;
-    write(&["disabledMcpjsonServers"], json!(disabled))?;
+    kodact_mcp::config::approve_project_server(&local, &name).map_err(|e| Fail::config(e.to_string()))?;
     outln!("Trusting {name} from this project's .mcp.json ({}).", local.display());
     Ok(exit::OK)
 }

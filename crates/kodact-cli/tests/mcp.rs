@@ -177,6 +177,35 @@ async fn project_servers_wait_for_approval() {
     assert_eq!(init["mcp_servers"], json!([]));
 }
 
+/// A project server waiting for approval: the hint names it (it said `<name>`), `/mcp approve`
+/// trusts and starts it in the session (it took quitting, a shell command and a new session),
+/// and `/doctor` gives it one line, a note, not a note and a failure.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_project_server_is_approved_from_the_session() {
+    let e = env();
+    std::fs::write(e.cwd.join(".mcp.json"), json!({"mcpServers": {"repo": self_server()}}).to_string()).unwrap();
+    let api = MockApi::start(vec![]).await;
+    let (code, out, err) = kodact(&e, &api.url, &["-p", "/doctor"]).await;
+    let all = format!("{out}{err}");
+    assert!(all.contains("/mcp approve repo") && !all.contains("<name>"), "{all}");
+    let checks: Vec<&str> = all
+        .lines()
+        .map(|l| l.trim_start_matches("kodact: "))
+        .filter(|l| l.split_whitespace().nth(1) == Some("mcp"))
+        .collect();
+    assert_eq!(checks.len(), 1, "one line for MCP: {all}");
+    assert!(checks[0].starts_with("note") && checks[0].contains("/mcp approve repo"), "waiting isn't failing: {all}");
+    assert_eq!(code, 0, "{all}");
+
+    let (code, out, err) = kodact(&e, &api.url, &["-p", "/mcp approve repo"]).await;
+    assert_eq!(code, 0, "{out}{err}");
+    assert!(out.contains("Approved repo: connected,") && out.contains("tools"), "{out}");
+    let local = std::fs::read_to_string(e.cwd.join(".kodact/settings.local.json")).unwrap();
+    assert!(local.contains("enabledMcpjsonServers") && local.contains("repo"), "{local}");
+    let (_, out, err) = kodact(&e, &api.url, &["-p", "/mcp approve repo"]).await;
+    assert!(format!("{out}{err}").contains("repo is already trusted"), "{out}{err}");
+}
+
 /// A stdio MCP server with an unmarked tool and one its server marks destructive.
 const MARKED_SERVER: &str = r#"
 import json, sys

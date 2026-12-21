@@ -515,12 +515,27 @@ pub(super) fn doctor_checks(d: &Driver) -> Vec<crate::doctor::Check> {
         },
     });
     if let Some(m) = &d.catalog.mcp {
-        let failed = m.warnings();
+        // The session's servers as they are, in place of what the files say they would be: one
+        // line for MCP. A server waiting for approval is something to do, not a failure.
+        checks.retain(|c| c.name != "mcp");
+        let servers = m.servers();
+        let waiting: Vec<&str> = servers.iter().filter(|s| s.config.is_none()).map(|s| s.name.as_str()).collect();
+        let failed: Vec<String> = servers
+            .iter()
+            .filter_map(|s| match s.status() {
+                kodact_mcp::Status::Failed(e) => Some(format!("{} failed to start: {e}", s.name)),
+                _ => None,
+            })
+            .collect();
+        let running = servers.len() - waiting.len();
+        let mut detail = vec![count(running, "server", "servers")];
+        detail.extend(failed.iter().cloned());
+        detail.extend(waiting.iter().map(|n| format!("{n} (.mcp.json) waits for approval: /mcp approve {n}")));
         checks.push(crate::doctor::Check {
-            note: false,
+            note: failed.is_empty() && !waiting.is_empty(),
             ok: failed.is_empty(),
             name: "mcp",
-            detail: if failed.is_empty() { format!("{} server(s) fine", m.servers().len()) } else { failed.join("; ") },
+            detail: detail.join("; "),
         });
     }
     let model = d.handle().model();

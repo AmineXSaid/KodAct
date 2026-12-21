@@ -305,13 +305,7 @@ pub fn resolve(settings: &LoadedSettings, project: &Path, flag_configs: &[String
                                 let config = project_trusted(settings, &name).then_some(server);
                                 r.skipped.push(Skipped { name, reason: DISABLED.into(), config });
                             }
-                            None => r.skipped.push(Skipped {
-                                name,
-                                reason: "needs approval: run `kodact mcp approve <name>` to trust this project's \
-                                         server"
-                                    .into(),
-                                config: None,
-                            }),
+                            None => r.skipped.push(Skipped { reason: approval_hint(&name), name, config: None }),
                         }
                     }
                 }
@@ -364,6 +358,37 @@ pub fn resolve(settings: &LoadedSettings, project: &Path, flag_configs: &[String
 /// Put `name` on (or take it off) the `disabledMcpjsonServers` list in one
 /// settings file, keeping every other key. Returns whether the file changed.
 /// A file that isn't a JSON object is an error, never replaced.
+/// What to do about a `.mcp.json` server nobody has trusted yet: named, in the session and out of it.
+pub fn approval_hint(name: &str) -> String {
+    format!("needs approval: /mcp approve {name} trusts it and starts it (or `kodact mcp approve {name}` in a shell)")
+}
+
+/// The `.mcp.json` server `name`, as it starts.
+pub fn project_server(project: &Path, name: &str) -> Option<NamedServer> {
+    let v: Value = serde_json::from_str(&std::fs::read_to_string(project_file(project)).ok()?).ok()?;
+    let (servers, _) = parse_servers(&v);
+    servers.into_iter().find(|(n, _)| n == name).map(|(name, config)| NamedServer {
+        name,
+        scope: Scope::Project,
+        config,
+    })
+}
+
+/// Trust the `.mcp.json` server `name` in `file` (the project's local settings): listed in
+/// `enabledMcpjsonServers`, and no longer in `disabledMcpjsonServers`.
+pub fn approve_project_server(file: &Path, name: &str) -> std::io::Result<()> {
+    let current: Value =
+        std::fs::read_to_string(file).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or(json!({}));
+    let mut list: Vec<Value> =
+        current.get("enabledMcpjsonServers").and_then(Value::as_array).cloned().unwrap_or_default();
+    if !list.iter().any(|v| v.as_str() == Some(name)) {
+        list.push(json!(name));
+    }
+    kodact_config::write_setting(file, &["enabledMcpjsonServers"], Value::Array(list))?;
+    set_disabled(file, name, false)?;
+    Ok(())
+}
+
 pub fn set_disabled(path: &Path, name: &str, disabled: bool) -> std::io::Result<bool> {
     let current: Vec<Value> = match std::fs::read_to_string(path) {
         Ok(text) if text.trim().is_empty() => vec![],
