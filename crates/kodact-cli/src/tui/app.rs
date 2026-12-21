@@ -2111,7 +2111,20 @@ impl App {
             }
             return vec![];
         }
-        if let DialogKind::Picker { filter, .. } = &mut d.kind {
+        if let DialogKind::Picker { picker, filter } = &mut d.kind {
+            // The rows are numbered: a digit no row contains picks that row, where filtering by
+            // it would empty the list.
+            let numbered = match key.code {
+                KeyCode::Char(c @ '1'..='9') if filter.is_empty() => {
+                    let i = c as usize - '1' as usize;
+                    let named = picker.choices.iter().any(|ch| ch.label.contains(c) || ch.detail.contains(c));
+                    (i < picker.choices.len() && !named).then_some(i)
+                }
+                _ => None,
+            };
+            if let Some(i) = numbered {
+                return self.choose(i);
+            }
             match key.code {
                 KeyCode::Up => d.selected = d.selected.checked_sub(1).unwrap_or(n.saturating_sub(1)),
                 KeyCode::Down | KeyCode::Tab => d.selected = (d.selected + 1) % n.max(1),

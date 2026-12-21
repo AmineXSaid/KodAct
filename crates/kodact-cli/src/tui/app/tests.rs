@@ -1761,6 +1761,18 @@ fn pickers_filter_and_run_command_text() {
     a.on_event(UiEvent::Picker(picker()));
     a.on_key(key(KeyCode::Esc));
     assert!(a.dialog.is_none(), "Esc closes a picker");
+    // The rows are numbered: a digit no row contains picks its row (the /rewind actions), …
+    a.on_event(UiEvent::Picker(picker()));
+    assert_eq!(a.on_key(key(KeyCode::Char('2'))), vec![Action::Send("/model haiku".into())]);
+    assert!(a.dialog.is_none());
+    a.on_event(UiEvent::Idle);
+    // … and one a row contains still filters (a session named "2024 fix").
+    let mut dated = picker();
+    dated.choices[0].label = "2024 fix".into();
+    a.on_event(UiEvent::Picker(dated));
+    assert!(a.on_key(key(KeyCode::Char('2'))).is_empty());
+    assert_eq!(a.dialog_text().1, ["❯ 2▏"]);
+    assert_eq!(a.dialog_options().len(), 1);
 }
 
 #[test]
