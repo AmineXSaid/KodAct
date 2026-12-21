@@ -3564,6 +3564,9 @@ impl Engine {
                         cache_control: None,
                     };
                     self.push_user(Message::user(vec![block]), false, r.output.structured.clone(), true);
+                    for text in r.notices {
+                        self.emit(EngineEvent::Notice { level: NoticeLevel::Warning, text });
+                    }
                 }
                 // Background commands that exited meanwhile, told with the results.
                 if let Some(text) = self.background_exits().await {

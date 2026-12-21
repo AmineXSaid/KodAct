@@ -36,11 +36,22 @@ pub(crate) struct CallResult {
     pub stop: Option<String>,
     /// File-history writes this turn once the call's batch finished (verification loop).
     pub writes_after: usize,
+    /// What the PostToolUse hooks told the person: shown after the call's result, which they
+    /// are about.
+    pub notices: Vec<String>,
 }
 
 impl CallResult {
     pub(crate) fn plain(id: &str, output: ToolOutput) -> Self {
-        CallResult { id: id.to_string(), output, denial: None, interrupt_turn: false, stop: None, writes_after: 0 }
+        CallResult {
+            id: id.to_string(),
+            output,
+            denial: None,
+            interrupt_turn: false,
+            stop: None,
+            writes_after: 0,
+            notices: vec![],
+        }
     }
 }
 
@@ -265,6 +276,7 @@ async fn run_one(
                 interrupt_turn: false,
                 stop,
                 writes_after: 0,
+                notices: vec![],
             };
         }
         if let Some(u) = o.updated_input {
@@ -287,6 +299,7 @@ async fn run_one(
                         interrupt_turn: false,
                         stop,
                         writes_after: 0,
+                        notices: vec![],
                     };
                 }
                 "allow" if name != "AskUserQuestion" || has_answers(&input) => {
@@ -312,6 +325,7 @@ async fn run_one(
                 interrupt_turn: false,
                 stop,
                 writes_after: 0,
+                notices: vec![],
             };
         }
         Decision::Ask { reason, suggestions } => {
@@ -340,6 +354,7 @@ async fn run_one(
                             interrupt_turn: false,
                             stop,
                             writes_after: 0,
+                            notices: vec![],
                         };
                     }
                     _ => {
@@ -393,6 +408,7 @@ async fn run_one(
                                                 interrupt_turn: false,
                                                 stop,
                                                 writes_after: 0,
+                                                notices: vec![],
                                             };
                                         }
                                         Decision::Ask { .. } => {}
@@ -428,6 +444,7 @@ async fn run_one(
                         interrupt_turn: interrupt,
                         stop,
                         writes_after: 0,
+                        notices: vec![],
                     };
                 }
             }
@@ -443,7 +460,15 @@ async fn run_one(
     };
     tracing::debug!(tool = name, id, ms = t0.elapsed().as_millis() as u64, is_error = output.is_error, "tool call");
     if call_cancel.is_cancelled() {
-        return CallResult { id: id.into(), output, denial: None, interrupt_turn: false, stop, writes_after: 0 };
+        return CallResult {
+            id: id.into(),
+            output,
+            denial: None,
+            interrupt_turn: false,
+            stop,
+            writes_after: 0,
+            notices: vec![],
+        };
     }
 
     // Plan mode follows the plan tools: EnterPlanMode turns it on; an approved plan turns it off,
@@ -466,6 +491,7 @@ async fn run_one(
     // 5. PostToolUse / PostToolUseFailure.
     let event = if output.is_error { HookEvent::PostToolUseFailure } else { HookEvent::PostToolUse };
     let mut output = output;
+    let mut notices = vec![];
     if shared.hooks.enabled_for(event) {
         let live_mode = shared.permissions.read().unwrap().mode.as_str();
         let response = output.structured.clone().unwrap_or_else(|| json!(output.text_content()));
@@ -479,9 +505,7 @@ async fn run_one(
                 cancel,
             )
             .await;
-        for m in &o.user_messages {
-            shared.sink.emit(EngineEvent::Notice { level: NoticeLevel::Warning, text: m.clone() });
-        }
+        notices = o.user_messages;
         let mut extra = vec![];
         if let Some(fb) = o.blocked {
             extra.push(format!("{} hook feedback:\n{fb}", event.as_str()));
@@ -528,7 +552,7 @@ async fn run_one(
             }
         }
     }
-    CallResult { id: id.into(), output, denial: None, interrupt_turn: false, stop, writes_after: 0 }
+    CallResult { id: id.into(), output, denial: None, interrupt_turn: false, stop, writes_after: 0, notices }
 }
 
 fn append_text(mut out: ToolOutput, text: &str) -> ToolOutput {

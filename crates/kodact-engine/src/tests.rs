@@ -546,6 +546,28 @@ async fn hooks_in_the_loop() {
     assert!(third.messages.last().unwrap().text().contains("run the tests first"));
 }
 
+/// A PostToolUse hook that fails (a formatter after a write) is about the call that ran: its
+/// warning comes after the call's result, so the terminal draws it under the tool's line.
+#[tokio::test]
+async fn a_failing_post_tool_hook_is_told_after_the_result() {
+    let hooks = json!({"PostToolUse": [{"matcher": "SafeA", "hooks": [{"type": "command",
+        "command": "echo 'prettier: SyntaxError' >&2; exit 1"}]}]});
+    let h = Harness::new(vec![MockTurn::tool("SafeA", json!({"tag": "x"})), MockTurn::text("done")]);
+    let mut e =
+        h.engine_with(EngineConfig::default(), PermissionMode::BypassPermissions, Arc::new(DenyPrompter), hooks);
+    e.submit(prompt("go")).await;
+    let events = h.sink.take();
+    let result = events
+        .iter()
+        .position(|ev| matches!(ev, EngineEvent::User { message, .. } if message.content.iter().any(|b| matches!(b, ContentBlock::ToolResult { .. }))))
+        .expect("the tool's result is sent");
+    let warning = events
+        .iter()
+        .position(|ev| matches!(ev, EngineEvent::Notice { level: NoticeLevel::Warning, text } if text.contains("prettier: SyntaxError")))
+        .expect("the hook's failure is told");
+    assert!(warning > result, "the hook's warning ({warning}) comes after the result ({result})");
+}
+
 /// Field test 2026-12-14, should-fix "hook blocks are routed round": a hook that blocks a call,
 /// by exit code 2 or by a `deny` decision, gives the model the hook's reason and the same
 /// "don't reach the same result another way" that a user's no carries.
