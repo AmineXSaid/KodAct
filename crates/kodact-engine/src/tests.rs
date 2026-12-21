@@ -498,7 +498,7 @@ async fn c7_budget_and_max_turns_stop_the_run() {
     assert_eq!(r.subtype, ResultSubtype::ErrorMaxBudgetUsd);
     assert!(h.log.lock().unwrap().is_empty(), "tools of the over-budget message are not run");
     assert!(h.sink.take().iter().any(
-        |ev| matches!(ev, EngineEvent::Notice { level: NoticeLevel::Error, text } if text == "Reached maximum budget ($1)")
+        |ev| matches!(ev, EngineEvent::Notice { level: NoticeLevel::Error, text } if text.starts_with("Reached maximum budget ($1): $") && text.ends_with(" spent; this prompt made 1 model call"))
     ));
 
     let h =

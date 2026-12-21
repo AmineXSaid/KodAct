@@ -3278,7 +3278,14 @@ impl Engine {
                             false,
                         );
                     }
-                    let text = format!("Reached maximum budget (${budget})");
+                    // What was spent and on how much work, so the next budget is chosen
+                    // knowing what this one bought.
+                    let calls = turn.api_calls;
+                    let text = format!(
+                        "Reached maximum budget (${budget}): ${:.2} spent; this prompt made {calls} model call{}",
+                        self.state.total_cost_usd,
+                        if calls == 1 { "" } else { "s" }
+                    );
                     self.notice(NoticeLevel::Error, text.clone());
                     turn.errors.push(text);
                     return self.finish(
