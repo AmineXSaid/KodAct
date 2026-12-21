@@ -1210,6 +1210,8 @@ fn results_say_what_happened() {
     assert_eq!(rows.last().unwrap(), &format!("    … {} more changed lines", 40 - DIFF_LINES));
     let write = json!({"type": "create", "filePath": "/p/new.txt", "content": "a\nb\n", "structuredPatch": []});
     assert_eq!(texts(&result_lines(&t, "Write", "x", false, Some(&write))), ["  └ 2 lines, a new file"]);
+    let one_line = json!({"type": "create", "filePath": "/p/new.txt", "content": "a\n", "structuredPatch": []});
+    assert_eq!(texts(&result_lines(&t, "Write", "x", false, Some(&one_line))), ["  └ 1 line, a new file"]);
     assert_eq!(texts(&result_lines(&t, "Bash", "", false, None)), ["  └ (no output)"]);
     let long = (1..=6).map(|i| format!("line {i}")).collect::<Vec<_>>().join("\n");
     // A command that went well: its last lines, where the summary is.

@@ -227,7 +227,7 @@ pub fn interval_to_cron(count: u32, unit: char) -> Result<Interval, String> {
         'h' => {
             let days = (count as f64 / 24.0).round().max(1.0) as u32;
             if count % 24 != 0 {
-                rounded = Some(format!("every {days} day(s)"));
+                rounded = Some(if days == 1 { "every day".to_string() } else { format!("every {days} days") });
             }
             interval_to_cron(days, 'd')?.cron
         }
@@ -747,7 +747,7 @@ mod tests {
         assert_eq!((fifty.cron.as_str(), fifty.rounded.as_deref()), ("0 * * * *", Some("every hour")));
         assert_eq!(p("40m x").cron, "*/30 * * * *");
         let twenty = p("20h x");
-        assert_eq!((twenty.cron.as_str(), twenty.rounded.as_deref()), ("0 0 * * *", Some("every 1 day(s)")));
+        assert_eq!((twenty.cron.as_str(), twenty.rounded.as_deref()), ("0 0 * * *", Some("every day")));
         assert_eq!(p("15h x").cron, "0 */12 * * *");
     }
 

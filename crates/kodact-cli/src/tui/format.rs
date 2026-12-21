@@ -363,7 +363,7 @@ pub fn result_lines(
             let removed = lines.iter().filter(|l| l.starts_with('-')).count();
             if tool == "Write" && hunks.is_empty() {
                 let n = v["content"].as_str().map(|c| c.lines().count()).unwrap_or(0);
-                return one(format!("{n} lines, a new file"), t.dim());
+                return one(format!("{}, a new file", kodact_core::commands::count(n, "line", "lines")), t.dim());
             }
             let plural = |n: usize, w: &str| format!("{n} {w}{}", if n == 1 { "" } else { "s" });
             let mut out = one(format!("{}, {}", plural(added, "addition"), plural(removed, "removal")), t.dim());

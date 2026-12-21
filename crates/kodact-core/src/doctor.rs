@@ -298,8 +298,8 @@ pub fn checks(cwd: &Path) -> Vec<Check> {
         ok: settings.errors.is_empty(),
         name: "settings",
         detail: format!(
-            "{} layer(s) loaded{}",
-            settings.layers.len(),
+            "{} loaded{}",
+            crate::commands::count(settings.layers.len(), "layer", "layers"),
             if settings.errors.is_empty() {
                 String::new()
             } else {

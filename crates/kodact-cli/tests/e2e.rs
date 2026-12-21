@@ -572,7 +572,7 @@ async fn a_print_run_whose_edits_were_all_denied_does_not_exit_zero() {
     let (code, out, err) = run(&e, &api, &["-p", "fix cents"], None).await;
     assert_eq!(code, 5, "stdout: {out}\nstderr: {err}");
     assert!(out.contains("I couldn't change money.py."), "{out}");
-    assert!(err.contains("nothing was changed: 2 call(s) were denied") && err.contains("Bash, Edit"), "{err}");
+    assert!(err.contains("nothing was changed: 2 calls were denied") && err.contains("Bash, Edit"), "{err}");
     assert!(std::fs::read_to_string(e.cwd.join("money.py")).unwrap().contains("int("));
 
     // JSON keeps the SDK's subtype and carries the status.

@@ -361,7 +361,7 @@ fn skills(d: &Driver) -> String {
     if d.catalog.skills.is_empty() {
         return "No skills found. Add one as .kodact/skills/<name>/SKILL.md (or in your config directory).".into();
     }
-    let mut s = format!("{} skill(s):\n", d.catalog.skills.len());
+    let mut s = format!("{}:\n", count(d.catalog.skills.len(), "skill", "skills"));
     for k in &d.catalog.skills {
         let who = match (k.user_invocable, k.model_invocable) {
             (true, true) => "you and KodAct",

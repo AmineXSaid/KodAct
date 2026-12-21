@@ -749,10 +749,13 @@ impl Reporter {
                     tools.sort_unstable();
                     tools.dedup();
                     eprintln!(
-                        "{} nothing was changed: {} call(s) were denied ({}). Calls nobody could approve can be allowed \
+                        "{} nothing was changed: {} denied ({}). Calls nobody could approve can be allowed \
                          with --allowedTools, a --permission-mode, or an allow rule in settings.",
                         term::yellow("kodact:"),
-                        r.permission_denials.len(),
+                        match r.permission_denials.len() {
+                            1 => "1 call was".to_string(),
+                            n => format!("{} calls were", kodact_core::commands::thousands(n as u64)),
+                        },
                         tools.join(", ")
                     );
                 }

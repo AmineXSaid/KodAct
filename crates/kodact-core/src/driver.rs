@@ -1278,7 +1278,10 @@ impl Driver {
     pub async fn shutdown(&self, reason: &str) {
         let running = self.subtasks.running();
         if running > 0 {
-            self.notice(NoticeLevel::Info, format!("Stopping {running} running subtask(s)."));
+            self.notice(
+                NoticeLevel::Info,
+                format!("Stopping {}.", crate::commands::count(running, "running subtask", "running subtasks")),
+            );
         }
         // Before the session ends: they use its MCP connections.
         self.subtasks.shutdown(crate::subtask::SHUTDOWN_GRACE).await;
