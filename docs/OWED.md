@@ -106,6 +106,7 @@ known to help until it is measured.
 | /goal pause names the fix that fits the unclear verdict | None for scores (message only); a Harbor goal run would show whether people pick the right goalCheckModel | Not a harness change |
 | `kodact -p /help` and other model-free commands run without a key | None for scores: these runs ask no model | Not a harness change |
 | Substitutions in allowed commands ask; deny rules see inside them | Harbor run with the default allow rules: count extra permission denials in -p runs (a model using $(...) in an allowed command is now asked) | No Harbor machine in this session |
+| A mistyped path offers the name meant (typo distance) | Harbor run: count Read/Edit calls on missing paths followed by a Glob or LS, before and after | No Harbor machine in this session |
 
 ## Done
 

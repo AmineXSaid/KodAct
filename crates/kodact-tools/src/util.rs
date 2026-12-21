@@ -145,6 +145,8 @@ pub fn missing_path_hint(path: &Path) -> String {
             n == wanted
                 || n_stem == stem
                 || (stem.len() >= 3 && (n.contains(&stem) || (n_stem.len() >= 3 && stem.contains(n_stem))))
+                // A slip of the keys: `utlis.py` for `utils.py`, one edit in four letters.
+                || (stem.chars().count() >= 4 && typo_distance(&stem, n_stem) <= (stem.chars().count() / 4).max(1))
         })
         .take(5)
         .map(|n| dir.join(n).display().to_string())
@@ -169,6 +171,29 @@ pub fn missing_path_hint(path: &Path) -> String {
         );
     }
     format!(" {place} Nothing there has a similar name ({total} entries; list it with LS or Glob).")
+}
+
+/// Edits between `a` and `b`, a swap of two letters next to each other counting as one
+/// (optimal string alignment distance).
+fn typo_distance(a: &str, b: &str) -> usize {
+    let (a, b): (Vec<char>, Vec<char>) = (a.chars().collect(), b.chars().collect());
+    let mut d = vec![vec![0usize; b.len() + 1]; a.len() + 1];
+    for (i, row) in d.iter_mut().enumerate() {
+        row[0] = i;
+    }
+    for j in 0..=b.len() {
+        d[0][j] = j;
+    }
+    for i in 1..=a.len() {
+        for j in 1..=b.len() {
+            let cost = usize::from(a[i - 1] != b[j - 1]);
+            d[i][j] = (d[i - 1][j] + 1).min(d[i][j - 1] + 1).min(d[i - 1][j - 1] + cost);
+            if i > 1 && j > 1 && a[i - 1] == b[j - 2] && a[i - 2] == b[j - 1] {
+                d[i][j] = d[i][j].min(d[i - 2][j - 2] + 1);
+            }
+        }
+    }
+    d[a.len()][b.len()]
 }
 
 /// Files below `dir` whose name is close to `path`'s last component (the same name in another

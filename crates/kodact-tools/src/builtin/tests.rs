@@ -1653,3 +1653,22 @@ async fn read_opens_every_kodact_source_file_whole() {
     }
     assert!(refused.is_empty(), "files the Read tool will not open whole:\n{}", refused.join("\n"));
 }
+
+/// A slip of the keys in a path is answered with the name meant: `utlis.py` finds `utils.py`,
+/// `confg.yml` finds `config.yml`; a name that is only somewhat alike is not offered.
+#[tokio::test]
+async fn read_of_a_mistyped_name_offers_the_one_meant() {
+    let d = tempfile::tempdir().unwrap();
+    std::fs::create_dir(d.path().join("src")).unwrap();
+    for f in ["utils.py", "config.yml", "views.py"] {
+        std::fs::write(d.path().join("src").join(f), "x\n").unwrap();
+    }
+    let c = ctx(d.path());
+    let read = |f: &str| Read.call(json!({"file_path": p(d.path(), f)}), &c);
+    let t = read("src/utlis.py").await.text_content();
+    assert!(t.contains("Close names there:") && t.contains("src/utils.py"), "{t}");
+    let t = read("src/confg.yml").await.text_content();
+    assert!(t.contains("src/config.yml"), "{t}");
+    let t = read("src/models.py").await.text_content();
+    assert!(!t.contains("views.py"), "two letters in six is no slip: {t}");
+}
