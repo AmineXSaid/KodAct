@@ -27,6 +27,13 @@ pub fn truncate_middle(s: &str, max: usize) -> String {
 /// output keeps its head and tail; the full text is saved in the session's
 /// spill directory and the result says where, so nothing is lost for good.
 pub fn fit_output(ctx: &crate::ToolContext, text: &str, max: usize, label: &str) -> String {
+    if looks_binary(text) {
+        return format!(
+            "[Binary {label}: about {} bytes, not shown. To look inside it, pipe it through `file`, `strings` or \
+             `xxd | head`.]",
+            text.len()
+        );
+    }
     if text.len() <= max {
         return text.to_string();
     }
@@ -43,6 +50,23 @@ pub fn fit_output(ctx: &crate::ToolContext, text: &str, max: usize, label: &str)
         ),
         None => body,
     }
+}
+
+/// Output that isn't text: a NUL, or more than one character in ten that is a control character
+/// or a byte that wasn't UTF-8. Escape codes, tabs and line breaks are text; so is a log with a
+/// few bad bytes.
+fn looks_binary(text: &str) -> bool {
+    if text.contains('\0') {
+        return true;
+    }
+    let (mut all, mut odd) = (0usize, 0usize);
+    for c in text.chars() {
+        all += 1;
+        if c == '\u{FFFD}' || (c.is_control() && !matches!(c, '\n' | '\r' | '\t' | '\x1b' | '\x08' | '\x0c')) {
+            odd += 1;
+        }
+    }
+    all >= 16 && odd * 10 > all
 }
 
 /// A note [`fit_output`] left in a result: what was saved, how many lines it had, and where.

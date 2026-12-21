@@ -35,6 +35,22 @@ async fn bash_runs_and_keeps_cwd_inside_project() {
     assert_eq!(c.shell_cwd(), c.project_dir);
 }
 
+/// A command that prints a binary file (`cat` of an executable or an image) gives the model a
+/// short note, not hundreds of control bytes; coloured or accented text stays as it is.
+#[tokio::test]
+async fn bash_says_binary_output_is_binary() {
+    let d = tempfile::tempdir().unwrap();
+    let c = ctx(d.path());
+    let bin: Vec<u8> = (0u8..=255).cycle().take(400).collect();
+    std::fs::write(d.path().join("blob.bin"), &bin).unwrap();
+    let out = Bash::default().call(json!({"command": "cat blob.bin"}), &c).await;
+    let t = out.text_content();
+    assert!(t.starts_with("[Binary stdout: about") && t.contains("`xxd | head`"), "{t:?}");
+    assert!(!t.contains('\0'), "{t:?}");
+    let out = Bash::default().call(json!({"command": "printf '\\033[32mok\\033[0m café\\tdone\\n'"}), &c).await;
+    assert_eq!(out.text_content(), "\x1b[32mok\x1b[0m café\tdone");
+}
+
 #[tokio::test]
 async fn bash_reports_exit_code_and_stderr() {
     let d = tempfile::tempdir().unwrap();

@@ -101,6 +101,7 @@ known to help until it is measured.
 | Approve a project MCP server from the session (`/mcp approve`) | Harbor run on a task with a project `.mcp.json`, compare tool-use success with main | No Harbor machine in this session |
 | PostToolUse hook warnings drawn after the result | None needed for scores (display order only); a Harbor run with a failing formatter hook would confirm the model still sees the hook feedback | No Harbor machine in this session |
 | WebFetch names a network failure (proxy, DNS, refused, certificate) and says a retry will not help | Harbor run on web tasks behind the egress proxy: count repeated fetches of an unreachable URL before and after | No Harbor machine in this session |
+| Binary tool output replaced by a short note | Harbor run on tasks that touch binaries (builds, images): compare input tokens per task with main | No Harbor machine in this session |
 
 ## Done
 
