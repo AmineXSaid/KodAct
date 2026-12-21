@@ -1372,6 +1372,13 @@ fn esc_ctrl_c_and_shift_tab() {
     assert!(a.on_key(stab).is_empty() && a.danger_armed);
     assert_eq!(a.on_key(key(KeyCode::Char('n'))), vec![Action::SetMode(PermissionMode::Default)]);
     assert!(!a.danger_armed && !a.danger_confirmed && a.status.mode == "default" && a.editor.is_empty());
+    // One Shift+Tab too far, then the prompt: its first letter steps past Dangerous and is typed.
+    a.status.mode = "plan".into();
+    assert!(a.on_key(stab).is_empty() && a.danger_armed);
+    assert_eq!(a.on_key(key(KeyCode::Char('a'))), vec![Action::SetMode(PermissionMode::Default)]);
+    typed(&mut a, "dd caching");
+    assert!(!a.danger_armed && a.status.mode == "default" && a.editor.text() == "add caching", "{}", a.editor.text());
+    a.editor.clear();
     // Reach Plan again, arm Dangerous, confirm with `y`: now it's on and stays confirmed.
     a.status.mode = "plan".into();
     assert!(a.on_key(stab).is_empty() && a.danger_armed);

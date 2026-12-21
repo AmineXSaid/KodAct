@@ -2972,15 +2972,20 @@ impl App {
         let alt = key.modifiers.contains(KeyModifiers::ALT);
         let now = Instant::now();
         // Dangerous mode waits for `y` the first time in a session: `y` turns it on,
-        // and any other key skips past Dangerous to Manual (`default`).
+        // and any other key skips past Dangerous to Manual (`default`). A letter other than
+        // `n` (an answer) is also typed: someone who went one Shift+Tab too far and started
+        // their prompt keeps its first letter.
         if self.danger_armed && (!ctrl || key.code != KeyCode::Char('c')) {
             self.danger_armed = false;
-            return if key.code == KeyCode::Char('y') && !ctrl && !alt {
+            if key.code == KeyCode::Char('y') && !ctrl && !alt {
                 self.danger_confirmed = true;
-                self.set_mode(PermissionMode::BypassPermissions)
-            } else {
-                self.set_mode(PermissionMode::Default)
-            };
+                return self.set_mode(PermissionMode::BypassPermissions);
+            }
+            let mut actions = self.set_mode(PermissionMode::Default);
+            if matches!(key.code, KeyCode::Char(c) if !matches!(c, 'n' | 'N')) && !ctrl && !alt {
+                actions.extend(self.on_key(key));
+            }
+            return actions;
         }
         // Ctrl-C: clear, interrupt, or (twice) exit; it works in dialogs too.
         if ctrl && key.code == KeyCode::Char('c') {
