@@ -2760,3 +2760,17 @@ async fn substitutions_neither_ride_an_allow_nor_hide_from_a_deny() {
     let told = api.requests().last().unwrap()["messages"].to_string();
     assert!(told.contains("Deny rule Bash(rm *)"), "{told}");
 }
+
+/// Auto asks before a removal even when a substitution hides it: `echo $(rm -f keep.txt)`.
+#[tokio::test]
+async fn auto_asks_before_a_removal_inside_a_substitution() {
+    let e = env();
+    std::fs::write(e.cwd.join("keep.txt"), "keep").unwrap();
+    let api = MockApi::start(vec![
+        MockTurn::tool("Bash", json!({"command": "echo $(rm -f keep.txt)"})),
+        MockTurn::text("done"),
+    ])
+    .await;
+    let (_, _, err) = run(&e, &api, &["-p", "tidy up", "--permission-mode", "auto"], None).await;
+    assert!(e.cwd.join("keep.txt").exists(), "Auto ran an rm hidden in $(...): {err}");
+}

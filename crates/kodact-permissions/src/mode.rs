@@ -494,6 +494,11 @@ fn part_allowed(p: &str, depth: u8) -> bool {
     if command_words(p).first().is_some_and(|w| REMOVERS.contains(&program(w).as_str())) {
         return false;
     }
+    // `echo $(rm -rf src)` runs `rm`: what a substitution runs is checked as a command of its own.
+    let inner = crate::rule::substitutions(p);
+    if depth < 3 && !inner.iter().all(|i| split_compound(i).iter().all(|q| part_allowed(q.trim(), depth + 1))) {
+        return false;
+    }
     let words: Vec<&str> = p.split_whitespace().collect();
     let Some(first) = words.first() else { return true };
     let first = program(first);
