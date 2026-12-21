@@ -72,13 +72,12 @@ pub(crate) async fn run_tools(
     cancel: &CancellationToken,
     time_up: &Arc<std::sync::atomic::AtomicBool>,
     deadline: Option<std::time::Instant>,
-    mode: &str,
 ) -> Vec<CallResult> {
     let mut slots: Vec<Option<CallResult>> = (0..calls.len()).map(|_| None).collect();
     for batch in batches(shared, calls) {
         let futs = batch.iter().map(|&i| {
             let (id, name, input) = &calls[i];
-            async move { (i, run_one(shared, id, name, input.clone(), cancel, time_up, deadline, mode).await) }
+            async move { (i, run_one(shared, id, name, input.clone(), cancel, time_up, deadline).await) }
         });
         let done = futures::future::join_all(futs).await;
         let writes = shared.history.writes_len();
@@ -144,7 +143,6 @@ async fn run_one(
     cancel: &CancellationToken,
     time_up: &Arc<std::sync::atomic::AtomicBool>,
     deadline: Option<std::time::Instant>,
-    _mode: &str,
 ) -> CallResult {
     if cancel.is_cancelled() {
         return CallResult::plain(id, ToolOutput::error(cancel_error(time_up)));

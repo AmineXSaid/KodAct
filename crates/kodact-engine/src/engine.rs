@@ -4134,9 +4134,7 @@ impl Engine {
                     tool_uses.iter().map(|(_, name, input)| self.shell_edit_before(name, input)).collect();
                 let deadline = self.cfg.time_limit.map(|t| t.started + t.total);
                 let mut ran =
-                    crate::exec::run_tools(&self.shared, &to_run, &cancel, &self.time_up, deadline, self.mode_str())
-                        .await
-                        .into_iter();
+                    crate::exec::run_tools(&self.shared, &to_run, &cancel, &self.time_up, deadline).await.into_iter();
                 let writes_now = self.shared.history.writes_len();
                 let cancel_msg = kodact_tools::cancel_error(&self.time_up);
                 let mut results: Vec<crate::exec::CallResult> = tool_uses

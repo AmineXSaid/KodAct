@@ -121,7 +121,12 @@ async fn cycling_modes_leaves_one_note_in_the_transcript() {
     let screen = tui.screen();
     assert_eq!(screen.matches("── ◆").count(), 0, "no banner while cycling:\n{screen}");
     tui.keys("hi\r");
-    let screen = tui.wait_for("Noted", WAIT).unwrap_or_else(|s| panic!("no answer:\n{s}"));
+    let mut screen = tui.wait_for("Noted", WAIT).unwrap_or_else(|s| panic!("no answer:\n{s}"));
+    let end = std::time::Instant::now() + WAIT;
+    while screen.contains("── ◆ working") && std::time::Instant::now() < end {
+        std::thread::sleep(Duration::from_millis(50));
+        screen = tui.screen();
+    }
     assert_eq!(screen.matches("── ◆").count(), 1, "one note for where the cycle landed:\n{screen}");
 }
 

@@ -470,8 +470,10 @@ async fn sh_with(cmd: &str, dir: &Path, task_dir: &Path, timeout: Duration, koda
 /// Check a task's quality: its check must fail on the starting files and pass
 /// after `solution.sh` (kept beside `task.json`, never shown to the agent).
 pub async fn validate_task(task: &Task, scratch: &Path) -> Result<(), String> {
-    let ws = scratch.join(&task.spec.id);
-    let _ = std::fs::remove_dir_all(&ws);
+    let run_dir = scratch.join(&task.spec.id);
+    let _ = std::fs::remove_dir_all(&run_dir);
+    std::fs::create_dir_all(&run_dir).map_err(|e| e.to_string())?;
+    let ws = run_dir.join("workspace");
     let repo = task.dir.join("repo");
     if repo.exists() {
         copy_dir(&repo, &ws).map_err(|e| e.to_string())?;

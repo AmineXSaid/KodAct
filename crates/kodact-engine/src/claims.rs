@@ -182,10 +182,13 @@ pub fn unrun_claimed_commands(text: &str, ran: &[String]) -> Vec<String> {
             if let Some(rel_end) = cleaned[start..].find('`') {
                 let end = start + rel_end;
                 let span = cleaned[start..end].trim();
-                if !span.contains('\n') && looks_like_command(span) && has_execution_claim(&cleaned, i, end + 1) {
-                    if !command_was_run(span, &ran_segments) && !unrun.iter().any(|u| u == span) {
-                        unrun.push(span.to_string());
-                    }
+                if !span.contains('\n')
+                    && looks_like_command(span)
+                    && has_execution_claim(&cleaned, i, end + 1)
+                    && !command_was_run(span, &ran_segments)
+                    && !unrun.iter().any(|u| u == span)
+                {
+                    unrun.push(span.to_string());
                 }
                 i = end + 1;
                 continue;
@@ -284,10 +287,7 @@ fn after_has_cue(after: &str, cue: &str) -> bool {
     };
     let tail = &after[pos + cue.len()..];
     // For `" pass"`, require word end so `" passable"` doesn't count.
-    if cue == " pass" && tail.chars().next().is_some_and(char::is_alphanumeric) {
-        return false;
-    }
-    true
+    !(cue == " pass" && tail.chars().next().is_some_and(char::is_alphanumeric))
 }
 
 fn looks_like_command(span: &str) -> bool {
