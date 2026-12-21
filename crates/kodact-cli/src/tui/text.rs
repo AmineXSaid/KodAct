@@ -1179,22 +1179,24 @@ pub fn width(s: &str) -> usize {
 fn hanging_indent(cells: &[(char, Style)], max: usize) -> usize {
     let text: String = cells.iter().map(|(c, _)| *c).collect();
     let lead = text.len() - text.trim_start_matches(' ').len();
-    let rest = &text[lead..];
-    let marker = [
-        "● ", "└ ", "❯ ", "▲ ", "✕ ", "✗ ", "◆ ", "■ ", "· ", "• ", "◦ ", "▪ ", "✓ ", "○ ", "│ ", "› ", "↳ ", "- ",
-        "* ", "> ", "‖ ", "» ",
-    ]
-    .iter()
-    .find(|m| rest.starts_with(**m))
-    .map(|m| m.chars().count())
-    .or_else(|| {
-        let digits = rest.chars().take_while(char::is_ascii_digit).count();
-        (digits > 0 && digits < 4 && rest[digits..].starts_with(". ")).then_some(digits + 2)
-    })
-    .unwrap_or(0);
-    // Spaces after the marker belong to it too (`↳  text`).
-    let after = rest.chars().skip(marker).take_while(|c| *c == ' ').count();
-    let start = lead + marker + if marker > 0 { after } else { 0 };
+    const MARKERS: [&str; 23] = [
+        "● ", "└ ", "❯ ", "▲ ", "✕ ", "✗ ", "◆ ", "■ ", "· ", "• ", "◦ ", "▪ ", "✓ ", "○ ", "◉ ", "│ ", "› ", "↳ ",
+        "- ", "* ", "> ", "‖ ", "» ",
+    ];
+    // One marker, or one after another (`└ ✓ done`: a result's first row is a list item), and
+    // the spaces after each (`↳  text`). Counted in characters: the markers are one column each.
+    let (mut rest, mut marked) = (&text[lead..], 0usize);
+    for round in 0..2 {
+        let marker = MARKERS.iter().find(|m| rest.starts_with(**m)).map(|m| m.len()).or_else(|| {
+            let digits = rest.chars().take_while(char::is_ascii_digit).count();
+            (round == 0 && digits > 0 && digits < 4 && rest[digits..].starts_with(". ")).then_some(digits + 2)
+        });
+        let Some(bytes) = marker else { break };
+        let spaces = rest[bytes..].chars().take_while(|c| *c == ' ').count();
+        marked += rest[..bytes].chars().count() + spaces;
+        rest = &rest[bytes + spaces..];
+    }
+    let start = lead + marked;
     // Columns (`Ctrl+R      Search earlier prompts`, `Model:   x`, `ok   git   found`):
     // continue under the last one that starts near the left, so a wrapped
     // value doesn't look like a key. Columns are set apart by 2+ spaces.

@@ -2265,3 +2265,48 @@ fn a_big_paste_is_folded_in_the_input_and_sent_whole() {
     a.on_term_event(Event::Paste("a\nb".into()));
     assert_eq!(a.editor.text(), "a\nb");
 }
+
+/// A task list in a narrow pane wraps every item under its own text: the one in progress (`◉`)
+/// as the done (`✓`) and open (`○`) ones.
+#[test]
+fn a_wrapped_task_list_keeps_every_item_under_its_text() {
+    let mut a = app();
+    let todos = json!({"todos": [
+        {"content": "Migrate the orders module to the new logging API", "status": "completed", "activeForm": "a"},
+        {"content": "Migrate the cart module to the new logging API", "status": "in_progress", "activeForm": "b"},
+        {"content": "Migrate the admin module to the new logging API", "status": "pending", "activeForm": "c"}]});
+    a.on_event(UiEvent::Engine(EngineEvent::Assistant {
+        message: kodact_types::ApiMessage {
+            id: "m-t1".into(),
+            kind: "message".into(),
+            role: kodact_types::Role::Assistant,
+            model: "m".into(),
+            content: vec![ContentBlock::ToolUse {
+                id: "t1".into(),
+                name: "TodoWrite".into(),
+                input: todos.clone(),
+                cache_control: None,
+                provider: None,
+            }],
+            stop_reason: None,
+            stop_sequence: None,
+            usage: Default::default(),
+        },
+        uuid: "u-t1".into(),
+        parent_tool_use_id: None,
+    }));
+    task_done(&mut a, "t1", "Todos updated", false, json!({"newTodos": todos["todos"].clone()}));
+    let rows = texts(&wrap_lines(a.take_pending(), 40, false));
+    let marks = ["✓ Migrate", "◉ Migrate", "○ Migrate"];
+    let mut seen = 0;
+    for (i, r) in rows.iter().enumerate() {
+        if let Some(m) = marks.iter().find(|m| r.contains(**m)) {
+            seen += 1;
+            let text_at = r.find(*m).unwrap() + m.find('M').unwrap();
+            let next = &rows[i + 1];
+            let cont_at = next.len() - next.trim_start().len();
+            assert_eq!(cont_at, crate::tui::text::width(&r[..text_at]), "{m}: {rows:#?}");
+        }
+    }
+    assert_eq!(seen, 3, "{rows:#?}");
+}

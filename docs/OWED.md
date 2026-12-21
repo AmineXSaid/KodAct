@@ -107,6 +107,7 @@ known to help until it is measured.
 | `kodact -p /help` and other model-free commands run without a key | None for scores: these runs ask no model | Not a harness change |
 | Substitutions in allowed commands ask; deny rules see inside them | Harbor run with the default allow rules: count extra permission denials in -p runs (a model using $(...) in an allowed command is now asked) | No Harbor machine in this session |
 | A mistyped path offers the name meant (typo distance) | Harbor run: count Read/Edit calls on missing paths followed by a Glob or LS, before and after | No Harbor machine in this session |
+| Task-list items wrap under their text | None for scores (display only) | Not a harness change |
 
 ## Done
 
