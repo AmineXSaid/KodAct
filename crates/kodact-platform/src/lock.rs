@@ -71,3 +71,77 @@ impl ByteLocks {
         unsafe { windows_sys::Win32::Storage::FileSystem::UnlockFileEx(self.0.as_raw_handle() as _, 0, 1, 0, &mut o) };
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::{BufRead, BufReader, Write};
+    use std::path::PathBuf;
+    use std::process::{Child, Command, Stdio};
+
+    /// The lock file, for the second process of the test below: this same test, run again.
+    const OTHER: &str = "KODACT_TEST_LOCK_FILE";
+    /// As far into the file as a session's byte can be.
+    const FAR: i64 = i64::MAX >> 2;
+
+    fn open(path: &Path) -> ByteLocks {
+        let file = OpenOptions::new().read(true).write(true).create(true).truncate(false).open(path);
+        ByteLocks(file.unwrap())
+    }
+
+    /// The other process: takes both bytes, says how that went, and keeps them until it is told
+    /// to let one go, then until it is killed.
+    fn other(path: PathBuf) {
+        let locks = open(&path);
+        println!("\ntook {} {}", locks.try_lock(0), locks.try_lock(FAR));
+        let mut line = String::new();
+        std::io::stdin().read_line(&mut line).unwrap();
+        locks.unlock(0);
+        println!("\ntook let go");
+        std::io::stdin().read_line(&mut line).unwrap();
+        std::thread::sleep(std::time::Duration::from_secs(60));
+    }
+
+    fn says(out: &mut impl BufRead) -> String {
+        out.lines().map(Result::unwrap).find_map(|l| l.strip_prefix("took ").map(str::to_string)).unwrap()
+    }
+
+    struct Killed(Child);
+    impl Drop for Killed {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+
+    #[test]
+    fn a_byte_is_one_process_s_until_it_lets_go_or_dies() {
+        if let Some(path) = std::env::var_os(OTHER) {
+            return other(path.into());
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("locks");
+        let locks = open(&path);
+        let mut c = Command::new(std::env::current_exe().unwrap());
+        c.args(["--exact", "--nocapture", "lock::tests::a_byte_is_one_process_s_until_it_lets_go_or_dies"]);
+        c.env(OTHER, &path).stdin(Stdio::piped()).stdout(Stdio::piped());
+        let mut child = Killed(c.spawn().unwrap());
+        let mut out = BufReader::new(child.0.stdout.take().unwrap());
+        assert_eq!(says(&mut out), "true true");
+        assert!(!locks.try_lock(0) && !locks.try_lock(FAR), "both are the other's");
+        assert!(locks.try_lock(1), "the bytes beside them are free");
+
+        child.0.stdin.as_mut().unwrap().write_all(b"let go\n").unwrap();
+        assert_eq!(says(&mut out), "let go");
+        assert!(locks.try_lock(0), "let go");
+        assert!(!locks.try_lock(FAR), "the other byte is still held");
+
+        drop(child);
+        // Windows gives a killed process's locks back when it gets to it.
+        let mut tries = 0..200;
+        let mut free = || tries.next().map(|_| std::thread::sleep(std::time::Duration::from_millis(50)));
+        while !locks.try_lock(FAR) {
+            free().expect("a process that dies gives its locks back");
+        }
+    }
+}

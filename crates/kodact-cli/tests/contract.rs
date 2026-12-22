@@ -227,7 +227,14 @@ async fn ctrl_c_interrupts_cleanly_and_exits_130() {
     let mut c = with_api(kodact(&e, &["-p", "--output-format", "stream-json", "--verbose", "go"]), &api);
     c.stdout(Stdio::piped()).stderr(Stdio::piped());
     let child = c.spawn().unwrap();
-    tokio::time::sleep(Duration::from_millis(700)).await;
+    // Once the turn runs: after a fixed time, a busy machine had not started KodAct yet.
+    for _ in 0..400 {
+        if !api.requests().is_empty() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    tokio::time::sleep(Duration::from_millis(300)).await;
     unsafe { libc_kill(child.id() as i32) };
     let out = tokio::task::spawn_blocking(move || child.wait_with_output()).await.unwrap().unwrap();
     assert_eq!(out.status.code(), Some(130));
