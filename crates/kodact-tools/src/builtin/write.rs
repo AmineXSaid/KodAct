@@ -49,7 +49,9 @@ impl Tool for Write {
         let path = expand_path(str_arg(&input, "file_path"), &ctx.project_dir);
         let content = str_arg(&input, "content");
         let existed = path.exists();
-        let old = if existed { std::fs::read_to_string(&path).ok() } else { None };
+        let read = if existed { crate::util::read_text(&path) } else { None };
+        let latin1 = read.as_ref().is_some_and(|r| r.1);
+        let old = read.map(|r| r.0);
         // Over a file that exists, a line standing for text left out replaces that text.
         if let Some((n, line)) = old.as_deref().and_then(|o| super::omission::added_placeholder(o, content)) {
             if ctx.files.refuse_once(&path, line) {
@@ -62,7 +64,20 @@ impl Tool for Write {
                 return ToolOutput::error(format!("Could not create {}: {e}", parent.display()));
             }
         }
-        if let Err(e) = std::fs::write(&path, content) {
+        // A rewrite keeps the file's line endings and encoding: over a CRLF file (a Windows
+        // script, a .sln) a body written with \n would otherwise change every line, and the diff
+        // and blame with it.
+        let crlf = old.as_deref().is_some_and(|o| o.contains("\r\n")) && !content.contains("\r\n");
+        let body = if crlf { content.replace('\n', "\r\n") } else { content.to_string() };
+        let bytes = if latin1 {
+            match crate::util::latin1_bytes(&body) {
+                Ok(b) => b,
+                Err(e) => return ToolOutput::error(e),
+            }
+        } else {
+            body.into_bytes()
+        };
+        if let Err(e) = std::fs::write(&path, bytes) {
             return ToolOutput::error(format!("Could not write {}: {e}", path.display()));
         }
         ctx.files.record_write(&path);
@@ -71,7 +86,10 @@ impl Tool for Write {
             "filePath": path,
             "content": content,
             "originalFile": old,
-            "structuredPatch": old.as_deref().map(|o| super::edit::patch_hunks(o, content)).unwrap_or_default(),
+            "structuredPatch": old
+                .as_deref()
+                .map(|o| super::edit::patch_hunks(&if crlf { o.replace("\r\n", "\n") } else { o.to_string() }, content))
+                .unwrap_or_default(),
         });
         let msg = if existed {
             format!("The file {} has been updated.", path.display())

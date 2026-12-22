@@ -118,6 +118,26 @@ async fn a_latin1_file_is_read_and_edited_in_its_encoding() {
     assert_eq!(std::fs::read(&f).unwrap(), b"name: caf\xe9\nprice: 4 \xe0 la carte\n");
 }
 
+/// Writing a whole file over a CRLF one keeps CRLF, and over a Latin-1 one keeps Latin-1: only
+/// the lines that changed, change.
+#[tokio::test]
+async fn a_write_keeps_the_files_line_endings_and_encoding() {
+    let d = tempfile::tempdir().unwrap();
+    let c = ctx(d.path());
+    let f = d.path().join("w.bat").display().to_string();
+    std::fs::write(&f, b"@echo off\r\necho one\r\n").unwrap();
+    Read.call(json!({"file_path": f}), &c).await;
+    let out = Write.call(json!({"file_path": f, "content": "@echo off\necho two\n"}), &c).await;
+    assert!(!out.is_error, "{}", out.text_content());
+    assert_eq!(std::fs::read(&f).unwrap(), b"@echo off\r\necho two\r\n");
+    let g = d.path().join("legacy.txt").display().to_string();
+    std::fs::write(&g, b"caf\xe9\n").unwrap();
+    Read.call(json!({"file_path": g}), &c).await;
+    let out = Write.call(json!({"file_path": g, "content": "caf\u{e9} cr\u{e8}me\n"}), &c).await;
+    assert!(!out.is_error, "{}", out.text_content());
+    assert_eq!(std::fs::read(&g).unwrap(), b"caf\xe9 cr\xe8me\n");
+}
+
 #[tokio::test]
 async fn bash_reports_exit_code_and_stderr() {
     let d = tempfile::tempdir().unwrap();

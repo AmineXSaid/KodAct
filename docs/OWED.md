@@ -127,6 +127,7 @@ known to help until it is measured.
 | Taken --session-id refused | None for scores (session store only) | Not a harness change |
 | Read sniffs image bytes before sending an image | None for scores (no eval task holds a fake image) | Not a harness change on current tasks |
 | Glob drops a leading ./ | `kodact-eval run` then `compare`: failed tool calls per task | No API key here; live runs are left to the user |
+| Write keeps CRLF and Latin-1 of the file it replaces | None for scores (no eval task holds CRLF or Latin-1 files) | Not a harness change on current tasks |
 
 ## Done
 
