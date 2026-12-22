@@ -149,3 +149,94 @@ pub fn split_with_separators(cmd: &str) -> Vec<(String, Separator)> {
     }
     out
 }
+
+/// The files a simple command's redirects write (`> f`, `>>f`, `2> f`, `&> f`, `>| f`), quotes
+/// removed. `>&2` and `>&-` name no file, and a heredoc's text is not read.
+pub(crate) fn redirect_targets(part: &str) -> Vec<String> {
+    let c: Vec<char> = part.chars().collect();
+    let (mut out, mut i, mut single, mut double, mut heredoc) = (vec![], 0, false, false, false);
+    while i < c.len() {
+        match c[i] {
+            '\\' if !single => i += 1,
+            '\'' if !double => single = !single,
+            '"' if !single => double = !double,
+            '<' if !single && !double && c.get(i + 1) == Some(&'<') => {
+                heredoc |= c.get(i + 2) != Some(&'<');
+                i += 2;
+            }
+            '\n' if heredoc && !single && !double => break,
+            '>' if !single && !double => {
+                i += 1;
+                while matches!(c.get(i), Some('>' | '|')) {
+                    i += 1;
+                }
+                let dup = c.get(i) == Some(&'&');
+                i += usize::from(dup);
+                while c.get(i).is_some_and(|x| *x == ' ' || *x == '\t') {
+                    i += 1;
+                }
+                // `>(cmd)` is a substitution.
+                if c.get(i) == Some(&'(') {
+                    continue;
+                }
+                let (mut word, mut quote) = (String::new(), None);
+                while let Some(&x) = c.get(i) {
+                    match quote {
+                        Some(q) if x == q => quote = None,
+                        Some(_) => word.push(x),
+                        None if x == '\'' || x == '"' => quote = Some(x),
+                        None if x.is_whitespace() || "<>;|&()".contains(x) => break,
+                        None if x == '\\' => {
+                            i += 1;
+                            word.extend(c.get(i));
+                        }
+                        None => word.push(x),
+                    }
+                    i += 1;
+                }
+                let number = !word.is_empty() && word.chars().all(|x| x.is_ascii_digit() || x == '-');
+                if !word.is_empty() && !(dup && number) {
+                    out.push(word);
+                }
+                continue;
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    out
+}
+
+/// `word` with the variables of KodAct's own environment filled in, as the shell will do:
+/// `$HOME/x` names a path in the home folder. A variable that isn't set stays as written.
+pub(crate) fn expand_vars(word: &str) -> String {
+    let (mut out, mut rest) = (String::new(), word);
+    while let Some(at) = rest.find('$') {
+        out.push_str(&rest[..at]);
+        let after = &rest[at + 1..];
+        let (name, end) = match after.strip_prefix('{').and_then(|b| b.split_once('}')) {
+            Some((n, _)) => (n, n.len() + 2),
+            None => {
+                let n = after.find(|c: char| !c.is_ascii_alphanumeric() && c != '_').unwrap_or(after.len());
+                (&after[..n], n)
+            }
+        };
+        match std::env::var(name).ok().filter(|_| !name.is_empty()) {
+            Some(v) => out.push_str(&v),
+            None => out.push_str(&rest[at..at + 1 + end]),
+        }
+        rest = &after[end..];
+    }
+    out + rest
+}
+
+/// What `{a,b}` in a word stands for, one level at a time; the word alone when it has none.
+pub(crate) fn expand_braces(word: &str) -> Vec<String> {
+    let found = word.find('{').and_then(|o| word[o..].find('}').map(|c| (o, o + c)));
+    match found {
+        Some((o, c)) if word[o..c].contains(',') => {
+            word[o + 1..c].split(',').map(|a| format!("{}{a}{}", &word[..o], &word[c + 1..])).collect()
+        }
+        _ => vec![word.to_string()],
+    }
+}

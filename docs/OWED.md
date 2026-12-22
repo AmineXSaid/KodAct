@@ -134,6 +134,7 @@ known to help until it is measured.
 | Headless runs stop their command on SIGTERM and SIGHUP | None for scores (process lifetime only) | Not a harness change |
 | Broken hook JSON reported | None for scores (a warning only) | Not a harness change |
 | Near tool names suggested | `kodact-eval run` on an open model: turns after first error | No API key here; live runs are left to the user |
+| Commands that only read are known by their arguments; `acceptEdits` and Auto ask before settings, hooks and startup files; a program rule does not cover a redirect out of the project | this commit | `branch-report`, `narrow-allow`, `custom-command` and `ide-saved-rule`, before and after, 3 runs a side: same pass rate, no more denied calls on ordinary reads | No API key here; live model runs are left to the person |
 
 ## Done
 

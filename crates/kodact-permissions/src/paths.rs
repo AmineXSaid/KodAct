@@ -100,6 +100,39 @@ pub fn is_secret(path: &Path) -> bool {
         || names.windows(2).any(|w| w[0] == ".config" && matches!(w[1].as_str(), "gcloud" | "gh"))
 }
 
+/// Files that decide what runs or is allowed later: KodAct's settings, hooks and extensions, git's
+/// hooks and config, the shell's startup files. A mode that edits files unasked still asks for
+/// these: a model that writes one gives itself what the person didn't.
+pub fn is_protected(path: &Path) -> bool {
+    const STARTUP: &[&str] = &[
+        ".bashrc",
+        ".bash_profile",
+        ".bash_login",
+        ".bash_logout",
+        ".profile",
+        ".zshrc",
+        ".zshenv",
+        ".zprofile",
+        ".zlogin",
+        ".gitconfig",
+    ];
+    // Lower case: `.GIT/hooks` is the same folder on a file system that ignores case.
+    let names: Vec<String> = path.components().map(|c| c.as_os_str().to_string_lossy().to_lowercase()).collect();
+    let under = |i: usize, kinds: &[&str]| {
+        names
+            .get(i + 1)
+            .is_some_and(|n| kinds.contains(&n.as_str()) || (n.starts_with("settings") && n.ends_with(".json")))
+    };
+    names.last().is_some_and(|f| STARTUP.contains(&f.as_str()))
+        || names.iter().enumerate().any(|(i, n)| match n.as_str() {
+            ".git" => names[i + 1..].iter().any(|n| n == "hooks" || n == "config" || n == "config.worktree"),
+            ".kodact" => {
+                i + 1 == names.len() || under(i, &["hooks", "skills", "commands", "agents", "plugins", "output-styles"])
+            }
+            _ => false,
+        })
+}
+
 /// A device file (`/dev/urandom`): reading one names no folder of the person's.
 pub fn is_device(path: &Path) -> bool {
     cfg!(unix) && path.starts_with("/dev")

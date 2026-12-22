@@ -649,3 +649,111 @@ fn heredoc_bodies_stay_with_the_command_that_opens_them() {
     assert_eq!(split_compound("grep x <<< \"a b\"; echo y"), ["grep x <<< \"a b\"", "echo y"]);
     assert_eq!(split_compound("echo $((1<<2)); echo z"), ["echo $((1<<2))", "echo z"]);
 }
+
+/// A command that hides where a path leads is asked about like one that says it.
+#[test]
+fn a_path_behind_a_variable_or_braces_is_still_outside() {
+    let e = engine(PermissionMode::Default, &[], &[], &[]);
+    let ro = |c: &str| Request::new("Bash", Subject::Command(c.into()), true);
+    for c in [
+        "cat $HOME/.ssh/id_rsa",
+        "cat ${HOME}/x",
+        "cat \"$HOME\"/x",
+        "head {/etc/passwd,a}",
+        "cat ''/etc/passwd",
+        "cat .''./x",
+    ] {
+        assert!(
+            matches!(e.decide(&ro(c)), Decision::Ask { reason: Reason::OutsideWorkingDirs(_), .. }),
+            "{c}: {:?}",
+            e.decide(&ro(c))
+        );
+    }
+    for c in ["cat src/a.rs", "grep 'a$' src/x", "ls {src,tests}", "cat $NO_SUCH_VARIABLE"] {
+        assert_eq!(e.decide(&ro(c)).behavior(), Behavior::Allow, "{c}");
+    }
+}
+
+/// `Bash(npm test:*)` allows a program, not a file written anywhere.
+#[test]
+fn a_prefix_rule_does_not_cover_a_redirect_out_of_the_project() {
+    let e = engine(PermissionMode::Default, &["Bash(npm test:*)", "Bash(make > /srv/log)"], &[], &[]);
+    let allowed = |c: &str| e.decide(&bash(c)).behavior() == Behavior::Allow;
+    for c in [
+        "npm test > out.log",
+        "npm test 2>&1",
+        "npm test > /dev/null 2>&1",
+        "npm test &> /tmp/x.log",
+        "npm test -- -t 'a > /etc/b'",
+        "make > /srv/log",
+    ] {
+        assert!(allowed(c), "{c}");
+    }
+    for c in [
+        "npm test >> ~/.bashrc",
+        "npm test > ../x",
+        "npm test 2>/etc/x",
+        "npm test >| \"$HOME/x\"",
+        "npm test > $SOMEWHERE_UNSET",
+        "npm test > .git/hooks/pre-commit",
+        "npm test > .kodact/settings.json",
+    ] {
+        assert!(!allowed(c), "{c}");
+    }
+    assert_eq!(
+        engine(PermissionMode::Default, &["Bash"], &[], &[]).decide(&bash("npm test > ../x")).behavior(),
+        Behavior::Allow,
+        "a rule for every command covers its redirects"
+    );
+}
+
+/// The files that decide what runs next are asked about in the modes that edit unasked.
+#[test]
+fn modes_that_edit_unasked_ask_before_settings_and_hooks() {
+    for mode in [PermissionMode::AcceptEdits, PermissionMode::Auto] {
+        let e = engine(mode, &[], &[], &[]);
+        for p in [
+            ".kodact/settings.json",
+            ".kodact/settings.local.json",
+            ".kodact/skills/x/SKILL.md",
+            ".git/hooks/pre-commit",
+            ".GIT/hooks/x",
+            ".git/config",
+            "vendor/.git/modules/a/config",
+            ".bashrc",
+        ] {
+            let d = e.decide(&edit(p));
+            assert!(matches!(d, Decision::Ask { reason: Reason::Protected(_), .. }), "{mode:?} {p}: {d:?}");
+        }
+        for c in [
+            "cp a .git/hooks/post-checkout",
+            "mkdir -p .kodact && cp a .kodact/settings.json",
+            "echo x >> .git/config",
+            "touch {a,.git/hooks/x}",
+        ] {
+            let d = e.decide(&bash(c));
+            assert!(matches!(d, Decision::Ask { reason: Reason::Protected(_), .. }), "{mode:?} {c}: {d:?}");
+        }
+        for p in
+            ["src/config", ".github/workflows/ci.yml", ".gitignore", ".kodact/worktrees/a/src/main.rs", "KODACT.md"]
+        {
+            assert_eq!(e.decide(&edit(p)).behavior(), Behavior::Allow, "{mode:?} {p}");
+        }
+        assert_eq!(e.decide(&bash("cp a b && sed -i 's/x/y/' b")).behavior(), Behavior::Allow, "{mode:?}");
+    }
+    // A rule that names them is the person's leave; bypass asks nothing.
+    let named = engine(PermissionMode::AcceptEdits, &["Edit(.kodact/skills/**)"], &[], &[]);
+    assert_eq!(named.decide(&edit(".kodact/skills/x/SKILL.md")).behavior(), Behavior::Allow);
+    let bypass = engine(PermissionMode::BypassPermissions, &[], &[], &[]);
+    assert_eq!(bypass.decide(&edit(".git/config")).behavior(), Behavior::Allow);
+}
+
+/// Accept-edits runs `sed` unasked to edit files, not to run programs or reach other files.
+#[test]
+fn accept_edits_asks_before_a_sed_that_runs_something() {
+    let e = engine(PermissionMode::AcceptEdits, &[], &[], &[]);
+    for c in ["sed -i '1e touch x' f", "sed -i 's/a/b/w g' f", "cp f $HOME/x", "cp f {g,/etc/h}"] {
+        assert_eq!(e.decide(&bash(c)).behavior(), Behavior::Ask, "{c}");
+    }
+    assert_eq!(e.decide(&bash("sed -i '3d' f && touch g")).behavior(), Behavior::Allow);
+}

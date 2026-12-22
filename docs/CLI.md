@@ -1121,6 +1121,26 @@ where stopping to ask is right. `--autonomous` has its own, firmer reminders.
 
 ## Security
 
+**What runs unasked because it only reads** (Manual, and Plan):
+- a command whose program and arguments are both known to read. `sort f`,
+  `git branch -a` and `sed -n 5p f` run; `sort -o out f`, `git branch -D x`,
+  `sed -n 'w out' f`, `env cmd` and `cat <(cmd)` are asked about (denied in
+  Plan). An argument the shell computes (`{-o,out}`, `${x:-…}`) counts as
+  unknown;
+- in Plan, `curl` and `wget` too, with options known to fetch and print. One
+  that writes a file, sends data or a local file, or holds a `$(…)`, is denied.
+
+**What `acceptEdits` and Auto still ask about:** files that decide what runs or
+is allowed later: KodAct's settings, hooks, skills, commands, agents and plugins
+in `.kodact/`, git's hooks and config, and shell startup files (`.bashrc`,
+`.gitconfig`…). An allow rule that covers the edit (`Edit(.kodact/skills/**)`) answers
+the question. Auto runs scripts, and what a script writes is not seen here:
+`--sandbox` limits that.
+
+**A rule for a program is not a rule for its output:** `Bash(npm test:*)` covers
+`npm test > out.log` in the project or the temp folder, not
+`npm test >> ~/.bashrc`. `Bash`, or a rule that spells the redirect, does.
+
 **Dangerous commands are never approved automatically.**
 - A Bash command matching a high- or critical-risk pattern always asks (and
   is denied in `-p` runs and in `dontAsk` mode), whatever allow rules,
@@ -1218,7 +1238,7 @@ operating system, not a rule, limits what it can touch.
 | `read-only` | the temp directories only | `sandbox.network` (default off) |
 | `workspace-write` | the working directories (`--add-dir` included), the temp directories, and `sandbox.writableRoots` | `sandbox.network` (default off) |
 
-**What stays protected, in every mode:**
+**What stays protected, in every sandbox mode:**
 - `.kodact/` inside each writable root (settings, hooks and agents can't be
   rewritten from a command);
 - `.git/hooks` and `.git/config`.

@@ -7,15 +7,17 @@
 //! rules, then the mode's defaults.
 
 mod mode;
-pub use mode::{auto_mode_allows, reads_the_web};
+pub use mode::auto_mode_allows;
 mod paths;
+mod readonly;
 mod rule;
 mod shell;
 mod spelling;
 pub mod threat;
 
 pub use mode::{force_pushes, rewrites_git_history, PermissionMode};
-pub use paths::{is_secret, is_within, normalize};
+pub use paths::{is_protected, is_secret, is_within, normalize};
+pub use readonly::{command_is_read_only, git_only_reads, reads_the_web};
 pub use rule::{Rule, RuleError, RuleSpec};
 pub use shell::{split_compound, split_with_separators, Separator};
 
@@ -76,6 +78,8 @@ pub enum Reason {
         description: String,
     },
     OutsideWorkingDirs(PathBuf),
+    /// A file that decides what runs or is allowed later ([`is_protected`]).
+    Protected(PathBuf),
     PlanMode,
     Default,
 }
@@ -89,6 +93,9 @@ impl std::fmt::Display for Reason {
             Reason::Sandboxed => write!(f, "runs inside the sandbox"),
             Reason::Threat { description, .. } => write!(f, "flagged as dangerous: this command {description}"),
             Reason::OutsideWorkingDirs(p) => write!(f, "{} is outside the working directories", p.display()),
+            Reason::Protected(p) => {
+                write!(f, "{} decides what runs or is allowed later, so changing it is always asked", p.display())
+            }
             Reason::PlanMode => write!(f, "plan mode allows only read-only tools"),
             Reason::Default => write!(f, "this tool requires permission"),
         }
@@ -368,7 +375,9 @@ impl Engine {
                     read_only: req.read_only,
                     sandboxed: req.sandboxed,
                 };
-                let r = self.allow_rules().find(|r| r.matches(&sub, &self.cwd, MatchMode::All))?;
+                let r = self
+                    .allow_rules()
+                    .find(|r| r.matches(&sub, &self.cwd, MatchMode::All) && self.redirects_within(r, &sub.subject))?;
                 let name = r.to_string();
                 if !used.contains(&name) {
                     used.push(name);
@@ -388,6 +397,52 @@ impl Engine {
             }
         }
         Some(rule.to_string())
+    }
+
+    /// `Bash(npm test:*)` allows a program with any arguments, not a file written anywhere:
+    /// `npm test >> ~/.bashrc` is that rule's command and an edit it never named. The files a
+    /// redirect writes must be in the working directories or the temp folder, and not protected.
+    /// A rule for every command, or one that spells its redirect, covers it.
+    fn redirects_within(&self, rule: &Rule, subject: &Subject) -> bool {
+        let Subject::Command(part) = subject else { return true };
+        match &rule.spec {
+            RuleSpec::Prefix(p) | RuleSpec::Wildcard(p) if !p.contains('>') => {}
+            _ => return true,
+        }
+        shell::redirect_targets(part).iter().all(|t| {
+            let t = shell::expand_vars(t);
+            let p = normalize(Path::new(&t), &self.cwd);
+            !t.contains('$')
+                && (paths::is_device(&p)
+                    || ((self.in_working_dirs(&p) || self.in_temp(&p)) && self.protected(&p).is_none()))
+        })
+    }
+
+    /// `path`, when it is a protected file as written or where it really leads.
+    fn protected(&self, path: &Path) -> Option<PathBuf> {
+        let p = normalize(path, &self.cwd);
+        (is_protected(&p) || is_protected(&paths::real(&p))).then_some(p)
+    }
+
+    /// The protected file a call would change: the path a file tool writes, a redirect's file, or
+    /// one named to a command that makes, copies or edits files (`cp x .git/hooks/pre-commit`).
+    fn protected_write(&self, req: &Request) -> Option<PathBuf> {
+        const WRITERS: &[&str] = &["mkdir", "touch", "mv", "cp", "sed", "tee", "ln", "install", "chmod", "truncate"];
+        match &req.subject {
+            Subject::Path { path, write: true } => self.protected(path),
+            Subject::Command(c) if !req.read_only => split_compound(c).iter().find_map(|part| {
+                let mut named = shell::redirect_targets(part);
+                let words = mode::shell_words(part);
+                if words.first().is_some_and(|w| WRITERS.contains(&mode::program(w).as_str())) {
+                    named.extend(words[1..].iter().map(|w| w.rsplit('=').next().unwrap_or(w).to_string()));
+                }
+                named
+                    .iter()
+                    .flat_map(|w| shell::expand_braces(&shell::expand_vars(w)))
+                    .find_map(|w| self.protected(Path::new(&w)))
+            }),
+            _ => None,
+        }
     }
 
     pub fn decide(&self, req: &Request) -> Decision {
@@ -452,6 +507,14 @@ impl Engine {
         if self.mode == PermissionMode::Plan && self.plan_allows(req) {
             return Decision::Allow { reason: Reason::Mode(self.mode) };
         }
+        // Modes that edit unasked, and the sandbox, still ask before a file that decides what runs next.
+        if let Some(p) = self.protected_write(req).filter(|_| self.mode != PermissionMode::Plan) {
+            let reason = Reason::Protected(p);
+            return match self.mode {
+                PermissionMode::DontAsk => Decision::Deny { reason },
+                _ => Decision::Ask { reason, suggestions: vec![] },
+            };
+        }
         // Auto does the job and stops only before damage or something leaving the machine.
         if self.mode == PermissionMode::Auto && self.auto_allows(req) {
             return Decision::Allow { reason: Reason::Mode(self.mode) };
@@ -483,6 +546,10 @@ impl Engine {
                 Subject::Command(c) => split_compound(c).iter().all(|part| {
                     let first = part.split_whitespace().next().unwrap_or("");
                     ACCEPT_EDITS_COMMANDS.contains(&first)
+                        // `sed '1e cmd'` runs a program; a variable or brace may name any file.
+                        && (first != "sed" || readonly::sed_edits_only_its_files(part))
+                        && !readonly::rewrites_words(part)
+                        && !shell::expand_vars(part).contains(" /")
                         && !part.contains("..")
                         && !part.contains(" /")
                         && rule::substitutions(part).is_empty()
@@ -540,7 +607,7 @@ impl Engine {
                 !paths::is_secret(&p) && !paths::is_secret(&paths::real(&p))
             }
             Subject::Command(c) if req.read_only => no_secret(c),
-            Subject::Command(c) => mode::reads_the_web(c) && no_secret(c),
+            Subject::Command(c) => reads_the_web(c) && no_secret(c),
             _ => false,
         }
     }
@@ -584,7 +651,11 @@ impl Engine {
         let mut out = vec![];
         const STREAMS: &[&str] = &["/dev/null", "/dev/stdin", "/dev/stdout", "/dev/stderr", "/dev/tty"];
         for part in split_compound(cmd) {
-            for word in part.split_whitespace().skip(1) {
+            // As written, and as the shell will read them: `$HOME/.ssh/id_rsa`, `/e"tc"/passwd`.
+            let raw: Vec<String> = part.split_whitespace().skip(1).map(str::to_string).collect();
+            let read = mode::shell_words(&part).into_iter().skip(1);
+            let words: Vec<String> = read.filter(|w| !raw.contains(w)).chain(raw.iter().cloned()).collect();
+            for word in words.iter().flat_map(|w| shell::expand_braces(&shell::expand_vars(w))) {
                 // `2>/x`, `<x`, `--out=/x`, `"x"`: the path inside.
                 let w = word.trim_start_matches(|c: char| c.is_ascii_digit()).trim_start_matches(['<', '>', '&']);
                 let w = if word.starts_with('-') { w.split_once('=').map(|(_, v)| v).unwrap_or("") } else { w };
@@ -600,7 +671,7 @@ impl Engine {
                 }
                 let readable =
                     self.read_dirs.iter().any(|d| is_within(&p, d) && is_within(&paths::real(&p), &paths::real(d)));
-                if !self.in_working_dirs(&p) && !readable {
+                if !self.in_working_dirs(&p) && !readable && !out.contains(&p) {
                     out.push(p);
                 }
             }

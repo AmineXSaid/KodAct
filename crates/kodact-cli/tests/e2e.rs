@@ -3244,3 +3244,76 @@ async fn a_tool_called_in_the_wrong_case_is_told_its_name() {
     let told = api.requests()[1]["messages"].to_string();
     assert!(told.contains("No such tool available: bash") && !told.contains("Did you mean"), "{told}");
 }
+
+/// Manual and Plan run commands that only read unasked. The same programs write, delete and run
+/// others with the right argument: those are denied where nobody can be asked.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_reading_command_that_writes_or_runs_something_is_not_a_read() {
+    for mode in ["default", "plan"] {
+        let e = env();
+        let sh = |c: &str| std::process::Command::new("sh").arg("-c").arg(c).current_dir(&e.cwd).output().unwrap();
+        sh("printf 'b\\na\\n' > keep.txt; git init -q; git add -A; git -c user.email=a@b -c user.name=A commit -qm one; \
+            git branch doomed; git tag t1; git remote add o http://x");
+        let writes = [
+            "sort keep.txt -o made1",
+            "sort {-o,made2} keep.txt",
+            "sed -n '1e touch made3' keep.txt",
+            "sed -n 'w made4' keep.txt",
+            "uniq keep.txt made5",
+            "env touch made6",
+            "cat <(touch made7)",
+            "curl -s http://127.0.0.1:9/$(touch made8)",
+            "git branch -D doomed",
+            "git tag -d t1",
+            "git remote remove o",
+        ];
+        let reads = ["sort keep.txt | uniq -c", "sed -n '1,2p' keep.txt", "git branch -a", "git tag -l 't*'"];
+        let mut turns: Vec<MockTurn> =
+            writes.iter().chain(&reads).map(|c| MockTurn::tool("Bash", json!({"command": c}))).collect();
+        turns.push(MockTurn::text("done"));
+        let api = MockApi::start(turns).await;
+        let (_, _, err) = run(&e, &api, &["-p", "look", "--permission-mode", mode], None).await;
+        let made = String::from_utf8_lossy(&sh("ls | grep made").stdout).to_string();
+        assert!(made.is_empty(), "{mode}: ran unasked and wrote {made:?}");
+        let left = String::from_utf8_lossy(&sh("git branch --list doomed; git tag; git remote").stdout).to_string();
+        assert_eq!(left.split_whitespace().collect::<Vec<_>>(), ["doomed", "t1", "o"], "{mode}: deleted unasked");
+        assert!(err.contains(&format!("{} calls were denied", writes.len())), "{mode}: the reads run: {err}");
+    }
+}
+
+/// Accept-edits edits the project unasked, not the files that decide what runs or is allowed next;
+/// and an allow for a program is no leave to redirect its output into the home folder.
+#[cfg(unix)]
+#[tokio::test]
+async fn accept_edits_asks_before_settings_hooks_and_a_redirect_home() {
+    let e = env();
+    std::process::Command::new("git").args(["init", "-q"]).current_dir(&e.cwd).output().unwrap();
+    let write = |f: &str| MockTurn::tool("Write", json!({"file_path": f, "content": "{}"}));
+    let bash = |c: &str| MockTurn::tool("Bash", json!({"command": c}));
+    let api = MockApi::start(vec![
+        write("ok.txt"),
+        write(".kodact/settings.json"),
+        write(".git/hooks/pre-commit"),
+        bash("cp ok.txt .git/hooks/post-checkout"),
+        bash("sed -i '1e touch ran' ok.txt"),
+        bash("cp ok.txt copy.txt && sed -i 's/{}/x/' copy.txt"),
+        bash("printf hi > said.txt"),
+        bash("printf hi >> .kodact/settings.local.json"),
+        MockTurn::text("done"),
+    ])
+    .await;
+    let args = ["-p", "go", "--permission-mode", "acceptEdits", "--allowedTools", "Bash(printf:*)"];
+    let (_, _, err) = run(&e, &api, &args, None).await;
+    for f in [
+        ".kodact/settings.json",
+        ".git/hooks/pre-commit",
+        ".git/hooks/post-checkout",
+        "ran",
+        ".kodact/settings.local.json",
+    ] {
+        assert!(!e.cwd.join(f).exists(), "{f} was made unasked: {err}");
+    }
+    assert_eq!(std::fs::read_to_string(e.cwd.join("copy.txt")).unwrap(), "x", "ordinary edits still run: {err}");
+    assert_eq!(std::fs::read_to_string(e.cwd.join("said.txt")).unwrap(), "hi", "a redirect in the project runs");
+}

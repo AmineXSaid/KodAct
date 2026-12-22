@@ -12,50 +12,7 @@ use kodact_platform::shell::Os;
 pub const DEFAULT_TIMEOUT_MS: u64 = 120_000;
 pub const MAX_TIMEOUT_MS: u64 = 600_000;
 
-/// First words of commands that only read.
-const READ_ONLY_COMMANDS: &[&str] = &[
-    "ls", "cat", "head", "tail", "wc", "pwd", "echo", "grep", "rg", "find", "which", "file", "stat", "tree", "du",
-    "df", "date", "whoami", "uname", "env", "printenv", "sort", "uniq", "cut", "diff", "basename", "dirname",
-    "realpath", "readlink", "true", "false", "type", "less", "more", "jq",
-];
-const READ_ONLY_GIT: &[&str] = &[
-    "status",
-    "diff",
-    "log",
-    "show",
-    "branch",
-    "remote",
-    "rev-parse",
-    "ls-files",
-    "blame",
-    "describe",
-    "tag",
-    "config --get",
-];
-
-/// Is every part of the command line known to be read-only?
-pub fn command_is_read_only(command: &str) -> bool {
-    let parts = kodact_permissions::split_compound(command);
-    !parts.is_empty()
-        && parts.iter().all(|p| {
-            if p.contains('>') || p.contains("$(") || p.contains('`') {
-                return false;
-            }
-            let mut words = p.split_whitespace();
-            match words.next() {
-                Some("git") => {
-                    let rest: Vec<&str> = words.collect();
-                    let rest = rest.join(" ");
-                    READ_ONLY_GIT.iter().any(|g| rest == *g || rest.starts_with(&format!("{g} ")))
-                        && !rest.contains("--output")
-                }
-                Some("find") => !p.contains("-exec") && !p.contains("-delete") && !p.contains("-fprint"),
-                Some("sed") => p.contains(" -n") && !p.contains(" -i"),
-                Some(w) => READ_ONLY_COMMANDS.contains(&w),
-                None => false,
-            }
-        })
-}
+pub use kodact_permissions::command_is_read_only;
 
 /// The shell tool. Its name stays `Bash` whatever the shell (permission rules,
 /// hooks and hosts match on it); its description and read-only check follow the shell.
@@ -205,9 +162,8 @@ pub fn powershell_is_read_only(command: &str) -> bool {
     let mut words = c.split_whitespace();
     match words.next().map(str::to_ascii_lowercase).as_deref() {
         Some("git") => {
-            let rest: Vec<&str> = words.collect();
-            let rest = rest.join(" ");
-            READ_ONLY_GIT.iter().any(|g| rest == *g || rest.starts_with(&format!("{g} "))) && !rest.contains("--output")
+            let args: Vec<&str> = words.map(|w| w.trim_matches(['"', '\''])).collect();
+            kodact_permissions::git_only_reads(&args)
         }
         Some(w) => READERS.contains(&w),
         None => false,
