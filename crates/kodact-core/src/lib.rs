@@ -1083,6 +1083,11 @@ pub fn build_session(
                 } else {
                     loaded.cwd.display().to_string()
                 };
+                if !loaded.cwd.as_os_str().is_empty() && !loaded.cwd.exists() {
+                    return Err(CoreError::Config(format!(
+                        "session {id} belongs to {home}, which is gone: add --fork-session to continue a copy here"
+                    )));
+                }
                 return Err(CoreError::Config(format!(
                     "session {id} belongs to {home}: resume it from there, or add --fork-session to continue a copy here"
                 )));
@@ -1313,6 +1318,7 @@ pub fn build_session(
     tools.register(Arc::new(advisor::Advisor { provider: provider.clone(), model: advisor.clone() }));
     let agent_store =
         (!opts.no_session_persistence).then(|| SessionStore::new(store.root.join("agents").join(&session_id)));
+    let known_tools = tools.names();
     if let Some(list) = &opts.tools {
         let names: Vec<String> = list.iter().flat_map(|s| kodact_permissions::split_rule_list(s)).collect();
         if !(names.len() == 1 && names[0] == "default") {
@@ -1327,6 +1333,24 @@ pub fn build_session(
     }
     let autonomous = opts.autonomous || settings.bool("/autonomous") == Some(true);
     let mut removed = removed_tools(&opts.disallowed_tools);
+    // `Bsah(rm:*)` forbids nothing and says nothing. Only a name close to a tool's is a slip:
+    // others may be of a tool that is off here, or that another CLI has.
+    let bare = removed.iter().filter_map(|r| Rule::parse(r).ok());
+    let mut named: Vec<String> = [&allow, &ask, &deny]
+        .into_iter()
+        .flatten()
+        .filter_map(|r| Rule::parse(r).ok())
+        .chain(bare)
+        .map(|r| r.tool)
+        .filter(|t| t.len() >= 4 && !t.contains('*') && !t.starts_with("mcp__") && !known_tools.contains(t))
+        .collect();
+    named.sort();
+    named.dedup();
+    for t in named {
+        if let Some(near) = known_tools.iter().find(|k| commands::edit_distance(k, &t) <= 2) {
+            warnings.push(format!("a permission rule names the tool {t}, which doesn't exist. Did you mean {near}?"));
+        }
+    }
     if opts.restricted {
         // Kept only when `--tools` names it.
         let named: Vec<String> =

@@ -14,6 +14,13 @@
   Auto deny them** unless a rule allows them. It no longer asks because a commit
   message or a file it writes mentions `docker` or `curl`.
 
+- **`Bash(echo:*)` let `echo x > src/main.rs` write over the file.** A rule for a
+  command no longer covers that; it still covers new files, files git ignores and
+  the session's own output. **Scripts that write over a tracked file this way**
+  need a rule for it: `Edit(report.txt)`.
+- **KodAct's own keys are taken out of what commands print** (`env` put them in
+  the saved conversation and sent them to the model).
+
 ### Conversations and settings survive damage and company
 - **Two KodActs continuing one conversation lost one side.** The second `-c`
   goes on in a copy and says so; `--resume <id>` warns.
@@ -23,7 +30,11 @@
   `kodact config add`, 2 or 3 were lost. Sessions started together are all saved.
 - **A setting of the wrong type is reported.** `"deny": "Bash(rm:*)"` was
   ignored; it counts as a list of one. Files with a byte order mark load.
-- **`--disallowedTools "Bash(rm"` stops the run** instead of forbidding nothing.
+- **`--disallowedTools "Bash(rm"` stops the run** instead of forbidding nothing,
+  and a rule for `Bsah` asks "Did you mean Bash?". A `--json-schema` with a type
+  that doesn't exist is refused before anything is sent.
+- **A worktree of a trusted repository is trusted with it.**
+- **A session whose folder is gone** says to continue it with `--fork-session`.
 
 ### Odd files, servers and disks
 - **Reading a pipe hung for ever and `/dev/zero` filled the memory**, by Read,

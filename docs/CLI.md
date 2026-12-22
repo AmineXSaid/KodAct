@@ -1169,7 +1169,7 @@ every command in the line: those inside `if`, `for`, `{ }`, `eval`, `sh -c`, a
 heredoc given to a shell, `find -exec`, and behind a variable set in the same
 line (`X=rm; $X f`):
 - deletes, also `find -delete` and one-line `python -c` or `node -e` code that
-  removes files;
+  removes files, or names a path outside the project while writing files;
 - work that was never committed: `git checkout -- .`, `git restore f`,
   `git stash drop`, `git rm -f`. Commits stay in git's reflog, so
   `commit --amend` and a rebase run;
@@ -1189,7 +1189,11 @@ given as text (`"deny": "Bash(rm:*)"`) counts as a list of one.
 
 **A rule for a program is not a rule for its output:** `Bash(npm test:*)` covers
 `npm test > out.log` in the project or the temp folder, not
-`npm test >> ~/.bashrc`. `Bash`, or a rule that spells the redirect, does.
+`npm test >> ~/.bashrc`. `Bash`, or a rule that spells the redirect, does. Nor
+does it cover writing over a file that is already there: `echo x > src/main.rs`
+asks (and is denied with `-p`), unless git ignores the file, the same session
+made it that way, edits are allowed (`acceptEdits`), or a rule covers it
+(`Edit(src/main.rs)`).
 
 **Dangerous commands are never approved automatically.**
 - A Bash command matching a high- or critical-risk pattern always asks (and

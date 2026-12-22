@@ -45,7 +45,23 @@ pub fn is_trusted(dir: &Path) -> bool {
     let home = canonical(&crate::home());
     let mut known = THIS_RUN.lock().unwrap().clone();
     known.extend(list());
-    known.iter().any(|t| dir.starts_with(t) && (dir == *t || (*t != home && t.parent().is_some())))
+    let covered =
+        |dir: &Path| known.iter().any(|t| dir.starts_with(t) && (dir == t || (*t != home && t.parent().is_some())));
+    covered(&dir) || worktree_of(&root(&dir)).is_some_and(|main| covered(&main))
+}
+
+/// The repository whose worktree `root` is, when both say so. A `.git` file alone proves nothing:
+/// a folder from elsewhere can hold one that points at a trusted repository.
+fn worktree_of(root: &Path) -> Option<PathBuf> {
+    let link = std::fs::read_to_string(root.join(".git")).ok()?;
+    let own = canonical(&root.join(link.strip_prefix("gitdir:")?.trim()));
+    let back = std::fs::read_to_string(own.join("gitdir")).ok()?;
+    if canonical(&own.join(back.trim())) != canonical(&root.join(".git")) {
+        return None;
+    }
+    let worktrees = own.parent().filter(|p| p.file_name().is_some_and(|n| n == "worktrees"))?;
+    let git = worktrees.parent().filter(|p| p.file_name().is_some_and(|n| n == ".git"))?;
+    git.parent().map(Path::to_path_buf)
 }
 
 /// Trust `dir`'s folder for this process only.

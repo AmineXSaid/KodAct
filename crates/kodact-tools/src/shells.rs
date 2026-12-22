@@ -169,7 +169,7 @@ impl Captured {
         }
         let skip = (from.saturating_sub(tail_start) as usize).min(self.tail.len());
         out.extend_from_slice(&self.tail[skip..]);
-        String::from_utf8_lossy(&out).into_owned()
+        hide_keys(String::from_utf8_lossy(&out).into_owned())
     }
 
     /// What arrived since the previous call.
@@ -188,8 +188,24 @@ impl Captured {
             out.push_str(&format!("\n[... {dropped} bytes of output omitted ...]\n"));
         }
         out.push_str(&String::from_utf8_lossy(&self.tail[extra..]));
-        out
+        hide_keys(out)
     }
+}
+
+/// `text` without the keys KodAct itself was given in its environment (`env`, `set -x`, a debug
+/// log): what a command prints is saved in the conversation and sent to the model.
+fn hide_keys(text: String) -> String {
+    static KEYS: OnceLock<Vec<(String, String)>> = OnceLock::new();
+    let keys = KEYS.get_or_init(|| {
+        let own = |n: &str| n.starts_with("KODACT_") && (n.contains("KEY") || n.contains("TOKEN"));
+        std::env::vars_os()
+            .filter_map(|(n, v)| Some((n.into_string().ok()?, v.into_string().ok()?)))
+            // A short value (a stand-in for a local server, a number) is in other text too.
+            .filter(|(n, v)| own(n) && v.len() >= 12 && !v.starts_with("env:"))
+            .collect()
+    });
+    let hide = |t: String, (n, v): &(String, String)| if t.contains(v) { t.replace(v, &format!("<{n}>")) } else { t };
+    keys.iter().fold(text, hide)
 }
 
 /// Read a stream to its end, keeping its start and end: a command that prints

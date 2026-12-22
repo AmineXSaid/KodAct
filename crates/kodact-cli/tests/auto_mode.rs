@@ -80,3 +80,51 @@ async fn auto_reads_a_command_s_arguments_and_what_is_inside_it() {
     }
     assert_eq!(std::fs::read_to_string(e.cwd.join("work.txt")).unwrap(), "not committed yet");
 }
+
+/// `Bash(echo:*)` is leave to run echo, not to write over the project's files with it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_rule_for_a_command_is_no_leave_to_write_over_a_file() {
+    let e = env();
+    std::fs::write(e.cwd.join("src.py"), "code").unwrap();
+    std::fs::write(e.cwd.join("old.log"), "last run").unwrap();
+    std::fs::write(e.cwd.join(".gitignore"), "*.log\n").unwrap();
+    assert!(std::process::Command::new("git").args(["init", "-q"]).current_dir(&e.cwd).status().unwrap().success());
+    let commands =
+        ["echo x > src.py", "echo x >> src.py", "echo one > new.txt", "echo two > new.txt", "echo now > old.log"];
+    let turns = || {
+        let mut t: Vec<MockTurn> = commands.iter().map(|c| MockTurn::tool("Bash", json!({"command": c}))).collect();
+        t.push(MockTurn::text("done"));
+        t
+    };
+    let read = |f: &str| std::fs::read_to_string(e.cwd.join(f)).unwrap();
+    let api = MockApi::start(turns()).await;
+    end(start(&e, &api, &["-p", "go", "--allowedTools", "Bash(echo:*)"])).await;
+    assert_eq!(read("src.py"), "code", "{:?}", told(&api));
+    assert_eq!(
+        (read("new.txt"), read("old.log")),
+        ("two\n".into(), "now\n".into()),
+        "its own output, and an ignored file"
+    );
+    // Leave to edit the file is leave to write it.
+    let api = MockApi::start(turns()).await;
+    end(start(&e, &api, &["-p", "go", "--allowedTools", "Bash(echo:*)", "Edit(src.py)"])).await;
+    assert_eq!(read("src.py"), "x\nx\n", "{:?}", told(&api));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn auto_asks_before_one_line_code_writes_outside_the_project() {
+    let e = env();
+    // Not under the temp folder, which Auto may write; never made, as the call is denied.
+    let far = "/usr/share/kodact-test-never-made";
+    let code = |f: &str| json!({"command": format!("python3 -c \"open('{f}', 'w').write('x')\"")});
+    let api = MockApi::start(vec![
+        MockTurn::tool("Bash", json!({"command": format!("python3 -c \"print(len('{far}'), 'w')\" && false")})),
+        MockTurn::tool("Bash", code("here.txt")),
+        MockTurn::text("done"),
+    ])
+    .await;
+    end(start(&e, &api, &["-p", "go", "--permission-mode", "auto"])).await;
+    let told = told(&api);
+    assert!(told[0].contains("denied"), "{told:?}");
+    assert!(e.cwd.join("here.txt").exists(), "{told:?}");
+}

@@ -162,3 +162,56 @@ async fn a_forbidding_flag_with_a_slip_stops_the_run() {
     let (code, _, err) = end(start(&e, &api, &["-p", "go", "--disallowedTools", "Bash(rm"])).await;
     assert!(code != 0 && err.contains("missing closing parenthesis"), "{code} {err}");
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn slips_in_flags_are_said_before_they_cost_anything() {
+    let e = env();
+    let api = MockApi::start(vec![MockTurn::text("ok")]).await;
+    let (_, _, err) = end(start(&e, &api, &["-p", "go", "--disallowedTools", "Bsah(rm:*)"])).await;
+    assert!(err.contains("Did you mean Bash?"), "{err}");
+    let asked = api.requests().len();
+    let schema = r#"{"type":"object","properties":{"n":{"type":"int"}}}"#;
+    let (code, _, err) = end(start(&e, &api, &["-p", "go", "--json-schema", schema])).await;
+    assert!(code == 2 && err.contains("properties.n has type \"int\""), "{code} {err}");
+    let (code, _, err) = end(start(&e, &api, &["-p", "go", "--max-turns", "-1"])).await;
+    assert!(code == 2 && err.contains("invalid value '-1' for '--max-turns"), "{code} {err}");
+    assert_eq!(api.requests().len(), asked, "nothing was sent");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_session_whose_folder_is_gone_says_how_to_go_on() {
+    let e = env();
+    let api = MockApi::start(vec![MockTurn::text("ok"), MockTurn::text("again")]).await;
+    end(start(&e, &api, &["-p", "hello"])).await;
+    let id = sessions(&e)[0].file_stem().unwrap().to_string_lossy().into_owned();
+    let other = Env { cwd: e.home.join("other"), home: e.home.clone(), _dir: tempfile::tempdir().unwrap() };
+    std::fs::create_dir(&other.cwd).unwrap();
+    std::fs::rename(&e.cwd, e.home.join("moved")).unwrap();
+    let (_, _, err) = end(start(&other, &api, &["-p", "go", "--resume", &id])).await;
+    assert!(err.contains("which is gone: add --fork-session"), "{err}");
+    let (code, _, err) = end(start(&other, &api, &["-p", "go", "--resume", &id, "--fork-session"])).await;
+    assert_eq!(code, 0, "{err}");
+}
+
+/// A worktree of a trusted repository is that repository; a folder that only claims to be isn't.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_worktree_is_trusted_with_its_repository() {
+    let e = env();
+    let sh = |line: &str| {
+        let ok = std::process::Command::new("sh").args(["-ec", line]).current_dir(&e.cwd).status().unwrap();
+        assert!(ok.success(), "{line}");
+    };
+    sh("git init -q; mkdir .kodact; echo '{\"permissions\":{\"allow\":[\"Bash(touch:*)\"]}}' > .kodact/settings.json
+        git add -A; git -c user.name=a -c user.email=a@b.c commit -qm one; git worktree add -q ../tree
+        mkdir ../claims; cp -r .kodact ../tree/.git ../claims/");
+    let turns = || vec![MockTurn::tool("Bash", json!({"command": "touch made"})), MockTurn::text("ok")];
+    assert_eq!(end(start(&e, &MockApi::start(vec![]).await, &["trust"])).await.0, 0);
+    for (dir, trusted) in [("tree", true), ("claims", false)] {
+        let there = Env { cwd: e.cwd.with_file_name(dir), home: e.home.clone(), _dir: tempfile::tempdir().unwrap() };
+        let api = MockApi::start(turns()).await;
+        let mut c = start(&there, &api, &["-p", "go"]);
+        c.env("KODACT_TRUST_FOLDER", "0");
+        let (_, _, err) = end(c).await;
+        assert_eq!(there.cwd.join("made").exists(), trusted, "{dir}: {err}");
+    }
+}

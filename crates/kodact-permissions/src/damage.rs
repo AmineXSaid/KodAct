@@ -160,6 +160,40 @@ const REMOVES: &[&str] = &[
     "unlink(",
 ];
 
+fn is_inline(part: &str, args: &[String]) -> bool {
+    part.contains("<<")
+        || args.iter().any(|a| matches!(a.as_str(), "-c" | "-e" | "--eval" | "eval" | "-r" | "-pe" | "-ne"))
+}
+
+fn is_interpreter(name: &str) -> bool {
+    name.starts_with("python") || ["node", "perl", "ruby", "php", "deno", "bun"].contains(&name)
+}
+
+/// The paths written out in full (`/srv/x`, `~/x`, `../x`) in one-line code that writes files.
+/// Which of them it writes isn't known, nor a path the code puts together.
+pub(crate) fn code_writes_to(part: &str) -> Vec<String> {
+    const WRITES: &[&str] = &[
+        "'w", "\"w", "'a'", "\"a\"", "'>", "\">", "write", "append", "mkdir", "makedirs", "copy", "move(", "rename",
+        "replace(", "touch(", "symlink", "truncate",
+    ];
+    let words = command_words(without_heredoc(part));
+    let Some((first, args)) = words.split_first() else { return vec![] };
+    if !is_interpreter(&program(first)) || !is_inline(part, args) || !WRITES.iter().any(|w| part.contains(w)) {
+        return vec![];
+    }
+    let quoted = part.split(['\'', '"']).map(|s| s.trim_end_matches('\\'));
+    let there = |s: &str| {
+        // `/api/users` is an address, not a file, on most machines.
+        let top = s.split('/').nth(1).unwrap_or_default();
+        !s.starts_with('/') || (!top.is_empty() && std::path::Path::new("/").join(top).exists())
+    };
+    quoted
+        .filter(|s| (s.starts_with('/') || s.starts_with("~/") || s.starts_with("../")) && !s.contains(' '))
+        .filter(|s| there(s))
+        .map(str::to_string)
+        .collect()
+}
+
 /// Whether a simple command does lasting damage or reaches outside, by its program and arguments.
 pub(crate) fn asks(part: &str) -> bool {
     let line = without_heredoc(part);
@@ -201,11 +235,7 @@ pub(crate) fn asks(part: &str) -> bool {
                 !a.starts_with('-') && a.split('/').next().is_some_and(|h| h.contains(':'))
             }
         }),
-        n if n.starts_with("python") || ["node", "perl", "ruby", "php", "deno", "bun"].contains(&n) => {
-            let inline = part.contains("<<")
-                || args.iter().any(|a| matches!(a.as_str(), "-c" | "-e" | "--eval" | "eval" | "-r" | "-pe" | "-ne"));
-            inline && REMOVES.iter().any(|r| part.contains(r))
-        }
+        n if is_interpreter(n) && is_inline(part, args) => REMOVES.iter().any(|r| part.contains(r)),
         "gh" | "glab" => match sub {
             "" | "browse" | "status" | "search" | "help" | "version" | "completion" => false,
             "api" => args.iter().enumerate().any(|(i, a)| {
@@ -349,6 +379,7 @@ mod tests {
             "vercel --prod",
             "python3 -m twine upload dist/*",
             "npm unpublish x",
+            "bun publish",
             "psql -c 'drop table users'",
             "psql <<EOF\nDELETE FROM users;\nEOF",
             "redis-cli flushall",

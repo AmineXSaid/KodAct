@@ -214,7 +214,7 @@ pub struct Opts {
     #[arg(long)]
     pub autocompact: Option<String>,
     /// Maximum number of agentic turns (print mode)
-    #[arg(long = "max-turns")]
+    #[arg(long = "max-turns", allow_negative_numbers = true)]
     pub max_turns: Option<u32>,
     /// Maximum dollar amount to spend on API calls (print mode)
     #[arg(long = "max-budget-usd")]

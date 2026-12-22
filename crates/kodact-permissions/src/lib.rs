@@ -22,7 +22,10 @@ pub use readonly::{command_is_read_only, git_only_reads, reads_the_web};
 pub use rule::{Rule, RuleError, RuleSpec};
 pub use shell::{split_compound, split_with_separators, Separator};
 
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
+use std::process::Stdio;
+use std::sync::{Arc, Mutex, PoisonError};
 
 /// What a tool call touches, for matching rule specifiers.
 #[derive(Debug, Clone, PartialEq)]
@@ -254,6 +257,8 @@ pub struct Engine {
     /// `--restricted`: file tools never reach outside the working directories (and the read
     /// dirs), whatever the mode or rules say.
     pub confined: bool,
+    /// Files an allowed command's redirect made in this session: it may write them again.
+    outputs: Arc<Mutex<HashSet<PathBuf>>>,
 }
 
 impl Engine {
@@ -276,6 +281,7 @@ impl Engine {
             turn_allow: vec![],
             turn_removed: vec![],
             confined: false,
+            outputs: Arc::default(),
         }
     }
 
@@ -403,6 +409,7 @@ impl Engine {
     /// `Bash(npm test:*)` allows a program with any arguments, not a file written anywhere:
     /// `npm test >> ~/.bashrc` is that rule's command and an edit it never named. The files a
     /// redirect writes must be in the working directories or the temp folder, and not protected.
+    /// Nor a file of the person's there already (`echo x > src/main.rs`): see [`Self::overwrites`].
     /// A rule for every command, or one that spells its redirect, covers it.
     fn redirects_within(&self, rule: &Rule, subject: &Subject) -> bool {
         let Subject::Command(part) = subject else { return true };
@@ -415,8 +422,41 @@ impl Engine {
             let p = normalize(Path::new(&t), &self.cwd);
             !t.contains('$')
                 && (paths::is_device(&p)
-                    || ((self.in_working_dirs(&p) || self.in_temp(&p)) && self.protected(&p).is_none()))
+                    || ((self.in_working_dirs(&p) || self.in_temp(&p))
+                        && self.protected(&p).is_none()
+                        && !self.overwrites(&p)))
         })
+    }
+
+    /// Would a redirect to `path` write over work nobody gave leave to edit? Not a new file, one
+    /// such a redirect made before, one git ignores (`npm test > test.log`, run after run), one in
+    /// the temp folder, nor any where edits are allowed.
+    fn overwrites(&self, path: &Path) -> bool {
+        if self.mode == PermissionMode::AcceptEdits || self.in_temp(path) && !self.in_working_dirs(path) {
+            return false;
+        }
+        let mut outputs = self.outputs.lock().unwrap_or_else(PoisonError::into_inner);
+        if path.symlink_metadata().is_err() {
+            outputs.insert(path.to_path_buf());
+            return false;
+        }
+        if outputs.contains(path) {
+            return false;
+        }
+        drop(outputs);
+        let edit = Request {
+            tool: "Write",
+            subject: Subject::Path { path: path.to_path_buf(), write: true },
+            read_only: false,
+            sandboxed: false,
+        };
+        if self.allow_rules().any(|r| r.matches(&edit, &self.cwd, MatchMode::All)) {
+            return false;
+        }
+        let mut git = std::process::Command::new("git");
+        git.args(["check-ignore", "-q", "--"]).arg(path).current_dir(&self.cwd);
+        git.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+        !git.status().is_ok_and(|s| s.success())
     }
 
     /// `path`, when it is a protected file as written or where it really leads.
@@ -658,7 +698,9 @@ impl Engine {
             // As written, and as the shell will read them: `$HOME/.ssh/id_rsa`, `/e"tc"/passwd`.
             let raw: Vec<String> = part.split_whitespace().skip(1).map(str::to_string).collect();
             let read = mode::shell_words(&part).into_iter().skip(1);
-            let words: Vec<String> = read.filter(|w| !raw.contains(w)).chain(raw.iter().cloned()).collect();
+            let mut words: Vec<String> = read.filter(|w| !raw.contains(w)).chain(raw.iter().cloned()).collect();
+            // `python3 -c "open('/srv/x', 'w')"`: a file one-line code writes.
+            words.extend(damage::code_writes_to(&part));
             for word in words.iter().flat_map(|w| shell::expand_braces(&shell::expand_vars(w))) {
                 // `2>/x`, `<x`, `--out=/x`, `"x"`: the path inside.
                 let w = word.trim_start_matches(|c: char| c.is_ascii_digit()).trim_start_matches(['<', '>', '&', '|']);
@@ -695,7 +737,7 @@ impl Engine {
         let dest = "localSettings".to_string();
         match &req.subject {
             Subject::Command(c) => {
-                let rules: Vec<RuleValue> = split_compound(c)
+                let mut rules: Vec<RuleValue> = split_compound(c)
                     .iter()
                     .filter(|part| !self.cd_within(part))
                     .filter_map(|part| {
@@ -703,6 +745,16 @@ impl Engine {
                             .map(|rule| RuleValue { tool_name: req.tool.to_string(), rule_content: Some(rule) })
                     })
                     .collect();
+                // Written over by a redirect: the command's rule alone would ask again.
+                for t in split_compound(c).iter().flat_map(|p| shell::redirect_targets(p)) {
+                    let p = normalize(Path::new(&shell::expand_vars(&t)), &self.cwd);
+                    if let Ok(rel) = p.strip_prefix(&self.cwd) {
+                        if p.is_file() && self.protected(&p).is_none() && self.overwrites(&p) {
+                            let rule_content = Some(rel.display().to_string());
+                            rules.push(RuleValue { tool_name: "Edit".into(), rule_content });
+                        }
+                    }
+                }
                 if rules.is_empty() {
                     vec![]
                 } else {

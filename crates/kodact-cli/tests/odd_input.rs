@@ -167,3 +167,20 @@ async fn an_answer_a_full_disk_drops_is_a_failure() {
         assert!(err.contains("cannot write the output"), "{err}");
     }
 }
+
+/// What a command prints is saved and sent: KodAct's own key is not part of it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_command_s_output_does_not_hold_kodact_s_own_key() {
+    let e = env();
+    let api = MockApi::start(vec![
+        MockTurn::tool("Bash", json!({"command": "env; echo ${#KODACT_API_KEY}"})),
+        MockTurn::text("ok"),
+    ])
+    .await;
+    let mut c = start(&e, &api, &["-p", "go", "--dangerously-skip-permissions"]);
+    c.env("KODACT_API_KEY", "sk-own-0123456789abcdef");
+    end(c).await;
+    let told = told(&api);
+    assert!(told[0].contains("KODACT_API_KEY=<KODACT_API_KEY>") && told[0].contains("23"), "{told:?}");
+    assert!(!told[0].contains("0123456789abcdef"), "{told:?}");
+}

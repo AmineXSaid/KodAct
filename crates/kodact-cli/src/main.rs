@@ -64,10 +64,13 @@ fn launch_options(o: &Opts) -> Result<LaunchOptions, Fail> {
         (None, None) => None,
     };
     let json_schema = match &o.json_schema {
-        Some(s) => Some(
-            serde_json::from_str::<Value>(s)
-                .map_err(|e| Fail::usage(format!("--json-schema is not valid JSON: {e}")))?,
-        ),
+        Some(s) => {
+            let v = serde_json::from_str::<Value>(s)
+                .map_err(|e| Fail::usage(format!("--json-schema is not valid JSON: {e}")))?;
+            // Before any request: no reply can match a type that doesn't exist.
+            schema_slip(&v, "").map_or(Ok(()), |e| Err(Fail::usage(format!("--json-schema: {e}"))))?;
+            Some(v)
+        }
         None => None,
     };
     let resume = match (&o.resume, o.continue_) {
@@ -1143,6 +1146,34 @@ fn pick_to_resume(prompt: Option<String>, mut opts: Opts) -> (Option<String>, Op
         return (Some("/resume".into()), opts);
     }
     (prompt, opts)
+}
+
+/// What is wrong with a JSON schema, where that is plain: a type that doesn't exist, a schema that
+/// isn't an object. `at` is the place in it.
+fn schema_slip(schema: &Value, at: &str) -> Option<String> {
+    const TYPES: [&str; 7] = ["object", "array", "string", "number", "integer", "boolean", "null"];
+    let place = if at.is_empty() { "the schema" } else { at };
+    let Value::Object(s) = schema else {
+        return (!schema.is_boolean()).then(|| format!("{place} must be an object"));
+    };
+    let named = match s.get("type") {
+        Some(Value::Array(a)) => a.iter().collect(),
+        Some(t) => vec![t],
+        None => vec![],
+    };
+    if let Some(t) = named.into_iter().find(|t| !t.as_str().is_some_and(|t| TYPES.contains(&t))) {
+        return Some(format!("{place} has type {t}; a type is one of {}", TYPES.join(", ")));
+    }
+    let one = ["items", "additionalProperties", "not"].into_iter().filter_map(|k| Some((k.to_string(), s.get(k)?)));
+    let many = ["properties", "$defs", "definitions"].into_iter().filter_map(|k| Some((k, s.get(k)?.as_object()?)));
+    let many = many.flat_map(|(k, m)| m.iter().map(move |(n, v)| (format!("{k}.{n}"), v)));
+    let any = ["anyOf", "oneOf", "allOf"].into_iter().filter_map(|k| Some((k, s.get(k)?.as_array()?)));
+    let any = any.flat_map(|(k, a)| a.iter().enumerate().map(move |(i, v)| (format!("{k}[{i}]"), v)));
+    // An older draft's list of items, one schema each, is left alone.
+    one.filter(|(_, v)| !v.is_array())
+        .chain(many)
+        .chain(any)
+        .find_map(|(k, v)| schema_slip(v, &if at.is_empty() { k } else { format!("{at}.{k}") }))
 }
 
 fn unknown_flag_exit((flag, near): (String, Option<String>)) -> ! {
