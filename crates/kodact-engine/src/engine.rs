@@ -472,6 +472,9 @@ pub(crate) fn background_text(list: &str, ports_isolated: bool) -> String {
 const SUMMARY_RETRY: &str = "Your previous attempt returned no summary. Write the summary now, from what you \
                              already know; do not analyze further.";
 
+/// Stop-hook send-backs in a row, with no tool call between them, before the turn is stopped.
+const STOP_HOOK_IDLE_ROUNDS: u32 = 3;
+
 /// The error of a turn that ended with no answer (its last replies were all reasoning).
 const NO_ANSWER: &str = "The model stopped without an answer: its last replies had only reasoning, with no \
                          text and no tool call.";
@@ -2051,6 +2054,38 @@ impl Engine {
 
     /// How many retries [`Self::api_retry_wait`] allows at most: `KODACT_MAX_RETRIES`, else
     /// more for a run with a time limit, which stops on its clock instead.
+    /// Counts a Stop hook's send-back: true once it has sent the model back
+    /// [`STOP_HOOK_IDLE_ROUNDS`] times in a row with no tool call between them. A model that acts
+    /// on the hook (runs the linter it asked for) resets the count, however long that takes.
+    fn stop_hook_spins(&self, rounds: &mut u32, tools_then: &mut u32, tools_now: u32) -> bool {
+        if *rounds > 0 && tools_now > *tools_then {
+            *rounds = 0;
+        }
+        *rounds += 1;
+        *tools_then = tools_now;
+        *rounds > STOP_HOOK_IDLE_ROUNDS
+    }
+
+    /// Ends a turn a Stop hook kept going without any work done: an error, so a script doesn't
+    /// count it as done, saying what the hook asked and how a hook avoids this.
+    fn stop_hook_gave_up(
+        &mut self,
+        started: std::time::Instant,
+        mut turn: TurnAcc,
+        last_text: Option<String>,
+        asked: &str,
+    ) -> TurnResult {
+        let asked = asked.trim();
+        let msg = format!(
+            "Stopped: the Stop hook sent the model back {STOP_HOOK_IDLE_ROUNDS} times in a row and it did nothing \
+             between them (no tool call). The hook said: {asked}. A Stop hook should let the turn end when \
+             `stop_hook_active` is true, or when what it asks for is done."
+        );
+        self.notice(NoticeLevel::Error, msg.clone());
+        turn.errors.push(msg);
+        self.finish(started, turn, ResultSubtype::ErrorDuringExecution, last_text, Some("stop_hook_loop".into()), None)
+    }
+
     fn api_retry_cap(&self) -> u32 {
         std::env::var("KODACT_MAX_RETRIES")
             .ok()
@@ -2935,6 +2970,10 @@ impl Engine {
         let mut fallback: Option<String> = None;
         let mut fallbacks = self.cfg.fallback_models.clone().into_iter();
         let mut stop_hook_active = false;
+        // Stop-hook sends-back in a row with no tool call between them, and the tool count at the
+        // last one: a hook that keeps saying "go on" to a model that does nothing loops forever.
+        let mut idle_stop_rounds = 0u32;
+        let mut tools_at_stop_round = 0u32;
         // `--json-schema` replies sent back for not fitting the schema, this turn.
         let mut schema_retries = 0u32;
         // Compactions for length this turn, and the conversation's length right after the last.
@@ -3926,6 +3965,9 @@ impl Engine {
             }
             if let (Some(feedback), None) = (o.blocked.clone(), o.stop.clone()) {
                 if stop_event.exit2_effect() == Exit2Effect::BlockToModel {
+                    if self.stop_hook_spins(&mut idle_stop_rounds, &mut tools_at_stop_round, turn.tool_calls) {
+                        return self.stop_hook_gave_up(started, turn, last_text, &feedback);
+                    }
                     stop_hook_active = true;
                     self.push_user(Message::user_text(format!("Stop hook feedback:\n{feedback}")), true, None, true);
                     continue;
@@ -3935,8 +3977,11 @@ impl Engine {
             // does: the hook has something the model must answer before it finishes. The hook sees
             // `stop_hook_active` on the next stop, which is how it avoids asking forever.
             if o.stop.is_none() && !o.additional_context.is_empty() {
-                stop_hook_active = true;
                 let context = o.additional_context.join("\n");
+                if self.stop_hook_spins(&mut idle_stop_rounds, &mut tools_at_stop_round, turn.tool_calls) {
+                    return self.stop_hook_gave_up(started, turn, last_text, &context);
+                }
+                stop_hook_active = true;
                 self.push_user(Message::user_text(format!("Stop hook feedback:\n{context}")), true, None, true);
                 continue;
             }

@@ -116,6 +116,7 @@ known to help until it is measured.
 | Slash menu: own skills and commands before built-ins | None for scores (TUI only) | Not a harness change |
 | Script hint names the deny rule or hook that refused calls | None for scores (stderr message only) | Not a harness change |
 | Escape sequences skipped whole in the TUI and in -p to a terminal | None for scores (display only; the model gets the same output) | Not a harness change |
+| Stop-hook loop guard (3 idle send-backs) | `kodact-eval run --tasks stop-hook-loop` before/after: pass rate, requests, cost | No API key here; live runs are left to the user |
 
 ## Done
 

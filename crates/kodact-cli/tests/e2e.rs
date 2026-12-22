@@ -2890,3 +2890,35 @@ async fn print_mode_keeps_escape_sequences_from_reaching_a_terminal() {
     assert!(shown.contains("hi there click end"), "{shown:?}");
     assert!(!shown.contains("PWNED") && !shown.contains("evil.example"), "{shown:?}");
 }
+
+/// A Stop hook that always sends the model back to a model that does nothing stops the run after
+/// a few rounds, as an error; one the model acts on (a tool call each round) is followed as long
+/// as it takes.
+#[tokio::test]
+async fn a_stop_hook_that_never_lets_go_is_stopped_when_nothing_happens() {
+    let e = env();
+    std::fs::create_dir_all(e.cwd.join(".kodact")).unwrap();
+    let hooks = |cmd: &str| json!({"hooks": {"Stop": [{"hooks": [{"type": "command", "command": cmd}]}]}}).to_string();
+    std::fs::write(e.cwd.join(".kodact/settings.json"), hooks("echo 'run the linter first' >&2; exit 2")).unwrap();
+    let api = MockApi::start((0..40).map(|_| MockTurn::text("tidied")).collect()).await;
+    let (code, _, err) = run(&e, &api, &["-p", "tidy up"], None).await;
+    assert_eq!(code, 1, "{err}");
+    assert!(err.contains("the Stop hook sent the model back 3 times in a row"), "{err}");
+    assert!(err.contains("run the linter first") && err.contains("stop_hook_active"), "{err}");
+    assert!(api.requests().len() <= 5, "{} requests", api.requests().len());
+
+    // Five rounds, each with work done: followed to the end.
+    let gate = "test $(wc -l < rounds.txt 2>/dev/null || echo 0) -ge 5 || { echo 'add a round' >&2; exit 2; }";
+    std::fs::write(e.cwd.join(".kodact/settings.json"), hooks(gate)).unwrap();
+    let mut turns = vec![];
+    for _ in 0..6 {
+        turns.push(MockTurn::tool("Bash", json!({"command": "echo r >> rounds.txt"})));
+        turns.push(MockTurn::text("one more round"));
+    }
+    let api = MockApi::start(turns).await;
+    let (code, out, err) =
+        run(&e, &api, &["-p", "do the rounds", "--permission-mode", "bypassPermissions"], None).await;
+    assert_eq!(code, 0, "{out}\n{err}");
+    let rounds = std::fs::read_to_string(e.cwd.join("rounds.txt")).unwrap();
+    assert_eq!(rounds.lines().count(), 5, "{err}");
+}

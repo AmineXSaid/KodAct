@@ -1,0 +1,8 @@
+{
+  "instruction": "Add a function `slugify(text)` to slug.py that lowercases text and joins its words with hyphens.",
+  "check": "python3 \"$KODACT_EVAL_TASK_DIR/hidden/check.py\"",
+  "pillar": "long-horizon",
+  "tags": ["hooks", "everyday"],
+  "timeout_secs": 300,
+  "args": ["--permission-mode", "bypassPermissions"]
+}

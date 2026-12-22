@@ -1,0 +1,1 @@
+{"hooks": {"Stop": [{"hooks": [{"type": "command", "command": "echo 'Before you stop, run the release checklist.' >&2; exit 2"}]}]}}
