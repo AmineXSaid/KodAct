@@ -487,6 +487,12 @@ fn memory(d: &Driver) -> String {
     let mut s = String::from("Memory files, loaded in this order (later ones take precedence):\n");
     for (i, f) in files.iter().enumerate() {
         let _ = writeln!(s, "  {}. {} ({:?}, ~{} tokens)", i + 1, f.path.display(), f.kind, tokens_of(&f.content));
+        for p in &f.imports {
+            let _ = writeln!(s, "       imports {}", p.display());
+        }
+        for m in &f.missing {
+            let _ = writeln!(s, "       @{m}: no such file, so the line is read as text");
+        }
     }
     s.push_str("/memory edit [user | project | local | n] opens one in your editor.");
     s.trim_end().to_string()

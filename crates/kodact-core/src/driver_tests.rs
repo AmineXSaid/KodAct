@@ -2546,3 +2546,18 @@ async fn an_interrupted_shell_command_keeps_its_output_so_far() {
     assert!(text.contains("step 1") && text.contains("warn 1") && text.ends_with("Interrupted."), "{text}");
     assert!(!text.contains("never"), "{text}");
 }
+
+/// `/memory` lists what each file's `@path` lines brought in, and the ones that named no file
+/// (left as text, which the model reads as a line saying "@docs/missing.md").
+#[tokio::test]
+async fn memory_lists_imports_and_the_ones_not_found() {
+    let mut t = driver();
+    std::fs::create_dir_all(t.proj.join("docs")).unwrap();
+    std::fs::write(t.proj.join("KODACT.md"), "Root.\n@docs/style.md\n@docs/missing.md\n@here is not a path\n").unwrap();
+    std::fs::write(t.proj.join("docs/style.md"), "Tabs.\n@../KODACT.md\n").unwrap();
+    let out = local(&mut t.d, "/memory").await;
+    assert!(out.contains(&format!("imports {}", t.proj.join("docs/style.md").display())), "{out}");
+    assert!(out.contains("@docs/missing.md: no such file"), "{out}");
+    assert!(!out.contains("@here"), "prose that starts with @ is not an import: {out}");
+    assert_eq!(out.matches("imports").count(), 1, "the cycle back to KODACT.md is not listed: {out}");
+}

@@ -16,12 +16,22 @@ pub struct MemoryFile {
     pub path: PathBuf,
     pub kind: MemoryKind,
     pub content: String,
+    /// The files its `@path` lines brought in, nested ones included, in the order read.
+    pub imports: Vec<PathBuf>,
+    /// `@path` lines that look like a file but name none that can be read: left as text.
+    pub missing: Vec<String>,
 }
 
 const MAX_IMPORT_DEPTH: usize = 5;
 
 /// Expand `@path` imports (outside code fences) recursively.
-fn expand_imports(content: &str, dir: &Path, depth: usize, seen: &mut Vec<PathBuf>) -> String {
+fn expand_imports(
+    content: &str,
+    dir: &Path,
+    depth: usize,
+    seen: &mut Vec<PathBuf>,
+    missing: &mut Vec<String>,
+) -> String {
     if depth >= MAX_IMPORT_DEPTH {
         return content.to_string();
     }
@@ -40,11 +50,13 @@ fn expand_imports(content: &str, dir: &Path, depth: usize, seen: &mut Vec<PathBu
                     if let Ok(text) = std::fs::read_to_string(&canon) {
                         seen.push(canon.clone());
                         let parent = canon.parent().unwrap_or(dir).to_path_buf();
-                        out.push_str(&expand_imports(&text, &parent, depth + 1, seen));
+                        out.push_str(&expand_imports(&text, &parent, depth + 1, seen, missing));
                         out.push('\n');
                         continue;
                     }
                 }
+            } else if raw.contains(['/', '.']) && !missing.iter().any(|m| m == raw) {
+                missing.push(raw.to_string());
             }
         }
         out.push_str(line);
@@ -60,8 +72,10 @@ fn push(files: &mut Vec<MemoryFile>, path: PathBuf, kind: MemoryKind) {
     }
     let dir = path.parent().unwrap_or(Path::new("/")).to_path_buf();
     let mut seen = vec![path.canonicalize().unwrap_or(path.clone())];
-    let content = expand_imports(&text, &dir, 0, &mut seen);
-    files.push(MemoryFile { path, kind, content });
+    let mut missing = vec![];
+    let content = expand_imports(&text, &dir, 0, &mut seen, &mut missing);
+    let imports = seen.split_off(1);
+    files.push(MemoryFile { path, kind, content, imports, missing });
 }
 
 /// Memory for a session in `cwd`: the user file, then project files from the

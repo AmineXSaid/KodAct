@@ -120,6 +120,7 @@ known to help until it is measured.
 | ExitPlanMode refused out of plan mode | None for scores (the mode stays as chosen) | Not a harness change |
 | Heredoc bodies kept with their command for permission rules | `kodact-eval run` on tasks run with --allowedTools: denials per task | No API key here; live runs are left to the user |
 | Dropped image paths attached in the TUI | None for scores (TUI only) | Not a harness change |
+| /memory lists imports and missing ones | None for scores (display only) | Not a harness change |
 
 ## Done
 
