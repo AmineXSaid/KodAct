@@ -2333,3 +2333,27 @@ fn a_wrapped_task_list_keeps_every_item_under_its_text() {
     }
     assert_eq!(seen, 3, "{rows:#?}");
 }
+
+/// A screenshot dragged onto the terminal arrives as its pasted path, quoted or with escaped
+/// spaces: it is attached as an image, not typed into the prompt. Any other paste is text.
+#[test]
+fn a_dropped_image_path_is_attached_not_typed() {
+    let d = tempfile::tempdir().unwrap();
+    let png = d.path().join("Screen Shot 1.png");
+    // A 1×1 PNG.
+    let bytes: [u8; 67] = [
+        0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52, 0x00, 0x00,
+        0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x06, 0x00, 0x00, 0x00, 0x1f, 0x15, 0xc4, 0x89, 0x00, 0x00, 0x00,
+        0x0d, 0x49, 0x44, 0x41, 0x54, 0x78, 0xda, 0x63, 0xfc, 0xcf, 0xc0, 0x50, 0x0f, 0x00, 0x04, 0x85, 0x01, 0x80,
+        0x84, 0xa9, 0x8c, 0x21, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4e, 0x44, 0xae,
+    ];
+    std::fs::write(&png, bytes).unwrap();
+    let p = png.display().to_string();
+    let mut a = app();
+    a.on_term_event(Event::Paste(format!("'{p}'")));
+    a.on_term_event(Event::Paste(p.replace(' ', "\\ ")));
+    assert_eq!(a.pending_images.len(), 2, "both forms attach");
+    assert_eq!(a.editor.text(), "", "nothing typed");
+    a.on_term_event(Event::Paste(d.path().join("notes.txt").display().to_string()));
+    assert!(a.editor.text().ends_with("notes.txt"), "a path that isn't an image is text");
+}

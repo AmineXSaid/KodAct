@@ -2906,6 +2906,19 @@ impl App {
                 if let Some(e) = self.dialog.as_mut().and_then(|d| d.typing.as_mut()) {
                     e.insert(&text);
                 } else if self.dialog.is_none() {
+                    // A file dragged onto the terminal arrives as its path, pasted: an image's is
+                    // attached, as `--image` would, instead of sent as text the model can't open.
+                    if let Some(path) = dropped_image_path(&text) {
+                        match super::clipboard::AttachedImage::from_path(&path).and_then(|img| {
+                            let name = img.name.clone();
+                            self.attach_image(img).map(|_| name)
+                        }) {
+                            Ok(name) => self.flash_hint(format!("Attached {name}")),
+                            Err(e) => self.flash_hint(e),
+                        }
+                        self.dirty = true;
+                        return vec![];
+                    }
                     let text = self.fold_paste(text);
                     self.editor.insert(&text);
                 }
@@ -3784,3 +3797,35 @@ pub(super) fn wrap_words(line: &str, width: usize) -> Vec<String> {
 
 #[cfg(test)]
 mod tests;
+
+/// The image file a paste names, when the paste is exactly one path to an existing image: as
+/// terminals paste a dropped file, quoted (`'/a/Screen Shot.png'`), with escaped spaces
+/// (`/a/Screen\ Shot.png`), as a `file://` URL, or under `~`.
+fn dropped_image_path(text: &str) -> Option<std::path::PathBuf> {
+    let t = text.trim();
+    if t.is_empty() || t.contains('\n') {
+        return None;
+    }
+    let unquoted = match (t.chars().next(), t.chars().last()) {
+        (Some(q @ ('\'' | '"')), Some(e)) if q == e && t.len() > 1 => t[1..t.len() - 1].to_string(),
+        _ => {
+            let mut out = String::new();
+            let mut it = t.chars();
+            while let Some(c) = it.next() {
+                match c {
+                    '\\' => out.extend(it.next()),
+                    c if c.is_whitespace() => return None,
+                    c => out.push(c),
+                }
+            }
+            out
+        }
+    };
+    let raw = unquoted.strip_prefix("file://").unwrap_or(&unquoted);
+    let path = match raw.strip_prefix("~/") {
+        Some(rest) => std::path::PathBuf::from(std::env::var_os("HOME")?).join(rest),
+        None => std::path::PathBuf::from(raw),
+    };
+    let ext = path.extension()?.to_str()?.to_ascii_lowercase();
+    (matches!(ext.as_str(), "png" | "jpg" | "jpeg" | "gif" | "webp") && path.is_file()).then_some(path)
+}
