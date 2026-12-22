@@ -2204,6 +2204,25 @@ mod tests {
         assert!(text.contains("had an error") && text.contains("try again in a moment"), "the end is written: {text}");
     }
 
+    /// A sub-agent's retry, passed up with its name, is drawn as the same card, named as the
+    /// sub-agent's: not as raw text, and not as the session's own trouble.
+    #[test]
+    fn a_sub_agents_retry_is_a_card_with_its_name() {
+        let mut a = app(false);
+        a.busy = true;
+        a.on_event(UiEvent::Engine(kodact_engine::EngineEvent::Notice {
+            level: kodact_engine::NoticeLevel::Warning,
+            text:
+                "Investigate flaky test: API Error: HTTP 500 (error) from http://gw.example.com/v1/chat/completions: \
+                   boom. Retrying in 6s (attempt 1 of 1)."
+                    .into(),
+        }));
+        let lines: Vec<String> = a.take_pending().iter().map(crate::tui::text::plain).collect();
+        let text = lines.join("\n");
+        assert!(text.contains("Investigate flaky test (sub-agent): gw.example.com had an error"), "{text}");
+        assert!(!text.contains("API Error:"), "{text}");
+    }
+
     /// `/help` in a panel: a line too long for the box wraps under its indent, whole, instead of
     /// being cut with "…" (test report 2026-12-20: "(also /b…" then "/share)"), and End scrolls
     /// to the last wrapped row.

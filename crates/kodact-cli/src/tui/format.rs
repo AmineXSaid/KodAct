@@ -47,6 +47,11 @@ pub fn reflow(text: &str) -> Vec<String> {
 /// naming the model and the endpoint) and a next step with the short technical
 /// detail. `None` for anything else, which is shown as it is.
 pub fn human_api_error(text: &str, model: &str, endpoint: &str) -> Option<(String, String)> {
+    // A sub-agent's notice carries its name in front: "Investigate flaky test: API Error: …".
+    let (agent, text) = match text.find(": API Error: ") {
+        Some(i) if !text.starts_with("API Error: ") => (Some(&text[..i]), &text[i + 2..]),
+        _ => (None, text),
+    };
     let rest = text.strip_prefix("API Error: ")?;
     // "... Retrying in 6s (attempt 2)." stays as a tail on the headline.
     let (rest, retry) = match rest.find(". Retrying in ") {
@@ -131,6 +136,10 @@ pub fn human_api_error(text: &str, model: &str, endpoint: &str) -> Option<(Strin
     };
     let head = match retry {
         Some(r) => format!("{head} · {r}"),
+        None => head,
+    };
+    let head = match agent {
+        Some(a) => format!("{a} (sub-agent): {head}"),
         None => head,
     };
     Some((head, next))
