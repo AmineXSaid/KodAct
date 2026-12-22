@@ -2997,3 +2997,28 @@ async fn a_deny_rule_sees_the_command_however_it_is_spelled() {
     let (_, _, err) = run(&e, &api, &["-p", "tag it", "--allowedTools", "Bash(git tag:*)"], None).await;
     assert!(err.contains("1 call was denied"), "{err}");
 }
+
+/// Numbers and booleans a model sends as strings are taken as what they say: `"offset": "3"`
+/// reads from line 3 and `"replace_all": "true"` replaces every match, instead of each call
+/// coming back refused for its types.
+#[tokio::test]
+async fn arguments_sent_as_strings_are_taken_at_their_type() {
+    let e = env();
+    let f = e.cwd.join("a.txt");
+    std::fs::write(&f, (1..=10).map(|i| format!("row {i}\n")).collect::<String>()).unwrap();
+    let api = MockApi::start(vec![
+        MockTurn::tool("Read", json!({"file_path": f, "offset": "3", "limit": "2"})),
+        MockTurn::tool(
+            "Edit",
+            json!({"file_path": f, "old_string": "row", "new_string": "line", "replace_all": "true"}),
+        ),
+        MockTurn::text("done"),
+    ])
+    .await;
+    let (code, _, err) =
+        run(&e, &api, &["-p", "read and rename", "--permission-mode", "bypassPermissions"], None).await;
+    assert_eq!(code, 0, "{err}");
+    let told = api.requests()[1]["messages"].to_string();
+    assert!(told.contains("row 3") && told.contains("row 4") && !told.contains("row 5"), "{told}");
+    assert!(!std::fs::read_to_string(&f).unwrap().contains("row"), "every row replaced");
+}

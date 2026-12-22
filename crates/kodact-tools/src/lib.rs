@@ -118,6 +118,37 @@ pub trait Tool: Send + Sync {
     async fn call(&self, input: Value, ctx: &ToolContext) -> ToolOutput;
 }
 
+/// Values a model sent as strings that the schema types otherwise: `"offset": "3"`,
+/// `"replace_all": "true"`, a list sent as its JSON text. Each is turned into the type when the
+/// string parses as it, before the call is checked; refusing it cost a turn to resend the same
+/// call. Anything that doesn't parse is left for the check to report.
+pub fn coerce_to_schema(schema: &Value, input: &mut Value) {
+    let (Some(props), Some(obj)) = (schema.get("properties").and_then(Value::as_object), input.as_object_mut()) else {
+        return;
+    };
+    for (k, v) in obj.iter_mut() {
+        let (Some(ty), Some(s)) = (props.get(k).and_then(|p| p.get("type")).and_then(Value::as_str), v.as_str()) else {
+            continue;
+        };
+        let t = s.trim();
+        let new = match ty {
+            "integer" => t.parse::<i64>().ok().map(Value::from),
+            "number" => t.parse::<f64>().ok().filter(|f| f.is_finite()).map(Value::from),
+            "boolean" => match t {
+                "true" | "True" => Some(Value::Bool(true)),
+                "false" | "False" => Some(Value::Bool(false)),
+                _ => None,
+            },
+            "array" => serde_json::from_str::<Value>(t).ok().filter(Value::is_array),
+            "object" => serde_json::from_str::<Value>(t).ok().filter(Value::is_object),
+            _ => None,
+        };
+        if let Some(n) = new {
+            *v = n;
+        }
+    }
+}
+
 /// Minimal schema check: object input, required keys present, primitive types right.
 pub fn validate_required(schema: &Value, input: &Value) -> Result<(), String> {
     let Some(obj) = input.as_object() else { return Err("input must be a JSON object".into()) };

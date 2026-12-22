@@ -123,6 +123,7 @@ known to help until it is measured.
 | /memory lists imports and missing ones | None for scores (display only) | Not a harness change |
 | Deny rules match commands however spelled (git options, paths, launchers) | None for scores (denials only where a deny rule already applies) | Not a harness change |
 | Latin-1 files read and edited in their encoding | None for scores (no eval task holds a non-UTF-8 file) | Not a harness change on current tasks |
+| Stringly-typed tool arguments coerced to the schema type | `kodact-eval run` on an open model that quotes numbers: failed tool calls per task, turns | No API key here; live runs are left to the user |
 
 ## Done
 

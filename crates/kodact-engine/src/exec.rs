@@ -234,6 +234,7 @@ async fn run_one(
     if ctx.checkpointer.is_none() {
         ctx.checkpointer = Some(Arc::new(HistoryCheckpointer(shared.history.clone())));
     }
+    kodact_tools::coerce_to_schema(&tool.input_schema(), &mut input);
     if let Err(e) = tool.validate(&input, &ctx) {
         return CallResult::plain(id, ToolOutput::error(format!("<tool_use_error>{e}</tool_use_error>")));
     }
