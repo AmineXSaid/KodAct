@@ -3208,3 +3208,18 @@ async fn a_run_under_nohup_ignores_a_hangup() {
     let out = tokio::time::timeout(Duration::from_secs(20), child.wait_with_output()).await.unwrap().unwrap();
     assert!(out.status.success() && String::from_utf8_lossy(&out.stdout).contains("finished"), "{out:?}");
 }
+
+/// A PreToolUse hook whose decision is broken JSON is reported: it blocks nothing, and saying
+/// nothing would leave its author believing it does.
+#[tokio::test]
+async fn a_hook_with_broken_json_is_reported() {
+    let e = env();
+    std::fs::create_dir_all(e.cwd.join(".kodact")).unwrap();
+    let hooks = json!({"hooks": {"PreToolUse": [{"matcher": "Bash",
+        "hooks": [{"type": "command", "command": "echo '{\"decision\": \"blo'"}]}]}});
+    std::fs::write(e.cwd.join(".kodact/settings.json"), hooks.to_string()).unwrap();
+    let api =
+        MockApi::start(vec![MockTurn::tool("Bash", json!({"command": "echo ran"})), MockTurn::text("done")]).await;
+    let (_, _, err) = run(&e, &api, &["-p", "go", "--permission-mode", "bypassPermissions"], None).await;
+    assert!(err.contains("PreToolUse hook ignored: its output is not valid JSON"), "{err}");
+}

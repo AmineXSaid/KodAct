@@ -132,6 +132,7 @@ known to help until it is measured.
 | Deny rules follow commands inside `sh -c`, `xargs`, `find -exec`, shell syntax | None for scores (denials only where a deny rule already applies) | Not a harness change |
 | UTF-8 files with stray bytes, byte order marks and UTF-16 handled by Read, Edit and Write | None for scores (no eval task holds such a file) | Not a harness change on current tasks |
 | Headless runs stop their command on SIGTERM and SIGHUP | None for scores (process lifetime only) | Not a harness change |
+| Broken hook JSON reported | None for scores (a warning only) | Not a harness change |
 
 ## Done
 

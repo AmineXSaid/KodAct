@@ -310,6 +310,11 @@ impl HookOutcome {
                 let trimmed = stdout.trim();
                 match serde_json::from_str::<Value>(trimmed) {
                     Ok(Value::Object(o)) => self.absorb_json(event, &Value::Object(o)),
+                    // Meant as a decision and unreadable: said, or a hook that blocks calls would
+                    // stop blocking them with nobody the wiser.
+                    Err(e) if trimmed.starts_with('{') && !event.stdout_is_context() => self.user_messages.push(
+                        format!("{} hook ignored: its output is not valid JSON ({e}): {command}", event.as_str()),
+                    ),
                     _ if event.stdout_is_context() && !trimmed.is_empty() => {
                         self.additional_context.push(trimmed.to_string())
                     }
