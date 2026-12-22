@@ -29,6 +29,20 @@ fn image_type(ext: &str) -> Option<&'static str> {
     })
 }
 
+/// The image type the bytes are, from their signature: the extension can be wrong (a `.png`
+/// saved as JPEG) or the file not an image at all (empty, a Git LFS pointer). An endpoint
+/// refuses an image whose bytes don't match its type, and the image stays in the conversation,
+/// so every later request would be refused too.
+fn sniff_image(b: &[u8]) -> Option<&'static str> {
+    Some(match b {
+        [0x89, b'P', b'N', b'G', ..] => "image/png",
+        [0xFF, 0xD8, 0xFF, ..] => "image/jpeg",
+        [b'G', b'I', b'F', b'8', ..] => "image/gif",
+        [b'R', b'I', b'F', b'F', _, _, _, _, b'W', b'E', b'B', b'P', ..] => "image/webp",
+        _ => return None,
+    })
+}
+
 /// Rough page count: number of `/Type /Page` objects (not `/Pages`).
 pub fn pdf_page_count(bytes: &[u8]) -> usize {
     let re = regex::bytes::Regex::new(r"/Type\s*/Page[^s]").unwrap();
@@ -137,7 +151,14 @@ impl Tool for Read {
         }
         let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
 
-        if let Some(mime) = image_type(&ext) {
+        let head = || -> Vec<u8> {
+            use std::io::Read as _;
+            let mut b = Vec::with_capacity(12);
+            let _ = std::fs::File::open(&path).and_then(|f| f.take(12).read_to_end(&mut b));
+            b
+        };
+        // Named as an image but not one: read as what it is (text, empty, binary) below.
+        if let Some(mime) = image_type(&ext).and_then(|_| sniff_image(&head())) {
             if meta.len() > MAX_IMAGE_BYTES {
                 return ToolOutput::error(format!(
                     "Image is {} bytes; the limit is {MAX_IMAGE_BYTES} bytes. Resize it first.",

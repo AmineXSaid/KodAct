@@ -3040,3 +3040,30 @@ async fn a_taken_session_id_is_refused_not_overwritten() {
     let told = api.requests().last().unwrap()["messages"].to_string();
     assert!(told.contains("first") && !told.contains("second"), "{told}");
 }
+
+/// A file named as an image is sent as one only when its bytes are one, with the type the bytes
+/// show. An empty `.png` or a Git LFS pointer is read as what it is: sent as an image, the
+/// endpoint refuses it, and every later request too, since it stays in the conversation.
+#[tokio::test]
+async fn a_file_named_as_an_image_is_sent_only_when_it_is_one() {
+    let e = env();
+    std::fs::write(e.cwd.join("empty.png"), b"").unwrap();
+    std::fs::write(e.cwd.join("logo.png"), "version https://git-lfs.github.com/spec/v1\noid sha256:4d7a\nsize 12345\n")
+        .unwrap();
+    std::fs::write(e.cwd.join("photo.png"), [0xFF, 0xD8, 0xFF, 0xE0, 0, 0x10, b'J', b'F', b'I', b'F', 0, 1]).unwrap();
+    let api = MockApi::start(vec![
+        MockTurn::tool("Read", json!({"file_path": e.cwd.join("empty.png")})),
+        MockTurn::tool("Read", json!({"file_path": e.cwd.join("logo.png")})),
+        MockTurn::tool("Read", json!({"file_path": e.cwd.join("photo.png")})),
+        MockTurn::text("done"),
+    ])
+    .await;
+    let (code, _, err) = run(&e, &api, &["-p", "look", "--permission-mode", "bypassPermissions"], None).await;
+    assert_eq!(code, 0, "{err}");
+    let reqs = api.requests();
+    let after = |i: usize| reqs[i]["messages"].to_string();
+    assert!(after(1).contains("contents are empty") && !after(1).contains("image/png"), "{}", after(1));
+    assert!(after(2).contains("git-lfs.github.com"), "{}", after(2));
+    let last = after(3);
+    assert!(last.contains("image/jpeg") && !last.contains("image/png"), "{last}");
+}

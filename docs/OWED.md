@@ -125,6 +125,7 @@ known to help until it is measured.
 | Latin-1 files read and edited in their encoding | None for scores (no eval task holds a non-UTF-8 file) | Not a harness change on current tasks |
 | Stringly-typed tool arguments coerced to the schema type | `kodact-eval run` on an open model that quotes numbers: failed tool calls per task, turns | No API key here; live runs are left to the user |
 | Taken --session-id refused | None for scores (session store only) | Not a harness change |
+| Read sniffs image bytes before sending an image | None for scores (no eval task holds a fake image) | Not a harness change on current tasks |
 
 ## Done
 
