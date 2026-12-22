@@ -1085,15 +1085,15 @@ fn scope_file(cwd: &std::path::Path, scope: ConfigScope) -> std::path::PathBuf {
 fn edit_list(cwd: &std::path::Path, key: &str, values: Vec<String>, scope: ConfigScope, add: bool) -> Result<(), Fail> {
     let parts = setting_key(key)?;
     let path = scope_file(cwd, scope);
-    let file: Value = match std::fs::read_to_string(&path) {
-        Ok(text) => serde_json::from_str(&text).map_err(|e| Fail::config(format!("{}: {e}", path.display())))?,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Value::Null,
-        Err(e) => return Err(Fail::config(format!("{}: {e}", path.display()))),
-    };
+    // Held until the list is written back: two of these at once kept only one's values.
+    let _lock = kodact_config::lock::edit_lock();
+    let file = kodact_config::read_for_edit(&path).map_err(|e| Fail::config(e.to_string()))?;
     let pointer: String = parts.iter().map(|p| format!("/{p}")).collect();
     let mut list = match file.pointer(&pointer) {
         None | Some(Value::Null) => vec![],
         Some(Value::Array(a)) => a.clone(),
+        // One rule given as text, as the loader reads it.
+        Some(Value::String(_)) if pointer.starts_with("/permissions/") => kodact_config::list_at(&file, &pointer),
         Some(_) => return Err(Fail::config(format!("{key} in {} is not a list", path.display()))),
     };
     let parsed: Vec<Value> = values.into_iter().map(|v| serde_json::from_str(&v).unwrap_or(Value::String(v))).collect();

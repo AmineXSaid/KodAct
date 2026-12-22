@@ -98,13 +98,19 @@ impl SessionStore {
         std::fs::create_dir_all(&self.root)?;
         let mut idx = self.read_index();
         let list = idx.projects.entry(project_key(cwd)).or_default();
-        if !list.iter().any(|p| p == cwd) {
+        let mut changed = !list.iter().any(|p| p == cwd);
+        if changed {
             list.push(cwd.to_path_buf());
         }
         if let Some(m) = main_repo {
-            idx.main_repo.insert(cwd.to_path_buf(), m.to_path_buf());
+            changed |= idx.main_repo.insert(cwd.to_path_buf(), m.to_path_buf()).as_deref() != Some(m);
         }
-        let tmp = self.index_path().with_extension("json.tmp");
+        if !changed {
+            return Ok(());
+        }
+        // A name of its own: two KodActs starting at once renamed one file, and the second,
+        // finding it gone, didn't save its conversation.
+        let tmp = self.root.join(format!(".index.{}.tmp", std::process::id()));
         std::fs::write(&tmp, serde_json::to_string_pretty(&idx).unwrap_or_default())?;
         std::fs::rename(tmp, self.index_path())?;
         Ok(())
@@ -166,7 +172,7 @@ impl SessionStore {
 
 /// Read enough of a transcript to list it.
 fn summarize(path: &Path) -> Option<SessionSummary> {
-    let text = std::fs::read_to_string(path).ok()?;
+    let (text, _) = crate::transcript::read_lossy(path).ok()?;
     let modified = std::fs::metadata(path).and_then(|m| m.modified()).unwrap_or(SystemTime::UNIX_EPOCH);
     let mut s = SessionSummary {
         session_id: path.file_stem()?.to_string_lossy().into_owned(),

@@ -47,7 +47,8 @@ fn expand_imports(
             let path = if let Some(rest) = raw.strip_prefix("~/") { home().join(rest) } else { dir.join(raw) };
             if let Ok(canon) = path.canonicalize() {
                 if !seen.contains(&canon) {
-                    if let Ok(text) = std::fs::read_to_string(&canon) {
+                    // A pipe or a device would never end.
+                    if let Some(text) = canon.is_file().then(|| std::fs::read_to_string(&canon).ok()).flatten() {
                         seen.push(canon.clone());
                         let parent = canon.parent().unwrap_or(dir).to_path_buf();
                         out.push_str(&expand_imports(&text, &parent, depth + 1, seen, missing));

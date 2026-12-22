@@ -14,6 +14,26 @@
   Auto deny them** unless a rule allows them. It no longer asks because a commit
   message or a file it writes mentions `docker` or `curl`.
 
+### Conversations and settings survive damage and company
+- **Two KodActs continuing one conversation lost one side.** The second `-c`
+  goes on in a copy and says so; `--resume <id>` warns.
+- **One damaged line cost the whole conversation** (`-c` even started a new one
+  without saying why). The line is skipped, with a warning.
+- **Settings edited at the same moment are all kept**: of 20 parallel
+  `kodact config add`, 2 or 3 were lost. Sessions started together are all saved.
+- **A setting of the wrong type is reported.** `"deny": "Bash(rm:*)"` was
+  ignored; it counts as a list of one. Files with a byte order mark load.
+- **`--disallowedTools "Bash(rm"` stops the run** instead of forbidding nothing.
+
+### Odd files, servers and disks
+- **Reading a pipe hung for ever and `/dev/zero` filled the memory**, by Read,
+  by `@name` and by an `@import` in `KODACT.md`. They are refused.
+- **OpenAI-compatible servers:** parallel calls whose arguments come in turns,
+  `<think>` at the start of a reply, content sent in parts and an emoji cut
+  between two chunks are read.
+- **An answer that can't be written (a full disk) ends with exit 1**; it was 0.
+- **A `TMPDIR` that doesn't exist** no longer adds an error to every command.
+
 ### A folder is trusted before its own settings run or allow anything
 - **A cloned repository's `.kodact/settings.json` ran its status line command as
   soon as KodAct opened there and its hooks with the first message**, and could start it in `bypassPermissions` with everything

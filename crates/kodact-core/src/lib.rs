@@ -1097,6 +1097,37 @@ pub fn build_session(
         _ => uuid::Uuid::new_v4().to_string(),
     };
     kodact_session::validate_session_id(&session_id)?;
+    // Two KodActs writing one conversation: each goes on from where it was, and only the last to
+    // write is there next time. `--continue` goes on in a copy; an id asked for by name is kept.
+    let mut session_id = session_id;
+    if opts.store_root.is_none() && !opts.no_session_persistence {
+        if let Some(r) = resumed.as_mut().filter(|r| !kodact_config::lock::hold_session(&r.session_id)) {
+            if matches!(opts.resume, Resume::Latest) && !opts.fork_session {
+                session_id = uuid::Uuid::new_v4().to_string();
+                warnings.push(
+                    "This conversation is open in another KodAct: going on in a copy, so that neither loses what \
+                     the other adds."
+                        .into(),
+                );
+            }
+            if r.session_id == session_id {
+                warnings.push(
+                    "This conversation is open in another KodAct: what one adds is lost to the other. \
+                     --fork-session goes on in a copy."
+                        .into(),
+                );
+            } else {
+                r.without_open_turn();
+            }
+        }
+        kodact_config::lock::hold_session(&session_id);
+    }
+    if let Some(n) = resumed.as_ref().map(|r| r.damaged).filter(|n| *n > 0) {
+        warnings.push(format!(
+            "The saved conversation has {n} damaged line{}: skipped, and what they held is missing.",
+            if n == 1 { "" } else { "s" }
+        ));
+    }
     // A new session under an id that is taken would start a new file in its place: the
     // conversation saved under it was lost (two scripts passed the same --session-id).
     if opts.session_id.as_deref() == Some(session_id.as_str())
@@ -1112,6 +1143,8 @@ pub fn build_session(
     // A store that can't be written (a full disk, a read-only home, a file where its folder
     // should be) used to stop KodAct from starting, with the bare OS error. The session
     // starts unsaved and says so; a resume of a session that exists still fails as before.
+    // The index of projects is read and written back, like settings.
+    let index_lock = (!opts.no_session_persistence).then(kodact_config::lock::edit_lock);
     let transcript = match Transcript::create(
         &store,
         &cwd,
@@ -1130,6 +1163,7 @@ pub fn build_session(
         }
         Err(e) => return Err(e.into()),
     };
+    drop(index_lock);
     let transcript = Arc::new(transcript);
     if let Some(r) = &resumed {
         if r.session_id != session_id {
@@ -1198,6 +1232,12 @@ pub fn build_session(
     deny.extend(
         opts.disallowed_tools.iter().flat_map(|s| kodact_permissions::split_rule_list(s)).filter(|r| r.contains('(')),
     );
+    // A slip in a flag that forbids something is not passed over: `--disallowedTools "Bash(rm"`
+    // forbade nothing.
+    let flag_rules = opts.disallowed_tools.iter().flat_map(|s| kodact_permissions::split_rule_list(s));
+    if let Some(e) = flag_rules.filter(|r| r.contains('(')).find_map(|r| kodact_permissions::Rule::parse(&r).err()) {
+        return Err(CoreError::Config(format!("--disallowedTools: {e}")));
+    }
     let (rules, rule_errors): (RuleSet, _) = RuleSet::from_strings(&allow, &ask, &deny);
     warnings.extend(rule_errors.iter().map(|e| e.to_string()));
     let mut permissions = kodact_permissions::Engine::new(mode, rules, &cwd, &add_dirs);
@@ -1692,16 +1732,12 @@ pub fn persist_permission_update(cwd: &Path, upd: &Value) {
         }
         _ => return,
     };
-    let current: Value =
-        std::fs::read_to_string(&file).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_else(|| json!({}));
+    let _lock = kodact_config::lock::edit_lock();
+    let current = kodact_config::read_for_edit(&file).unwrap_or_else(|_| json!({}));
     let result = match upd.get("type").and_then(Value::as_str) {
         Some("addRules") => {
             let behavior = upd.get("behavior").and_then(Value::as_str).unwrap_or("allow");
-            let mut list: Vec<Value> = current
-                .pointer(&format!("/permissions/{behavior}"))
-                .and_then(Value::as_array)
-                .cloned()
-                .unwrap_or_default();
+            let mut list = kodact_config::list_at(&current, &format!("/permissions/{behavior}"));
             for r in upd.get("rules").and_then(Value::as_array).into_iter().flatten() {
                 if let Ok(rv) = serde_json::from_value::<kodact_permissions::RuleValue>(r.clone()) {
                     let s = json!(rv.to_rule_string());
@@ -1714,11 +1750,7 @@ pub fn persist_permission_update(cwd: &Path, upd: &Value) {
         }
         Some("setMode") => kodact_config::write_setting(&file, &["permissions", "defaultMode"], upd["mode"].clone()),
         Some("addDirectories") => {
-            let mut list: Vec<Value> = current
-                .pointer("/permissions/additionalDirectories")
-                .and_then(Value::as_array)
-                .cloned()
-                .unwrap_or_default();
+            let mut list = kodact_config::list_at(&current, "/permissions/additionalDirectories");
             for d in upd.get("directories").and_then(Value::as_array).into_iter().flatten() {
                 if !list.contains(d) {
                     list.push(d.clone());

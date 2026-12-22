@@ -377,6 +377,7 @@ pub fn project_server(project: &Path, name: &str) -> Option<NamedServer> {
 /// Trust the `.mcp.json` server `name` in `file` (the project's local settings): listed in
 /// `enabledMcpjsonServers`, and no longer in `disabledMcpjsonServers`.
 pub fn approve_project_server(file: &Path, name: &str) -> std::io::Result<()> {
+    let _lock = kodact_config::lock::edit_lock();
     let current: Value =
         std::fs::read_to_string(file).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or(json!({}));
     let mut list: Vec<Value> =
@@ -390,6 +391,7 @@ pub fn approve_project_server(file: &Path, name: &str) -> std::io::Result<()> {
 }
 
 pub fn set_disabled(path: &Path, name: &str, disabled: bool) -> std::io::Result<bool> {
+    let _lock = kodact_config::lock::edit_lock();
     let current: Vec<Value> = match std::fs::read_to_string(path) {
         Ok(text) if text.trim().is_empty() => vec![],
         Ok(text) => {

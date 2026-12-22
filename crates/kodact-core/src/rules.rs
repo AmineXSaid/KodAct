@@ -133,14 +133,9 @@ pub fn edit_rules(edit: &Value, cwd: &Path) -> Result<Value, String> {
     let Some(file) = place.and_then(Value::as_str).and_then(|p| rule_file(p, cwd)) else {
         return Err("the rule's settings file must be userSettings, projectSettings or localSettings".into());
     };
-    let current: Value = match std::fs::read_to_string(&file) {
-        Ok(t) if !t.trim().is_empty() => {
-            serde_json::from_str(&t).map_err(|e| format!("{} is not valid JSON ({e}); fix it first", file.display()))?
-        }
-        _ => json!({}),
-    };
-    let mut list: Vec<Value> =
-        current.pointer(&format!("/permissions/{behavior}")).and_then(Value::as_array).cloned().unwrap_or_default();
+    let _lock = kodact_config::lock::edit_lock();
+    let current = kodact_config::read_for_edit(&file).map_err(|e| e.to_string())?;
+    let mut list = kodact_config::list_at(&current, &format!("/permissions/{behavior}"));
     let mut warnings = vec![];
     let mut stored = vec![];
     if edit["op"] == "add" {

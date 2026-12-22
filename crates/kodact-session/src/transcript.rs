@@ -21,6 +21,8 @@ pub struct Entry {
 
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct LoadedSession {
+    /// Lines that could not be read, skipped.
+    pub damaged: usize,
     pub session_id: String,
     pub cwd: PathBuf,
     pub messages: Vec<Entry>,
@@ -45,6 +47,8 @@ pub struct LoadedSession {
     /// process was killed or crashed mid-turn. Transcripts written before these records
     /// existed never say so.
     pub cut_off: bool,
+    /// How many messages came before the last turn began.
+    pub before_last_turn: usize,
     /// What each signed thinking block was written on (`thinking_prefix` records), keyed by a
     /// hash of its signature: a block whose history changed since is left out of requests.
     /// Kept outside the message chain, so a rewind or compaction doesn't lose the records of
@@ -330,15 +334,40 @@ fn merge(into: &mut Value, from: Value) {
     }
 }
 
+/// A transcript's text, and how many of its lines hold a byte that isn't UTF-8 (a bad disk,
+/// another program's write). Such a byte spoils its own line only.
+pub(crate) fn read_lossy(path: &Path) -> std::io::Result<(String, usize)> {
+    let bytes = std::fs::read(path)?;
+    let bad = match std::str::from_utf8(&bytes) {
+        Ok(_) => 0,
+        Err(_) => bytes.split(|b| *b == b'\n').filter(|l| std::str::from_utf8(l).is_err()).count(),
+    };
+    Ok((String::from_utf8_lossy(&bytes).into_owned(), bad))
+}
+
+/// The entry `i` follows. In a file with `damaged` lines, one whose parent is gone follows the
+/// entry written before it: the conversation above the damage stays.
+fn parent_of(entries: &[Value], by_uuid: &HashMap<String, usize>, i: usize, damaged: bool) -> Option<usize> {
+    let parent = entries[i]["parentUuid"].as_str()?;
+    by_uuid.get(parent).copied().or_else(|| {
+        let chained = |e: &Value| matches!(e["type"].as_str(), Some("user" | "assistant" | "system"));
+        entries[..i].iter().rposition(chained).filter(|_| damaged)
+    })
+}
+
 /// The conversation rows of a transcript as written (`user`, `assistant`, `system`), oldest
 /// first, following the chain back from the last one: what a viewer shows. Rows before a
 /// compaction boundary are not on the chain, as on resume.
 pub fn chain_rows(path: &Path) -> Result<Vec<Value>, SessionError> {
-    let text = std::fs::read_to_string(path)?;
+    let (text, bad) = read_lossy(path)?;
     let mut entries: Vec<Value> = vec![];
     let mut by_uuid: HashMap<String, usize> = HashMap::new();
+    let mut damaged = bad > 0;
     for line in text.lines().filter(|l| !l.trim().is_empty()) {
-        let Ok(v) = serde_json::from_str::<Value>(line) else { continue };
+        let Ok(v) = serde_json::from_str::<Value>(line) else {
+            damaged = true;
+            continue;
+        };
         if !matches!(v["type"].as_str(), Some("user" | "assistant" | "system")) {
             continue;
         }
@@ -355,7 +384,7 @@ pub fn chain_rows(path: &Path) -> Result<Vec<Value>, SessionError> {
             return Err(SessionError::Corrupt("parentUuid cycle".into()));
         }
         chain.push(i);
-        cur = entries[i]["parentUuid"].as_str().and_then(|p| by_uuid.get(p).copied());
+        cur = parent_of(&entries, &by_uuid, i, damaged);
     }
     chain.reverse();
     Ok(chain.into_iter().map(|i| entries[i].clone()).collect())
@@ -373,19 +402,25 @@ pub fn append_title(path: &Path, session_id: &str, title: &str) -> Result<(), Se
 
 /// Load a transcript, following the chain back from `leaf` (default: the last chained entry).
 pub fn load(path: &Path, leaf: Option<&str>) -> Result<LoadedSession, SessionError> {
-    let text = std::fs::read_to_string(path)?;
+    let (text, bad) = read_lossy(path)?;
+    let lines = text.lines().count();
     let mut entries: Vec<Value> = vec![];
     let mut by_uuid: HashMap<String, usize> = HashMap::new();
-    let mut out = LoadedSession::default();
+    let mut out = LoadedSession { damaged: bad, ..LoadedSession::default() };
     for (n, line) in text.lines().enumerate() {
         if line.trim().is_empty() {
             continue;
         }
         let v: Value = match serde_json::from_str(line) {
             Ok(v) => v,
-            // A torn final line from a crash is tolerated; anything else is corruption.
-            Err(_) if n + 1 == text.lines().count() => break,
-            Err(e) => return Err(SessionError::Corrupt(format!("line {}: {e}", n + 1))),
+            // A torn final line from a crash says nothing; one inside is damage. Either way the
+            // rest is kept: one bad line used to cost the whole conversation.
+            Err(_) if n + 1 == lines => break,
+            Err(_) => {
+                // One with a bad byte is counted already.
+                out.damaged += usize::from(!line.contains('\u{fffd}') || bad == 0);
+                continue;
+            }
         };
         match v.get("type").and_then(Value::as_str) {
             Some("session_meta") => {
@@ -418,6 +453,9 @@ pub fn load(path: &Path, leaf: Option<&str>) -> Result<LoadedSession, SessionErr
     if out.session_id.is_empty() {
         out.session_id = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
     }
+    if out.damaged > 0 && entries.is_empty() {
+        return Err(SessionError::Corrupt("no line of it can be read".into()));
+    }
     let start = match leaf {
         Some(l) => Some(*by_uuid.get(l).ok_or_else(|| SessionError::NotFound(format!("message {l}")))?),
         None => entries.iter().rposition(|e| matches!(e["type"].as_str(), Some("user" | "assistant" | "system"))),
@@ -430,7 +468,7 @@ pub fn load(path: &Path, leaf: Option<&str>) -> Result<LoadedSession, SessionErr
             return Err(SessionError::Corrupt("parentUuid cycle".into()));
         }
         chain.push(i);
-        cur = entries[i].get("parentUuid").and_then(Value::as_str).and_then(|p| by_uuid.get(p).copied());
+        cur = parent_of(&entries, &by_uuid, i, out.damaged > 0);
     }
     chain.reverse();
     out.last_uuid = start.and_then(|i| entries[i]["uuid"].as_str().map(str::to_string));
@@ -445,7 +483,10 @@ pub fn load(path: &Path, leaf: Option<&str>) -> Result<LoadedSession, SessionErr
             Some("user") | Some("assistant") => {
                 let message: Message = match serde_json::from_value(e["message"].clone()) {
                     Ok(m) => m,
-                    Err(err) => return Err(SessionError::Corrupt(format!("message {}: {err}", e["uuid"]))),
+                    Err(_) => {
+                        out.damaged += 1;
+                        continue;
+                    }
                 };
                 if e["type"] == "assistant" {
                     out.model = e.pointer("/message/model").and_then(Value::as_str).map(str::to_string);
@@ -457,7 +498,10 @@ pub fn load(path: &Path, leaf: Option<&str>) -> Result<LoadedSession, SessionErr
                 });
             }
             Some("system") => match e["subtype"].as_str() {
-                Some("turn_start") => out.cut_off = true,
+                Some("turn_start") => {
+                    out.cut_off = true;
+                    out.before_last_turn = out.messages.len();
+                }
                 Some("turn_end") => out.cut_off = false,
                 Some("microcompact") => {
                     for id in e["toolUseIds"].as_array().into_iter().flatten().filter_map(Value::as_str) {
@@ -480,6 +524,15 @@ pub fn load(path: &Path, leaf: Option<&str>) -> Result<LoadedSession, SessionErr
 }
 
 impl LoadedSession {
+    /// Leave the turn another process is still running to it: its request is not this one's to
+    /// answer, nor are the runs it scheduled.
+    pub fn without_open_turn(&mut self) {
+        if std::mem::take(&mut self.cut_off) {
+            self.messages.truncate(self.before_last_turn);
+        }
+        self.schedule = None;
+    }
+
     pub fn load(path: &Path, leaf: Option<&str>) -> Result<Self, SessionError> {
         load(path, leaf)
     }

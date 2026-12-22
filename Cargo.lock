@@ -1366,6 +1366,7 @@ name = "kodact-config"
 version = "0.1.0"
 dependencies = [
  "dirs",
+ "kodact-platform",
  "regex",
  "serde",
  "serde_json",

@@ -3,6 +3,7 @@
 //! Everything that decides by OS is a pure function of an [`shell::Os`] value,
 //! so the Windows rules are unit-tested on Linux CI.
 
+pub mod lock;
 pub mod path;
 pub mod process;
 pub mod shell;
@@ -15,4 +16,14 @@ pub fn hangup_ignored() -> bool {
     // Safety: a null new action only reads the current one into `current`.
     let read = unsafe { libc::sigaction(libc::SIGHUP, std::ptr::null(), &mut current) };
     read == 0 && current.sa_sigaction == libc::SIG_IGN
+}
+
+/// The system's temporary folder, or `/tmp` when `$TMPDIR` names one that isn't there: a command
+/// then failed to note where it ended, and said so in its output each time.
+pub fn temp_dir() -> std::path::PathBuf {
+    let dir = std::env::temp_dir();
+    if cfg!(unix) && !dir.is_dir() {
+        return "/tmp".into();
+    }
+    dir
 }

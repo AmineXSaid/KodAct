@@ -118,11 +118,15 @@ pub fn deep_merge(a: &mut Value, b: &Value) {
 
 fn read_json(path: &Path, errors: &mut Vec<String>) -> Option<Value> {
     let text = std::fs::read_to_string(path).ok()?;
+    let text = without_bom(&text);
     if text.trim().is_empty() {
         return None;
     }
-    match serde_json::from_str::<Value>(&text) {
-        Ok(v @ Value::Object(_)) => Some(v),
+    match serde_json::from_str::<Value>(text) {
+        Ok(mut v @ Value::Object(_)) => {
+            check_types(&mut v, path, errors);
+            Some(v)
+        }
         Ok(_) => {
             errors.push(format!("{}: settings must be a JSON object", path.display()));
             None
@@ -131,6 +135,47 @@ fn read_json(path: &Path, errors: &mut Vec<String>) -> Option<Value> {
             errors.push(format!("{}: {e}", path.display()));
             None
         }
+    }
+}
+
+/// Windows editors save UTF-8 with a byte order mark, which JSON doesn't have.
+fn without_bom(text: &str) -> &str {
+    text.strip_prefix('\u{feff}').unwrap_or(text)
+}
+
+/// A setting of the wrong type was ignored without a word, a deny rule included. One rule given
+/// as text is taken for a list of one; anything else is said.
+fn check_types(v: &mut Value, path: &Path, errors: &mut Vec<String>) {
+    let mut wrong = |what: &str, want: &str| {
+        errors.push(format!("{}: {what} must be {want}; it is not used", path.display()));
+    };
+    for key in ["permissions", "hooks", "env"] {
+        if v.get(key).is_some_and(|x| !x.is_object() && !x.is_null()) {
+            wrong(key, "an object");
+        }
+    }
+    if v.get("model").is_some_and(|x| !x.is_string() && !x.is_null()) {
+        wrong("model", "a string");
+    }
+    for key in ["allow", "ask", "deny", "additionalDirectories"] {
+        let Some(list) = v.pointer_mut(&format!("/permissions/{key}")) else { continue };
+        match list {
+            Value::String(_) => *list = Value::Array(vec![list.take()]),
+            Value::Array(a) if a.iter().any(|x| !x.is_string()) => {
+                wrong(&format!("each entry of permissions.{key}"), "a string")
+            }
+            Value::Array(_) | Value::Null => {}
+            _ => wrong(&format!("permissions.{key}"), "a list"),
+        }
+    }
+}
+
+/// The list at `pointer` of a settings file read for editing: one value given alone is a list of one.
+pub fn list_at(v: &Value, pointer: &str) -> Vec<Value> {
+    match v.pointer(pointer) {
+        Some(Value::Array(a)) => a.clone(),
+        Some(s @ Value::String(_)) => vec![s.clone()],
+        _ => vec![],
     }
 }
 
@@ -292,17 +337,18 @@ fn set_path(root: &mut Value, keys: &[&str], value: Option<Value>) {
 
 /// A settings file, read for editing. A missing or empty file is `{}`; a file
 /// that isn't a JSON object is an error, so a save never wipes what it can't read.
-fn read_for_edit(path: &Path) -> std::io::Result<Value> {
+pub fn read_for_edit(path: &Path) -> std::io::Result<Value> {
     use std::io::{Error, ErrorKind};
     let text = match std::fs::read_to_string(path) {
         Ok(t) => t,
         Err(e) if e.kind() == ErrorKind::NotFound => return Ok(Value::Object(Map::new())),
         Err(e) => return Err(e),
     };
+    let text = without_bom(&text);
     if text.trim().is_empty() {
         return Ok(Value::Object(Map::new()));
     }
-    match serde_json::from_str::<Value>(&text) {
+    match serde_json::from_str::<Value>(text) {
         Ok(v) if v.is_object() => Ok(v),
         Ok(_) => Err(Error::new(ErrorKind::InvalidData, format!("{} is not a JSON object", path.display()))),
         Err(e) => Err(Error::new(
@@ -329,6 +375,7 @@ pub(crate) fn write_whole(path: &Path, root: &Value) -> std::io::Result<()> {
 
 /// Remove the key at `pointer` from a settings file. Returns whether it was there.
 pub fn remove_setting(path: &Path, pointer: &[&str]) -> std::io::Result<bool> {
+    let _lock = crate::lock::edit_lock();
     let mut root = read_for_edit(path)?;
     let ptr = format!("/{}", pointer.join("/"));
     if root.pointer(&ptr).is_none() {
@@ -340,6 +387,7 @@ pub fn remove_setting(path: &Path, pointer: &[&str]) -> std::io::Result<bool> {
 }
 
 pub fn write_setting(path: &Path, pointer: &[&str], value: Value) -> std::io::Result<()> {
+    let _lock = crate::lock::edit_lock();
     let mut root = read_for_edit(path)?;
     let mut cur = &mut root;
     for (i, key) in pointer.iter().enumerate() {

@@ -119,7 +119,11 @@ fn file_text(path: &Path) -> Result<String, String> {
     if let Some(what) = media_kind(path) {
         return Err(format!("{what}; use Read to view it"));
     }
-    let size = std::fs::metadata(path).map(|m| m.len()).unwrap_or(0);
+    let meta = std::fs::metadata(path).map_err(|e| format!("could not read it ({e}); use Read"))?;
+    if let Some(what) = kodact_tools::special_file(&meta) {
+        return Err(format!("{what}, not a file"));
+    }
+    let size = meta.len();
     if size > MAX_READ_BYTES {
         return Err(format!("{size} bytes, too large to attach; use Read with offset and limit"));
     }

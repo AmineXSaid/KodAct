@@ -149,6 +149,13 @@ impl Tool for Read {
                 path.display()
             ));
         }
+        if let Some(what) = crate::util::special_file(&meta) {
+            return ToolOutput::error(format!(
+                "{} is {what}, not a file: reading it may never end. Use Bash with a limit, e.g. \
+                 `timeout 5 head -c 2000 <path>`.",
+                path.display()
+            ));
+        }
         let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
 
         let head = || -> Vec<u8> {

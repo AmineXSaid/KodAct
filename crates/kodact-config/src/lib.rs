@@ -1,5 +1,6 @@
 //! Configuration: layered settings, memory files (KODACT.md) and where resources live.
 
+pub mod lock;
 mod memory;
 mod settings;
 pub mod trust;
@@ -9,8 +10,8 @@ pub use redact::{is_secret_key, redact, redact_deep, redact_text};
 
 mod redact;
 pub use settings::{
-    deep_merge, load_settings, parse_sources, remove_setting, write_setting, LoadedSettings, SettingSource,
-    SettingsLayer, SettingsOptions,
+    deep_merge, list_at, load_settings, parse_sources, read_for_edit, remove_setting, write_setting, LoadedSettings,
+    SettingSource, SettingsLayer, SettingsOptions,
 };
 
 use std::path::{Path, PathBuf};

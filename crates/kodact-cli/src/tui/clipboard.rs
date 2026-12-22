@@ -141,7 +141,7 @@ pub fn read_clipboard_image() -> Result<AttachedImage, String> {
                 return AttachedImage::from_bytes("clipboard.png".into(), "image/png".into(), &out.stdout);
             }
         }
-        let tmp = std::env::temp_dir().join(format!("kodact-clip-{}.png", std::process::id()));
+        let tmp = kodact_platform::temp_dir().join(format!("kodact-clip-{}.png", std::process::id()));
         let script = format!(
             "try\nset d to the clipboard as «class PNGf»\nset f to open for access POSIX file \"{}\" with write permission\nset eof f to 0\nwrite d to f\nclose access f\nend try",
             tmp.display()
@@ -171,7 +171,7 @@ pub fn read_clipboard_image() -> Result<AttachedImage, String> {
     }
     #[cfg(target_os = "windows")]
     {
-        let tmp = std::env::temp_dir().join(format!("kodact-clip-{}.png", std::process::id()));
+        let tmp = kodact_platform::temp_dir().join(format!("kodact-clip-{}.png", std::process::id()));
         let ps = format!(
             "$img = Get-Clipboard -Format Image; if ($img) {{ $img.Save('{}', [System.Drawing.Imaging.ImageFormat]::Png) }}",
             tmp.display()

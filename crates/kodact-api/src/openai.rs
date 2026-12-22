@@ -600,6 +600,70 @@ pub struct ChunkTranslator {
     /// Inside a `<thought>` in content, and a tag cut across chunks, held back.
     in_thought: bool,
     held: String,
+    /// Content after its first word: a `<think>` from here on is text.
+    past_start: bool,
+    /// Tool calls opened before the current one whose arguments aren't whole yet, as (index sent,
+    /// block, id): some servers send two calls' arguments in turns.
+    waiting: Vec<(u64, usize, Option<String>)>,
+    /// The arguments of each open call so far.
+    args: HashMap<usize, String>,
+    /// The first half of a character a server cut in two (`\ud83d`), until its second comes.
+    half: Option<String>,
+}
+
+/// Reasoning written into the reply by servers that don't separate it (a local model behind a
+/// server without a reasoning parser): read as such only where the reply starts with it.
+const THINK_TAGS: [(&str, &str); 2] = [("<think>", "</think>"), ("<thinking>", "</thinking>")];
+
+/// JSON with the halves of a `\ud83d\ude00` pair that came in two chunks: valid again. `half` is
+/// carried from one chunk to the next; one whose other half never comes becomes U+FFFD.
+fn join_halves(data: &str, half: &mut Option<String>) -> String {
+    let (mut out, mut rest) = (String::with_capacity(data.len()), data);
+    let unit = |s: &str| -> Option<u32> {
+        s.strip_prefix("\\u").and_then(|h| h.get(..4)).and_then(|h| u32::from_str_radix(h, 16).ok())
+    };
+    while let Some(at) = rest.find('\\') {
+        out.push_str(&rest[..at]);
+        rest = &rest[at..];
+        let this = unit(rest);
+        let next = rest.get(6..).and_then(unit);
+        let (piece, len) = match (this, next) {
+            (Some(0xD800..=0xDBFF), Some(0xDC00..=0xDFFF)) => (rest[..12].to_string(), 12),
+            (Some(0xD800..=0xDBFF), _) => {
+                *half = Some(rest[..6].to_string());
+                (String::new(), 6)
+            }
+            (Some(0xDC00..=0xDFFF), _) => (half.take().map_or("\u{fffd}".into(), |h| h + &rest[..6]), 6),
+            _ => {
+                let len = rest.char_indices().nth(2).map_or(rest.len(), |(i, _)| i);
+                (rest[..len].to_string(), len)
+            }
+        };
+        out.push_str(&piece);
+        rest = &rest[len..];
+    }
+    out + rest
+}
+
+/// A message's content as (text, is reasoning): a string, or the list of parts some servers send.
+fn content_parts(content: &Value) -> Vec<(String, bool)> {
+    match content {
+        Value::String(s) => vec![(s.clone(), false)],
+        Value::Array(parts) => parts
+            .iter()
+            .flat_map(|p| match p.get("thinking") {
+                Some(t) => content_parts(t).into_iter().map(|(t, _)| (t, true)).collect(),
+                None => p
+                    .get("text")
+                    .and_then(Value::as_str)
+                    .map(|t| (t.to_string(), false))
+                    .into_iter()
+                    .collect::<Vec<_>>(),
+            })
+            .filter(|(t, _)| !t.is_empty())
+            .collect(),
+        _ => vec![],
+    }
 }
 
 /// The keys a tool call has that are not its own (id, type, function, index):
@@ -681,6 +745,53 @@ impl ChunkTranslator {
         }
     }
 
+    /// Text that may start with `<think>…</think>`: that is thinking, what follows is the reply.
+    fn content_after_think(&mut self, out: &mut Vec<StreamEvent>, text: &str) {
+        if self.past_start {
+            return self.text(out, text);
+        }
+        let all = std::mem::take(&mut self.held) + text;
+        let start = all.trim_start();
+        if !self.in_thought {
+            let Some((open, _)) = THINK_TAGS.iter().find(|(o, _)| start.starts_with(o)) else {
+                if THINK_TAGS.iter().any(|(o, _)| o.starts_with(start)) {
+                    self.held = all;
+                } else {
+                    self.past_start = true;
+                    self.text(out, &all);
+                }
+                return;
+            };
+            self.in_thought = true;
+            let rest = start[open.len()..].to_string();
+            return self.content_after_think(out, &rest);
+        }
+        let close = THINK_TAGS.iter().filter_map(|(_, c)| all.find(c).map(|at| (at, c.len()))).min();
+        match close {
+            Some((at, len)) => {
+                if !all[..at].is_empty() {
+                    self.thinking(out, &all[..at]);
+                }
+                (self.in_thought, self.past_start) = (false, true);
+                let reply = all[at + len..].trim_start();
+                if !reply.is_empty() {
+                    self.text(out, reply);
+                }
+            }
+            None => {
+                let longest = THINK_TAGS.iter().map(|(_, c)| c.len()).max().unwrap_or(0);
+                let keep = (1..longest)
+                    .rev()
+                    .find(|n| THINK_TAGS.iter().any(|(_, c)| c.get(..*n).is_some_and(|h| all.ends_with(h))))
+                    .unwrap_or(0);
+                self.held = all[all.len() - keep..].to_string();
+                if all.len() > keep {
+                    self.thinking(out, &all[..all.len() - keep]);
+                }
+            }
+        }
+    }
+
     fn thinking(&mut self, out: &mut Vec<StreamEvent>, r: &str) {
         let index = match self.open {
             Some((OpenKind::Thinking, i, _)) => i,
@@ -721,8 +832,13 @@ impl ChunkTranslator {
     }
 
     fn close(&mut self, out: &mut Vec<StreamEvent>) {
-        if let Some((_, index, _)) = self.open.take() {
-            out.push(StreamEvent::ContentBlockStop { index });
+        if let Some((kind, index, tool)) = self.open.take() {
+            // A call left with half its arguments isn't over: the rest may come after another's.
+            let half = self.args.get(&index).is_some_and(|a| serde_json::from_str::<Value>(a).is_err());
+            match tool.filter(|_| kind == OpenKind::Tool && half && !self.finished) {
+                Some(t) => self.waiting.push((t, index, self.open_call_id.take())),
+                None => out.push(StreamEvent::ContentBlockStop { index }),
+            }
         }
     }
 
@@ -743,7 +859,13 @@ impl ChunkTranslator {
             return Ok(out);
         }
         // The error names the start of what came: enough to recognise it, not a page of JSON.
-        let v: Value = serde_json::from_str(data).map_err(|e| {
+        let parsed = match serde_json::from_str(data) {
+            Err(_) if self.half.is_some() || data.contains("\\u") => {
+                serde_json::from_str(&join_halves(data, &mut self.half))
+            }
+            p => p,
+        };
+        let v: Value = parsed.map_err(|e| {
             let start: String = data.chars().take(PARSE_ECHO).collect();
             let more = if data.chars().count() > PARSE_ECHO { "…" } else { "" };
             ApiError::Parse(format!("{e}; the stream sent {start}{more}"))
@@ -771,11 +893,13 @@ impl ChunkTranslator {
         if let Some(r) = reasoning.filter(|r| !r.is_empty()) {
             self.thinking(&mut out, r);
         }
-        if let Some(text) = delta.get("content").and_then(Value::as_str).filter(|t| !t.is_empty()) {
-            if self.gemini {
+        for (text, reasoning) in content_parts(&delta["content"]).iter().filter(|(t, _)| !t.is_empty()) {
+            if *reasoning {
+                self.thinking(&mut out, text);
+            } else if self.gemini {
                 self.content(&mut out, text);
             } else {
-                self.text(&mut out, text);
+                self.content_after_think(&mut out, text);
             }
         }
         // A signature some gateways send on the message, not the call: it
@@ -799,6 +923,22 @@ impl ChunkTranslator {
                 let same_call = call_id.is_none() || call_id == self.open_call_id.as_deref();
                 let index = match self.open {
                     Some((OpenKind::Tool, i, Some(t))) if t == tidx && same_call => i,
+                    // More of a call another one came between.
+                    _ if self
+                        .waiting
+                        .iter()
+                        .any(|w| w.0 == tidx && (call_id.is_none() || call_id == w.2.as_deref())) =>
+                    {
+                        let same = |w: &(u64, usize, Option<String>)| {
+                            w.0 == tidx && (call_id.is_none() || call_id == w.2.as_deref())
+                        };
+                        let at = self.waiting.iter().rposition(same).unwrap_or(0);
+                        let (t, i, id) = self.waiting.remove(at);
+                        self.close(&mut out);
+                        self.open = Some((OpenKind::Tool, i, Some(t)));
+                        self.open_call_id = id;
+                        i
+                    }
                     _ => {
                         // Without an id, results couldn't be matched to calls: give one.
                         let id = call_id.map(str::to_string).unwrap_or_else(|| {
@@ -844,6 +984,7 @@ impl ChunkTranslator {
                     _ => String::new(),
                 };
                 if !args.is_empty() {
+                    self.args.entry(index).or_default().push_str(&args);
                     out.push(StreamEvent::ContentBlockDelta {
                         index,
                         delta: Delta::InputJsonDelta { partial_json: args },
@@ -920,6 +1061,9 @@ impl ChunkTranslator {
             }
         }
         self.close(out);
+        for (_, index, _) in std::mem::take(&mut self.waiting) {
+            out.push(StreamEvent::ContentBlockStop { index });
+        }
         let stop = match self.stop {
             None | Some(StopReason::EndTurn) if self.saw_tool => StopReason::ToolUse,
             s => s.unwrap_or(StopReason::EndTurn),

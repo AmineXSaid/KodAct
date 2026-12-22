@@ -220,7 +220,7 @@ pub async fn run_command(
     cancel: &CancellationToken,
     sandbox: Sandbox<'_>,
 ) -> Result<CommandResult, StartError> {
-    let cwd_file = std::env::temp_dir().join(format!("kodact-cwd-{}", uuid::Uuid::new_v4()));
+    let cwd_file = kodact_platform::temp_dir().join(format!("kodact-cwd-{}", uuid::Uuid::new_v4()));
     let mut prepared = build(shell, command, cwd, env, Some(&cwd_file), sandbox)?;
     let (mut child, tree) = spawn(&mut prepared)?;
     let kill = || {
@@ -800,7 +800,7 @@ pub fn start_with_input(
     track_cwd: bool,
     prompter: Option<Arc<dyn crate::context::ShellInputPrompter>>,
 ) -> Result<(Arc<BackgroundShell>, Option<InputGuard>), StartError> {
-    let cwd_file = track_cwd.then(|| std::env::temp_dir().join(format!("kodact-cwd-{}", uuid::Uuid::new_v4())));
+    let cwd_file = track_cwd.then(|| kodact_platform::temp_dir().join(format!("kodact-cwd-{}", uuid::Uuid::new_v4())));
     let mut prepared = build(shell, command, cwd, env, cwd_file.as_deref(), sandbox)?;
     // The waiting task owns the child; a shell outlives the call that started it.
     prepared.command.kill_on_drop(false);

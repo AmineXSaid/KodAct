@@ -320,3 +320,23 @@ pub fn encode_text(text: &str, encoding: Encoding) -> Result<Vec<u8>, String> {
 pub fn read_text(path: &Path) -> Option<(String, Encoding)> {
     decode_text(std::fs::read(path).ok()?)
 }
+
+/// What a path is when it is neither a file nor a folder. Reading one can wait for ever (a pipe
+/// nobody writes to) or never end (`/dev/zero` filled the memory).
+pub fn special_file(meta: &std::fs::Metadata) -> Option<&'static str> {
+    if meta.is_file() || meta.is_dir() {
+        return None;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::FileTypeExt;
+        let t = meta.file_type();
+        if t.is_fifo() {
+            return Some("a pipe");
+        }
+        if t.is_socket() {
+            return Some("a socket");
+        }
+    }
+    Some("a device")
+}

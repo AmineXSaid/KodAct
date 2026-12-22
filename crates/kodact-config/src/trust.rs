@@ -56,6 +56,7 @@ pub fn trust_this_run(dir: &Path) {
 /// Remember that `dir`'s folder is trusted. Returns the folder.
 pub fn trust(dir: &Path) -> std::io::Result<PathBuf> {
     let root = root(dir);
+    let _lock = crate::lock::edit_lock();
     let mut folders = list();
     if !folders.contains(&root) {
         folders.push(root.clone());
@@ -67,6 +68,7 @@ pub fn trust(dir: &Path) -> std::io::Result<PathBuf> {
 /// Forget it. Returns whether it was there.
 pub fn forget(dir: &Path) -> std::io::Result<bool> {
     let (root, dir) = (root(dir), canonical(dir));
+    let _lock = crate::lock::edit_lock();
     let mut folders = list();
     let before = folders.len();
     folders.retain(|f| *f != root && *f != dir);

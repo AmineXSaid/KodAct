@@ -19,8 +19,8 @@ pub use context::{Checkpointer, SandboxCell, ShellInputPrompter, ToolContext};
 pub use files::FileState;
 pub use registry::ToolRegistry;
 pub use util::{
-    expand_path, fit_output, missing_path_hint, spill_numbered, spill_text, split_saved_output, truncate_middle,
-    SavedOutput,
+    expand_path, fit_output, missing_path_hint, special_file, spill_numbered, spill_text, split_saved_output,
+    truncate_middle, SavedOutput,
 };
 
 use kodact_permissions::Subject;

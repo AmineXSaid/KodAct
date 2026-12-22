@@ -400,6 +400,7 @@ impl Driver {
         let st = &self.engine.state;
         let t = self.engine.transcript();
         LoadedSession {
+            damaged: 0,
             session_id: self.info.session_id.clone(),
             cwd: self.info.cwd.clone(),
             messages: st
@@ -422,6 +423,7 @@ impl Driver {
             goal: self.goal.as_ref().map(Goal::record),
             schedule: self.scheduler.as_ref().map(|s| s.lock().unwrap().record()),
             cut_off: false,
+            before_last_turn: 0,
         }
     }
 

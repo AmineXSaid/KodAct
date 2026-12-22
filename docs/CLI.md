@@ -1184,6 +1184,9 @@ The words of a commit message, a search or a heredoc written to a file are not
 commands. With `-p` nobody can be asked, so these are denied: allow them with a
 rule (`--allowedTools "Bash(terraform apply:*)"`).
 
+**A setting of the wrong type** is reported at start and not used. A single rule
+given as text (`"deny": "Bash(rm:*)"`) counts as a list of one.
+
 **A rule for a program is not a rule for its output:** `Bash(npm test:*)` covers
 `npm test > out.log` in the project or the temp folder, not
 `npm test >> ~/.bashrc`. `Bash`, or a rule that spells the redirect, does.

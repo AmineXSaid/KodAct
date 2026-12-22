@@ -515,7 +515,7 @@ impl ScriptFile {
         use std::sync::atomic::{AtomicU64, Ordering};
         static N: AtomicU64 = AtomicU64::new(0);
         let ext = if kind == ShellKind::PowerShell { "ps1" } else { "sh" };
-        let path = std::env::temp_dir().join(format!(
+        let path = crate::temp_dir().join(format!(
             "kodact-cmd-{}-{}.{ext}",
             std::process::id(),
             N.fetch_add(1, Ordering::Relaxed)

@@ -35,6 +35,9 @@ pub fn stdout_line(args: std::fmt::Arguments) {
         if e.kind() == std::io::ErrorKind::BrokenPipe {
             std::process::exit(crate::exit::OK);
         }
+        // A full disk: the answer was dropped and the run still ended with success.
+        eprintln!("{} cannot write the output: {e}", crate::term::red("kodact:"));
+        std::process::exit(crate::exit::FAILED);
     }
 }
 
