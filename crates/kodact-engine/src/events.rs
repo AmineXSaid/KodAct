@@ -139,6 +139,9 @@ impl PermissionPrompter for SerializedPrompter {
 pub struct ForwardSink {
     pub parent: std::sync::Arc<dyn EventSink>,
     pub parent_tool_use_id: String,
+    /// The sub-agent's name for its notices (its task's description), so they don't read as the
+    /// parent's own.
+    pub label: String,
 }
 
 impl EventSink for ForwardSink {
@@ -151,7 +154,14 @@ impl EventSink for ForwardSink {
             EngineEvent::User { message, uuid, tool_use_result, is_meta, .. } => {
                 self.parent.emit(EngineEvent::User { message, uuid, tool_use_result, is_meta, parent_tool_use_id: tag })
             }
-            EngineEvent::Notice { .. } => self.parent.emit(event),
+            // A sub-agent's errors come back as its task's result, which says the task failed:
+            // told here too, they read as the parent's own session failing. Its other notices
+            // (a retry, a compaction) are told with its name.
+            EngineEvent::Notice { level: NoticeLevel::Error, .. } => {}
+            EngineEvent::Notice { level, text } => {
+                let label = if self.label.is_empty() { "A sub-agent" } else { self.label.as_str() };
+                self.parent.emit(EngineEvent::Notice { level, text: format!("{label}: {text}") })
+            }
             // Partial chunks, prompts and system events of a sub-agent stay inside it.
             _ => {}
         }

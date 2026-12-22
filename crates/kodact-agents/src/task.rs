@@ -555,7 +555,11 @@ impl Tool for TaskTool {
             tools: self.registry_for(&agent),
             system: vec![sys],
             prompter: parent.prompter.clone(),
-            sink: Arc::new(ForwardSink { parent: self.rt.sink.clone(), parent_tool_use_id: ctx.tool_use_id.clone() }),
+            sink: Arc::new(ForwardSink {
+                parent: self.rt.sink.clone(),
+                parent_tool_use_id: ctx.tool_use_id.clone(),
+                label: input.get("description").and_then(Value::as_str).unwrap_or("").trim().to_string(),
+            }),
             seed: None,
             checkpoint_turn: None,
             dir: agent_dir,

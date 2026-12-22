@@ -2789,3 +2789,31 @@ async fn accept_edits_asks_for_a_file_command_with_a_substitution() {
     let (_, _, err) = run(&e, &api, &["-p", "make it", "--permission-mode", "acceptEdits"], None).await;
     assert!(e.cwd.join("keep.txt").exists(), "accept-edits ran an rm hidden in $(...): {err}");
 }
+
+/// A sub-agent whose requests fail doesn't read as the session failing: its failure comes back
+/// as its task's result, and its retries are told with its name.
+#[tokio::test]
+async fn a_failing_sub_agent_is_told_as_its_own() {
+    let e = env();
+    let api = MockApi::start(vec![
+        MockTurn::tool(
+            "Task",
+            json!({"description": "Investigate flaky test", "prompt": "find why test_io flakes", "subagent_type": "general-purpose"}),
+        ),
+        MockTurn::http_error(500, "api_error"),
+        MockTurn::http_error(500, "api_error"),
+        MockTurn::text("The sub-agent failed; I'll look myself."),
+    ])
+    .await;
+    let mut c = command(&kodact_bin(), &e.cwd, &e.home, &api.url, &["-p", "look into the flaky test"]);
+    c.env("KODACT_MAX_RETRIES", "1").stdin(Stdio::null());
+    let out = tokio::time::timeout(Duration::from_secs(60), c.output()).await.unwrap().unwrap();
+    let (stdout, stderr) = (String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    assert_eq!(out.status.code(), Some(0), "{stderr}");
+    assert!(stdout.contains("I'll look myself"), "{stdout}");
+    let api_lines: Vec<&str> = stderr.lines().filter(|l| l.contains("HTTP 500")).collect();
+    assert!(!api_lines.is_empty(), "the retry is told: {stderr}");
+    assert!(api_lines.iter().all(|l| l.contains("Investigate flaky test: ")), "each names the sub-agent: {stderr}");
+    let told = api.requests().last().unwrap()["messages"].to_string();
+    assert!(told.contains("did not finish its task"), "the failure is the task's result: {told}");
+}
