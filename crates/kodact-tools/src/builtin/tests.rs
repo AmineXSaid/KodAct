@@ -58,7 +58,13 @@ async fn bash_says_binary_output_is_binary() {
 async fn bash_says_what_does_not_carry_over_to_the_next_call() {
     let d = tempfile::tempdir().unwrap();
     let c = ctx(d.path());
-    for cmd in ["export APP_MODE=dev", "cd . && source /dev/null", "APP_MODE=dev", "alias ll='ls -l'"] {
+    for cmd in [
+        "export APP_MODE=dev",
+        "export APP_MODE=dev && cd .",
+        "cd . && source /dev/null",
+        "APP_MODE=dev",
+        "alias ll='ls -l'",
+    ] {
         let t = Bash::default().call(json!({"command": cmd}), &c).await.text_content();
         assert!(t.contains("this is gone in your next call"), "{cmd}: {t}");
     }

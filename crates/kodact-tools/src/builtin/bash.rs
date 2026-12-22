@@ -97,17 +97,21 @@ const BASE_DESCRIPTION: &str = "Run a shell command in a persistent working dire
 /// A note for a command that ends by setting what only its own shell keeps (`export A=1`,
 /// `source .venv/bin/activate`, `alias`): the next call is a new shell, which won't have it.
 fn lost_shell_state(command: &str) -> Option<&'static str> {
+    let sets_state = |part: &str| {
+        let words: Vec<&str> = part.split_whitespace().collect();
+        let Some(&first) = words.first() else { return false };
+        matches!(first, "export" | "source" | "." | "alias" | "unalias" | "unset" | "shopt" | "declare")
+            || (first == "set" && words.len() > 1)
+            || (matches!(first, "conda" | "pyenv" | "nvm" | "rbenv")
+                && words.get(1).is_some_and(|w| matches!(*w, "activate" | "shell" | "use")))
+            || first.ends_with("/activate")
+            || (words.len() == 1 && first.contains('=') && !first.starts_with('='))
+    };
+    // What the command ends with, after its last part that does work: `export A=1 && cd src`
+    // ends by setting A as surely as `export A=1` does (`cd` is the one thing kept).
     let parts = kodact_permissions::split_compound(command);
-    let last = parts.last()?;
-    let words: Vec<&str> = last.split_whitespace().collect();
-    let first = *words.first()?;
-    let sets_state = matches!(first, "export" | "source" | "." | "alias" | "unalias" | "unset" | "shopt" | "declare")
-        || (first == "set" && words.len() > 1)
-        || (matches!(first, "conda" | "pyenv" | "nvm" | "rbenv")
-            && words.get(1).is_some_and(|w| matches!(*w, "activate" | "shell" | "use")))
-        || first.ends_with("/activate")
-        || (words.len() == 1 && first.contains('=') && !first.starts_with('='));
-    sets_state.then_some(
+    let mut tail = parts.iter().rev().take_while(|p| sets_state(p) || p.split_whitespace().next() == Some("cd"));
+    tail.any(|p| sets_state(p)).then_some(
         "Note: this is gone in your next call. Each Bash call is a new shell: only the working directory carries \
          over. Set variables, `source`/`activate` and aliases in the same command as what needs them \
          (`export A=1 && cmd`, `source .venv/bin/activate && pytest`).",
