@@ -3022,3 +3022,21 @@ async fn arguments_sent_as_strings_are_taken_at_their_type() {
     assert!(told.contains("row 3") && told.contains("row 4") && !told.contains("row 5"), "{told}");
     assert!(!std::fs::read_to_string(&f).unwrap().contains("row"), "every row replaced");
 }
+
+/// A second run with a `--session-id` already saved is refused, and the saved conversation is
+/// kept: it used to start a new file in its place, and resuming showed only the second run.
+#[tokio::test]
+async fn a_taken_session_id_is_refused_not_overwritten() {
+    let e = env();
+    let sid = "11111111-2222-4333-8444-555555555555";
+    let api = MockApi::start(vec![MockTurn::text("one"), MockTurn::text("recall")]).await;
+    let (code, _, err) = run(&e, &api, &["-p", "first", "--session-id", sid], None).await;
+    assert_eq!(code, 0, "{err}");
+    let (code, _, err) = run(&e, &api, &["-p", "second", "--session-id", sid], None).await;
+    assert_ne!(code, 0, "{err}");
+    assert!(err.contains("already exists") && err.contains(&format!("--resume {sid}")), "{err}");
+    let (code, _, err) = run(&e, &api, &["-p", "what did I say", "--resume", sid], None).await;
+    assert_eq!(code, 0, "{err}");
+    let told = api.requests().last().unwrap()["messages"].to_string();
+    assert!(told.contains("first") && !told.contains("second"), "{told}");
+}

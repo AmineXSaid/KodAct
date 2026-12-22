@@ -1090,6 +1090,17 @@ pub fn build_session(
         _ => uuid::Uuid::new_v4().to_string(),
     };
     kodact_session::validate_session_id(&session_id)?;
+    // A new session under an id that is taken would start a new file in its place: the
+    // conversation saved under it was lost (two scripts passed the same --session-id).
+    if opts.session_id.as_deref() == Some(session_id.as_str())
+        && resumed.as_ref().is_none_or(|r| r.session_id != session_id)
+        && store.find(&session_id).is_ok()
+    {
+        return Err(CoreError::Config(format!(
+            "session {session_id} already exists, and a new session can't take its id: `--resume {session_id}` \
+             continues it, or pass another --session-id"
+        )));
+    }
     let git_branch = kodact_git::current_branch(&cwd);
     // A store that can't be written (a full disk, a read-only home, a file where its folder
     // should be) used to stop KodAct from starting, with the bare OS error. The session

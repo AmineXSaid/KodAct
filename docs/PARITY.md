@@ -179,7 +179,7 @@ These rows go past the reference CLI. Each names its pillar from `docs/GOALS.md`
 | `additionalDirectories` restored on resume | done | `core::resume_restores_additional_directories` | Contract C5 |
 | System events in JSONL (fallback, compact, microcompact, mode) | done | `engine::c6_fallback_on_overload_for_this_turn_only`, `engine::c9_micro_is_sticky_across_requests`, `engine::c9_auto_triggers_at_threshold` | Contracts C5, C6 and C9 |
 | `--continue` / `--resume <id>` | done | `core::continue_and_fork`, `e2e::max_turns_and_continue` |  |
-| `--fork-session` / `--session-id` | done | `core::continue_and_fork`, `session::fork_copies_chain_under_new_id` |  |
+| `--fork-session` / `--session-id` | done | `core::continue_and_fork`, `session::fork_copies_chain_under_new_id`, `e2e::a_taken_session_id_is_refused_not_overwritten` | A new session under an id already saved is refused (`--resume <id>` continues it) instead of replacing it |
 | `--no-session-persistence` | done | `session::no_persistence_writes_nothing` |  |
 | File checkpoints + rewind | done | `session::rewind_restores_and_deletes`, `engine::edits_are_checkpointed_for_rewind`, `e2e::replay_uuid_drives_rewind_files` | Contract C4 |
 
