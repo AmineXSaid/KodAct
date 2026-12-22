@@ -4,7 +4,7 @@
 //! Each program is judged by its arguments, like `readonly`: `terraform plan` runs, `terraform
 //! destroy` asks. A program not listed here runs: Auto reads commands, not what programs do.
 
-use crate::mode::{command_words, git_subcommand, has_short, program};
+use crate::mode::{command_words, git_subcommand, has_short, program, shell_words};
 use crate::shell::{redirect_targets, split_with_separators, Separator};
 
 /// The command line of a part, without its heredocs' text.
@@ -22,6 +22,31 @@ pub(crate) fn takes_text(part: &str) -> bool {
         return matches!(sub, "commit" | "tag" | "log" | "grep" | "notes" | "show");
     }
     words.first().is_some_and(|w| w.starts_with('#') || TEXT.contains(&program(w).as_str()))
+}
+
+/// A command's words, and its text, without the messages in it: `git commit -m "use / not //"`
+/// and `echo "a / b"` name no path. A message with a command inside stays, to be read.
+pub(crate) fn without_messages(part: &str) -> (Vec<String>, String) {
+    let all = shell_words(part);
+    let command = command_words(part);
+    let records =
+        git_subcommand(&command).is_some_and(|(sub, _)| matches!(sub, "commit" | "tag" | "notes" | "stash" | "merge"));
+    let prints = command.first().is_some_and(|w| matches!(program(w).as_str(), "echo" | "printf"));
+    let (mut words, mut text) = (vec![], part.to_string());
+    for (i, w) in all.iter().enumerate() {
+        let after_flag = i > 0
+            && (all[i - 1] == "--message"
+                || (all[i - 1].starts_with('-') && !all[i - 1].starts_with("--") && all[i - 1].ends_with('m')));
+        let message =
+            (records && (after_flag || w.starts_with("--message="))) || (prints && w.contains(char::is_whitespace));
+        let said = w.strip_prefix("--message=").unwrap_or(w);
+        let quoted = ['"', '\''].iter().map(|q| format!("{q}{said}{q}")).find(|q| text.contains(q.as_str()));
+        match quoted.filter(|_| message && !said.contains("$(") && !said.contains('`')) {
+            Some(q) => text = text.replacen(&q, "", 1),
+            None => words.push(w.clone()),
+        }
+    }
+    (words, text)
 }
 
 const TEXT: &[&str] = &["echo", "printf", "grep", "egrep", "fgrep", "rg", "ag"];

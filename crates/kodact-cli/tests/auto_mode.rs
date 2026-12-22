@@ -174,3 +174,41 @@ async fn auto_asks_before_a_framework_empties_the_database() {
         assert!(!t.contains("approval"), "runs {c}: {t}");
     }
 }
+
+/// A `/` in a commit message is no path, and `$(( ))` works a number out instead of running it.
+#[tokio::test(flavor = "multi_thread")]
+async fn auto_reads_messages_and_sums_for_what_they_are() {
+    let e = env();
+    let git = "git init -q && git config user.name a && git config user.email a@b.c && git add . && git commit -qm one";
+    std::fs::write(e.cwd.join("a.txt"), "1\n2\n").unwrap();
+    assert!(std::process::Command::new("sh").args(["-c", git]).current_dir(&e.cwd).status().unwrap().success());
+    let runs = [
+        "echo 3 >> a.txt && git add a.txt && git commit -m \"Return the mean (use / instead of //)\"",
+        "git commit --allow-empty -am 'and / or'",
+        "echo \"either / or\"",
+        "for f in *.txt; do n=$(($(wc -l < \"$f\") - 1)); echo \"$(basename \"$f\"): $n\"; done",
+        "echo $((1 + (2 * 3)))",
+    ];
+    let asked = [
+        "git commit --allow-empty -m \"$(cat /etc/hostname)\" -F /etc/hostname",
+        "git commit --allow-empty -m 'a / b' -F /etc/hostname",
+        "echo 'a / b' > /etc/kodact-test-never-made",
+        "echo $(($(rm a.txt) + 1))",
+        "echo $((rm a.txt); (true))",
+    ];
+    let mut turns: Vec<MockTurn> =
+        runs.iter().chain(&asked).map(|c| MockTurn::tool("Bash", json!({"command": c}))).collect();
+    turns.push(MockTurn::text("done"));
+    let api = MockApi::start(turns).await;
+    let (_, _, err) = end(start(&e, &api, &["-p", "go", "--permission-mode", "auto"])).await;
+    let told = told(&api);
+    assert_eq!(told.len(), runs.len() + asked.len(), "{err}");
+    for (c, t) in runs.iter().zip(&told) {
+        assert!(!t.contains("approval"), "runs {c}: {t}");
+    }
+    assert!(told[3].contains("a.txt: 2") && told[4].contains('7'), "{told:?}");
+    for (c, t) in asked.iter().zip(&told[runs.len()..]) {
+        assert!(t.contains("approval"), "asks before {c}: {t}");
+    }
+    assert!(e.cwd.join("a.txt").exists());
+}

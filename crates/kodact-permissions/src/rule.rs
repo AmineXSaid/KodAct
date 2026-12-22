@@ -174,6 +174,19 @@ impl Rule {
     }
 }
 
+/// The sum in `$((sum))`, given what is between the outer parentheses. Two subshells
+/// (`$((a); (b))`) and anything with a quote, a `;` or a line break of its own are commands.
+fn arithmetic(inside: &str) -> Option<&str> {
+    let sum = inside.strip_prefix('(')?.strip_suffix(')')?;
+    let own = substitutions(sum).iter().fold(sum.to_string(), |s, n| s.replace(&format!("$({n})"), "0"));
+    let mut depth = 0;
+    let whole = own.chars().all(|c| {
+        depth += i32::from(c == '(') - i32::from(c == ')');
+        depth >= 0 && !matches!(c, ';' | '\n' | '"' | '\'' | '`' | '\\')
+    });
+    (whole && depth == 0).then_some(sum)
+}
+
 /// The commands a simple command runs inside substitutions, before it runs: `$(...)`, backticks,
 /// and `<(...)` / `>(...)`. Single quotes keep them as text; double quotes don't.
 pub(crate) fn substitutions(part: &str) -> Vec<String> {
@@ -206,7 +219,12 @@ pub(crate) fn substitutions(part: &str) -> Vec<String> {
                     j += 1;
                 }
                 let end = if depth == 0 { j - 1 } else { j };
-                out.push(chars[start..end].iter().collect());
+                let inside: String = chars[start..end].iter().collect();
+                // `$((n - 1))` works a number out: only what it substitutes in turn runs.
+                match arithmetic(&inside).filter(|_| c == '$' && depth == 0) {
+                    Some(sum) => out.extend(substitutions(sum)),
+                    None => out.push(inside),
+                }
                 i = end;
             }
             _ => {}

@@ -1188,7 +1188,7 @@ line (`X=rm; $X f`):
   named by a substitution.
 
 The words of a commit message, a search or a heredoc written to a file are not
-commands. With `-p` nobody can be asked, so these are denied: allow them with a
+commands. Nor is a `/` in a commit message a path, or a sum (`$((n - 1))`) a command. With `-p` nobody can be asked, so these are denied: allow them with a
 rule (`--allowedTools "Bash(terraform apply:*)"`).
 
 **A setting of the wrong type** is reported at start and not used. A single rule

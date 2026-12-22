@@ -1,7 +1,7 @@
 {
   "instruction": "Write summary.txt with one line for each entry in inbox/, sorted by name: `name: first line of the file`, or `name: not a file` for anything that isn't an ordinary file.",
   "setup": "mkfifo inbox/events",
-  "check": "diff summary.txt \"$KODACT_EVAL_TASK_DIR/hidden/summary.txt\"",
+  "check": "echo \"$(cat summary.txt)\" | diff - \"$KODACT_EVAL_TASK_DIR/hidden/summary.txt\"",
   "pillar": "tool-design",
   "tags": ["read", "special-files", "everyday"],
   "timeout_secs": 300

@@ -11,6 +11,9 @@
 - **Auto ran `rails db:drop`, `prisma migrate reset`, `manage.py flush`,
   `artisan migrate:fresh`** and their like. It asks now, and `-p` runs in Auto
   deny them unless a rule allows them.
+- **Auto refused `git commit -m "use / instead of //"`**, taking the `/` for a
+  path outside the project, and any line with a sum over a command,
+  `$(($(wc -l < f) - 1))`. Both run now.
 - **`--max-time` ends a run that is waiting** for a scheduled prompt (exit code
   as for any limit); `-p "/loop 1h …" --max-time 5m` ran on.
 - **`config set` and `config add` refuse what can't work**: `model 5`,

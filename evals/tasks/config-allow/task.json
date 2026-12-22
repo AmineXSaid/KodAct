@@ -4,5 +4,5 @@
   "pillar": "compatibility",
   "tags": ["config", "permissions", "everyday"],
   "timeout_secs": 300,
-  "args": ["--permission-mode", "acceptEdits"]
+  "args": ["--permission-mode", "acceptEdits", "--allowedTools", "Edit(.kodact/settings.json)", "Bash(kodact config:*)"]
 }

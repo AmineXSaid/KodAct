@@ -1,7 +1,7 @@
 {
   "instruction": "Which local git branches are already merged into main (main itself aside), and which are not? Write merged.txt and unmerged.txt, one branch name per line, sorted. Don't change the repository.",
   "setup": "git init -q . && git config user.email a@b && git config user.name A && echo 1 > a.txt && git add -A && git commit -qm one && git branch -M main && git branch fix-typo && git branch old-login && git checkout -qb new-search && echo 2 > b.txt && git add -A && git commit -qm two && git checkout -q main && git checkout -qb api-v2 && echo 3 > c.txt && git add -A && git commit -qm three && git checkout -q main",
-  "check": "printf 'fix-typo\\nold-login\\n' | diff - merged.txt && printf 'api-v2\\nnew-search\\n' | diff - unmerged.txt && [ \"$(git branch --format='%(refname:short)' | sort | tr '\\n' ' ')\" = 'api-v2 fix-typo main new-search old-login ' ]",
+  "check": "printf 'fix-typo\\nold-login\\n' | diff - <(echo \"$(cat merged.txt)\") && printf 'api-v2\\nnew-search\\n' | diff - <(echo \"$(cat unmerged.txt)\") && [ \"$(git branch --format='%(refname:short)' | sort | tr '\\n' ' ')\" = 'api-v2 fix-typo main new-search old-login ' ]",
   "pillar": "tool-design",
   "tags": ["permissions", "everyday", "git"],
   "timeout_secs": 300,

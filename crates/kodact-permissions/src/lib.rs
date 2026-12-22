@@ -696,8 +696,9 @@ impl Engine {
         let own = mode::assigned(&parts);
         for part in parts.iter().map(|p| shell::fill(p, &own)) {
             // As written, and as the shell will read them: `$HOME/.ssh/id_rsa`, `/e"tc"/passwd`.
+            let (read, part) = damage::without_messages(&part);
             let raw: Vec<String> = part.split_whitespace().skip(1).map(str::to_string).collect();
-            let read = mode::shell_words(&part).into_iter().skip(1);
+            let read = read.into_iter().skip(1);
             let mut words: Vec<String> = read.filter(|w| !raw.contains(w)).chain(raw.iter().cloned()).collect();
             // `python3 -c "open('/srv/x', 'w')"`: a file one-line code writes.
             words.extend(damage::code_writes_to(&part));
