@@ -69,6 +69,23 @@ async fn bash_says_what_does_not_carry_over_to_the_next_call() {
     assert!(Bash::default().description().contains("variables, `source`/`activate`, aliases"));
 }
 
+/// A pattern that isn't a valid regex is told in the model's own words, with the way to search
+/// for the text as written; that way finds it.
+#[tokio::test]
+async fn grep_of_an_invalid_regex_says_how_to_search_the_text() {
+    let d = tempfile::tempdir().unwrap();
+    std::fs::write(d.path().join("a.py"), "def foo(x):\n    return x\n").unwrap();
+    let c = ctx(d.path());
+    let out = Grep.call(json!({"pattern": "def foo(", "output_mode": "content"}), &c).await;
+    let t = out.text_content();
+    assert!(out.is_error, "{t}");
+    assert!(t.contains("Invalid regex `def foo(`: unclosed group"), "{t}");
+    assert!(!t.contains("(?:"), "the library's wrapping isn't shown: {t}");
+    assert!(t.contains("`def foo\\(`"), "{t}");
+    let found = Grep.call(json!({"pattern": "def foo\\(", "output_mode": "content"}), &c).await;
+    assert!(found.text_content().contains("a.py:1:def foo(x):"), "{}", found.text_content());
+}
+
 #[tokio::test]
 async fn bash_reports_exit_code_and_stderr() {
     let d = tempfile::tempdir().unwrap();

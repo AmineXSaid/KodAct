@@ -346,6 +346,28 @@ fn human_size(n: u64) -> String {
     }
 }
 
+/// The error for a pattern that isn't a valid regular expression, told in the model's own pattern
+/// (the library's message shows it wrapped in its own `(?:…)`) with the reason and, for a search
+/// of the text as written, the pattern escaped.
+fn invalid_regex(pattern: &str, error: &str) -> String {
+    let reason = error
+        .lines()
+        .rev()
+        .find_map(|l| l.trim().strip_prefix("error: "))
+        .unwrap_or_else(|| error.lines().next().unwrap_or(error).trim());
+    let escaped: String = pattern
+        .chars()
+        .flat_map(|c| {
+            let special = "\\.+*?()|[]{}^$".contains(c);
+            special.then_some('\\').into_iter().chain(std::iter::once(c))
+        })
+        .collect();
+    format!(
+        "Invalid regex `{pattern}`: {reason}. The pattern is a regular expression; to search for the text as written, \
+         escape its special characters: `{escaped}`."
+    )
+}
+
 /// Searches `p.root` the way ripgrep does: each file streamed through a bounded
 /// buffer, binary files recognised from their first bytes, and only the page of
 /// results asked for kept in memory. Files are visited in path order, so the
@@ -361,11 +383,11 @@ fn search(p: &SearchParams) -> Result<SearchOutcome, String> {
     };
     // A pattern that can match a newline needs the whole file in view.
     let (matcher, multi_line) = if p.multiline {
-        (build(false).map_err(|e| format!("Invalid regex: {e}"))?, true)
+        (build(false).map_err(|e| invalid_regex(&p.pattern, &e.to_string()))?, true)
     } else {
         match build(true) {
             Ok(m) => (m, false),
-            Err(_) => (build(false).map_err(|e| format!("Invalid regex: {e}"))?, true),
+            Err(_) => (build(false).map_err(|e| invalid_regex(&p.pattern, &e.to_string()))?, true),
         }
     };
     let content = p.mode == Mode::Content;

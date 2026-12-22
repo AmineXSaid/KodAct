@@ -112,6 +112,7 @@ known to help until it is measured.
 | Sub-agent notices named, its errors left to its result | None for scores (display only); the model sees the same task result | Not a harness change |
 | Empty replies told apart from reasoning-only ones | None for scores (message only) | Not a harness change |
 | Bash: only the directory carries over (description + note) | `kodact-eval run --tasks env-per-call` before/after, pass rate and turns | No API key here; live runs are left to the user |
+| Grep: invalid regex told with the escaped pattern | `kodact-eval run` on code-search tasks, failed tool calls per task | No API key here; live runs are left to the user |
 
 ## Done
 
