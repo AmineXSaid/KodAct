@@ -138,7 +138,10 @@ async fn cycling_modes_leaves_one_note_in_the_transcript() {
     assert_eq!(screen.matches("── ◆").count(), 0, "no banner while cycling:\n{screen}");
     tui.keys("hi\r");
     let screen = tui.wait_for("Noted", WAIT).unwrap_or_else(|s| panic!("no answer:\n{s}"));
-    assert_eq!(screen.matches("── ◆").count(), 1, "one note for where the cycle landed:\n{screen}");
+    // Notes only: the "── ◆ working" divider is on screen too until the turn ends.
+    let notes = screen.matches("── ◆").count() - screen.matches("── ◆ working").count();
+    assert_eq!(notes, 1, "one note for where the cycle landed:\n{screen}");
+    assert!(screen.contains("── ◆ Plan mode"), "{screen}");
 }
 
 /// `kodact setup` from the first key to the saved file: provider, key, model, review.
