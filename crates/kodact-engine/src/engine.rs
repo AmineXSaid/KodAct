@@ -476,6 +476,10 @@ const SUMMARY_RETRY: &str = "Your previous attempt returned no summary. Write th
 const NO_ANSWER: &str = "The model stopped without an answer: its last replies had only reasoning, with no \
                          text and no tool call.";
 
+/// The error of a turn whose last replies were empty: no text, no reasoning, no tool call.
+const EMPTY_ANSWER: &str = "The model stopped without an answer: its last replies were empty (no text, no \
+                            reasoning, no tool call). Try again, or /model to use another model.";
+
 /// What `compact_inner` returns when the model's reply held no summary.
 const EMPTY_SUMMARY: &str = "the model returned an empty summary";
 
@@ -3268,6 +3272,8 @@ impl Engine {
             let next_step = announced_next_step(&text);
             // Read before `text` moves into `last_text`: a cut-off reply with no text was all reasoning.
             let reply_has_text = !text.is_empty();
+            // An empty reply and one that only reasoned end the same way, for different reasons.
+            let reply_reasoned = !reasoning_of(&msg.content).trim().is_empty();
             // The rest of an answer cut off by `max_tokens`: its text so far is in `last_text`.
             let was_continuation = continuing;
             if continuing {
@@ -3949,8 +3955,9 @@ impl Engine {
             // are used up. "Success" would tell a script the work was done (9ef0955: four replies cut
             // off while reasoning, nothing written, reported as success).
             if !reply_has_text && !was_continuation && stop_reason != Some(StopReason::Refusal) {
-                self.notice(NoticeLevel::Error, NO_ANSWER);
-                turn.errors.push(NO_ANSWER.into());
+                let why = if reply_reasoned { NO_ANSWER } else { EMPTY_ANSWER };
+                self.notice(NoticeLevel::Error, why);
+                turn.errors.push(why.into());
                 return self.finish(
                     started,
                     turn,

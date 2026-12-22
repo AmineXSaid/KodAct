@@ -110,6 +110,7 @@ known to help until it is measured.
 | Task-list items wrap under their text | None for scores (display only) | Not a harness change |
 | An interrupted !command keeps its output so far | None for scores (the person's own shell commands) | Not a harness change |
 | Sub-agent notices named, its errors left to its result | None for scores (display only); the model sees the same task result | Not a harness change |
+| Empty replies told apart from reasoning-only ones | None for scores (message only) | Not a harness change |
 
 ## Done
 

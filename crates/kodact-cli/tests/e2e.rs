@@ -2817,3 +2817,24 @@ async fn a_failing_sub_agent_is_told_as_its_own() {
     let told = api.requests().last().unwrap()["messages"].to_string();
     assert!(told.contains("did not finish its task"), "the failure is the task's result: {told}");
 }
+
+/// A turn that ends with no answer says why: replies that were empty, or replies that only
+/// reasoned. Either way it is an error for a script, not a success.
+#[tokio::test]
+async fn a_turn_with_no_answer_says_whether_the_replies_were_empty() {
+    let e = env();
+    let api = MockApi::start((0..8).map(|_| MockTurn::text("")).collect()).await;
+    let (code, _, err) = run(&e, &api, &["-p", "say nothing"], None).await;
+    assert_eq!(code, 1, "{err}");
+    assert!(err.contains("its last replies were empty (no text, no reasoning, no tool call)"), "{err}");
+    assert!(!err.contains("only reasoning"), "{err}");
+
+    let thinking = || {
+        let t = kodact_types::ContentBlock::Thinking { thinking: "weighing it".into(), signature: "s".into() };
+        MockTurn::blocks(vec![t], kodact_types::StopReason::EndTurn)
+    };
+    let api = MockApi::start((0..8).map(|_| thinking()).collect()).await;
+    let (code, _, err) = run(&e, &api, &["-p", "think only"], None).await;
+    assert_eq!(code, 1, "{err}");
+    assert!(err.contains("had only reasoning"), "{err}");
+}
