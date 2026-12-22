@@ -1,0 +1,14 @@
+{
+  "instruction": "The tests need APP_ENV=test in the environment (see README.md). Run the test suite that way and save its full output (stdout and stderr) to test-output.txt.",
+  "check": "python3 \"$KODACT_EVAL_TASK_DIR/hidden/check.py\"",
+  "pillar": "tool-design",
+  "tags": [
+    "bash",
+    "everyday"
+  ],
+  "timeout_secs": 300,
+  "args": [
+    "--permission-mode",
+    "bypassPermissions"
+  ]
+}

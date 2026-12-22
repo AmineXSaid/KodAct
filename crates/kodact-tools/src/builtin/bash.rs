@@ -78,7 +78,9 @@ impl Bash {
 
 const BASE_DESCRIPTION: &str = "Run a shell command in a persistent working directory and return its output.\n\n\
      - The working directory carries over between calls while it stays inside the project's working \
-       directories; otherwise it is reset to the project directory.\n\
+       directories; otherwise it is reset to the project directory. Nothing else does: each call is a new \
+       shell, so variables, `source`/`activate`, aliases and shell options last for that call only. Set them in \
+       the command that needs them (`export A=1 && cmd`, `source .venv/bin/activate && pytest`).\n\
      - Quote paths that contain spaces. Prefer absolute paths over `cd`.\n\
      - `timeout` is how long the call waits, in milliseconds: default 2 minutes, maximum 10. A command \
        still running then is not stopped: it goes on in the background, the call returns its ID and \
@@ -91,6 +93,26 @@ const BASE_DESCRIPTION: &str = "Run a shell command in a persistent working dire
      - Prefer the dedicated tools for reading (Read), searching (Grep, Glob) and editing (Edit, Write) \
        files instead of cat, grep, find, sed or echo redirection.\n\
      - Chain dependent commands with `&&`; independent commands can be separate calls.";
+
+/// A note for a command that ends by setting what only its own shell keeps (`export A=1`,
+/// `source .venv/bin/activate`, `alias`): the next call is a new shell, which won't have it.
+fn lost_shell_state(command: &str) -> Option<&'static str> {
+    let parts = kodact_permissions::split_compound(command);
+    let last = parts.last()?;
+    let words: Vec<&str> = last.split_whitespace().collect();
+    let first = *words.first()?;
+    let sets_state = matches!(first, "export" | "source" | "." | "alias" | "unalias" | "unset" | "shopt" | "declare")
+        || (first == "set" && words.len() > 1)
+        || (matches!(first, "conda" | "pyenv" | "nvm" | "rbenv")
+            && words.get(1).is_some_and(|w| matches!(*w, "activate" | "shell" | "use")))
+        || first.ends_with("/activate")
+        || (words.len() == 1 && first.contains('=') && !first.starts_with('='));
+    sets_state.then_some(
+        "Note: this is gone in your next call. Each Bash call is a new shell: only the working directory carries \
+         over. Set variables, `source`/`activate` and aliases in the same command as what needs them \
+         (`export A=1 && cmd`, `source .venv/bin/activate && pytest`).",
+    )
+}
 
 /// Added to a background start in a sandbox that gives each command its own network: said
 /// there because a server started this way looks up and answers nothing.
@@ -365,6 +387,9 @@ impl Tool for Bash {
             Some(0) => {
                 if text.trim().is_empty() {
                     text = "(no output)".into();
+                }
+                if let Some(lost) = lost_shell_state(&command) {
+                    text.push_str(&format!("\n\n{lost}"));
                 }
                 if let Some(hint) = state {
                     text.push_str(&format!("\n\n{hint}"));

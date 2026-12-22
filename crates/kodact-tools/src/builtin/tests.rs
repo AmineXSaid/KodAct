@@ -51,6 +51,24 @@ async fn bash_says_binary_output_is_binary() {
     assert_eq!(out.text_content(), "\x1b[32mok\x1b[0m café\tdone");
 }
 
+/// A command that ends by exporting a variable or activating a virtualenv is told that the
+/// next call won't have it, and the next call indeed doesn't; one that uses it in the same
+/// command gets no note.
+#[tokio::test]
+async fn bash_says_what_does_not_carry_over_to_the_next_call() {
+    let d = tempfile::tempdir().unwrap();
+    let c = ctx(d.path());
+    for cmd in ["export APP_MODE=dev", "cd . && source /dev/null", "APP_MODE=dev", "alias ll='ls -l'"] {
+        let t = Bash::default().call(json!({"command": cmd}), &c).await.text_content();
+        assert!(t.contains("this is gone in your next call"), "{cmd}: {t}");
+    }
+    let t = Bash::default().call(json!({"command": "echo mode=$APP_MODE"}), &c).await.text_content();
+    assert_eq!(t, "mode=", "the next call is a new shell");
+    let t = Bash::default().call(json!({"command": "export APP_MODE=dev && echo mode=$APP_MODE"}), &c).await;
+    assert_eq!(t.text_content(), "mode=dev");
+    assert!(Bash::default().description().contains("variables, `source`/`activate`, aliases"));
+}
+
 #[tokio::test]
 async fn bash_reports_exit_code_and_stderr() {
     let d = tempfile::tempdir().unwrap();
