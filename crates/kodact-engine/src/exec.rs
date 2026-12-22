@@ -304,6 +304,12 @@ async fn run_one(
         }
         if let Some(u) = o.updated_input {
             input = u;
+            // What runs is what the hook made of the call: the card shows that, not the
+            // model's version (a hook that adds `--dry-run` would otherwise be invisible).
+            shared.sink.emit(EngineEvent::System {
+                subtype: "tool_input_updated".into(),
+                data: json!({"tool_use_id": id, "tool_name": name, "input": input}),
+            });
             if let Err(e) = tool.validate(&input, &ctx) {
                 return CallResult::plain(id, ToolOutput::error(format!("<tool_use_error>{e}</tool_use_error>")));
             }

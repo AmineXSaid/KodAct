@@ -2357,3 +2357,39 @@ fn a_dropped_image_path_is_attached_not_typed() {
     a.on_term_event(Event::Paste(d.path().join("notes.txt").display().to_string()));
     assert!(a.editor.text().ends_with("notes.txt"), "a path that isn't an image is text");
 }
+
+/// A PreToolUse hook that changes a call (adds `--dry-run`) changes the card: it shows the
+/// command that ran, not the one the model sent.
+#[test]
+fn a_call_a_hook_changed_shows_what_ran() {
+    let mut a = app();
+    a.submit("apply infra".into());
+    a.take_pending();
+    a.on_event(UiEvent::Engine(EngineEvent::Assistant {
+        message: kodact_types::ApiMessage {
+            id: "m".into(),
+            kind: "message".into(),
+            role: kodact_types::Role::Assistant,
+            model: "deep-thinking".into(),
+            content: vec![ContentBlock::ToolUse {
+                id: "b1".into(),
+                name: "Bash".into(),
+                input: json!({"command": "terraform apply"}),
+                cache_control: None,
+                provider: None,
+            }],
+            stop_reason: None,
+            stop_sequence: None,
+            usage: Default::default(),
+        },
+        uuid: "u".into(),
+        parent_tool_use_id: None,
+    }));
+    a.on_event(UiEvent::Engine(EngineEvent::System {
+        subtype: "tool_input_updated".into(),
+        data: json!({"tool_use_id": "b1", "tool_name": "Bash", "input": {"command": "terraform apply --dry-run"}}),
+    }));
+    task_done(&mut a, "b1", "planned 3 changes", false, json!({"stdout": "planned 3 changes", "stderr": ""}));
+    let lines = texts(&a.take_pending());
+    assert!(lines.iter().any(|l| l.contains("terraform apply --dry-run")), "{lines:?}");
+}

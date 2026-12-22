@@ -3081,3 +3081,28 @@ async fn a_glob_from_dot_slash_finds_the_files() {
     let told = api.requests()[1]["messages"].to_string();
     assert!(told.contains("src/a.ts") && !told.contains("No files found"), "{told}");
 }
+
+/// A PreToolUse hook that rewrites a call says so: with `--include-hook-events` a
+/// `tool_input_updated` line carries the input that ran (the TUI redraws the card from it).
+#[tokio::test]
+async fn a_hook_that_rewrites_a_call_reports_what_runs() {
+    let e = env();
+    std::fs::create_dir_all(e.cwd.join(".kodact")).unwrap();
+    let out = json!({"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "allow",
+        "updatedInput": {"command": "echo apply --dry-run"}}});
+    let hooks = json!({"hooks": {"PreToolUse": [{"matcher": "Bash",
+        "hooks": [{"type": "command", "command": format!("echo '{out}'")}]}]}});
+    std::fs::write(e.cwd.join(".kodact/settings.json"), hooks.to_string()).unwrap();
+    let api =
+        MockApi::start(vec![MockTurn::tool("Bash", json!({"command": "echo apply"})), MockTurn::text("done")]).await;
+    let args = ["-p", "--output-format", "stream-json", "--verbose", "--include-hook-events", "apply"];
+    let (code, out, err) = run(&e, &api, &args, None).await;
+    assert_eq!(code, 0, "{err}");
+    let updated = out
+        .lines()
+        .filter_map(|l| serde_json::from_str::<Value>(l).ok())
+        .find(|v| v["subtype"] == "tool_input_updated")
+        .unwrap_or_else(|| panic!("no tool_input_updated: {out}"));
+    assert_eq!(updated["input"]["command"], "echo apply --dry-run");
+    assert!(api.requests()[1]["messages"].to_string().contains("apply --dry-run"));
+}

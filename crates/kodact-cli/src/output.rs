@@ -168,7 +168,9 @@ impl EventSink for StreamSink {
                 })
             }
             EngineEvent::System { subtype, mut data } => {
-                if !self.include_hook_events && matches!(subtype.as_str(), "hook_started" | "hook_response") {
+                if !self.include_hook_events
+                    && matches!(subtype.as_str(), "hook_started" | "hook_response" | "tool_input_updated")
+                {
                     return;
                 }
                 if let Value::Object(m) = &mut data {

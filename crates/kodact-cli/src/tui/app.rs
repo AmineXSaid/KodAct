@@ -1581,6 +1581,19 @@ impl App {
             EngineEvent::Notice { level, text } => self.notice(level, &text),
             EngineEvent::System { subtype, data } => match subtype.as_str() {
                 "compact_boundary" => self.notice(NoticeLevel::Info, "Conversation compacted."),
+                // A PreToolUse hook changed the call: the card shows what runs.
+                "tool_input_updated" => {
+                    let id = data.get("tool_use_id").and_then(Value::as_str).unwrap_or("");
+                    let input = data.get("input").cloned().unwrap_or(Value::Null);
+                    if let Some(call) = self.calls.get_mut(id) {
+                        call.1 = input.clone();
+                    }
+                    if let Some(i) = self.running.iter().position(|r| r.id == id) {
+                        let name = self.running[i].name.clone();
+                        self.running[i].header = self.header(&name, &input, false);
+                        self.running[i].input = input;
+                    }
+                }
                 // Background agents (`/subtask`), for /manager.
                 "subtask" => self.on_subtask(&data),
                 "subtask_step" => {
