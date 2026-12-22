@@ -3067,3 +3067,17 @@ async fn a_file_named_as_an_image_is_sent_only_when_it_is_one() {
     let last = after(3);
     assert!(last.contains("image/jpeg") && !last.contains("image/png"), "{last}");
 }
+
+/// A glob written from `./` finds what the same glob without it finds.
+#[tokio::test]
+async fn a_glob_from_dot_slash_finds_the_files() {
+    let e = env();
+    std::fs::create_dir_all(e.cwd.join("src")).unwrap();
+    std::fs::write(e.cwd.join("src/a.ts"), "").unwrap();
+    let api =
+        MockApi::start(vec![MockTurn::tool("Glob", json!({"pattern": "./src/*.ts"})), MockTurn::text("done")]).await;
+    let (code, _, err) = run(&e, &api, &["-p", "find", "--permission-mode", "bypassPermissions"], None).await;
+    assert_eq!(code, 0, "{err}");
+    let told = api.requests()[1]["messages"].to_string();
+    assert!(told.contains("src/a.ts") && !told.contains("No files found"), "{told}");
+}

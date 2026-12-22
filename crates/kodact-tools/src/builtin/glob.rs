@@ -65,7 +65,13 @@ impl Tool for Glob {
         let (base, pat) = if pattern.starts_with('/') {
             (PathBuf::from("/"), pattern.trim_start_matches('/').to_string())
         } else {
-            (root.clone(), pattern.clone())
+            // `./src/*.ts` names the same files as `src/*.ts`; the matcher compares paths
+            // relative to the root, which never start with `./`, so it found nothing.
+            let mut rel = pattern.as_str();
+            while let Some(r) = rel.strip_prefix("./") {
+                rel = r.trim_start_matches('/');
+            }
+            (root.clone(), if rel.is_empty() || rel == "." { "*".to_string() } else { rel.to_string() })
         };
         let glob = match GlobBuilder::new(&pat).literal_separator(true).build() {
             Ok(g) => g.compile_matcher(),
