@@ -3419,6 +3419,38 @@ impl PermissionPrompter for Answering {
     }
 }
 
+/// Approves every prompt the way the terminal's first plan answer does: "Yes, and switch to Auto".
+struct ApprovesIntoAuto;
+
+#[async_trait::async_trait]
+impl PermissionPrompter for ApprovesIntoAuto {
+    async fn ask(&self, _p: PermissionPrompt) -> PermissionAnswer {
+        PermissionAnswer::Allow {
+            updated_input: None,
+            updated_permissions: vec![json!({"type": "setMode", "mode": "auto", "destination": "session"})],
+        }
+    }
+}
+
+/// ExitPlanMode out of plan mode asks nobody and changes no mode: its approval's first answer
+/// switched a Manual session to Auto at the model's request.
+#[tokio::test]
+async fn exit_plan_mode_out_of_plan_mode_changes_nothing() {
+    let h = Harness::new(vec![MockTurn::tool("ExitPlanMode", json!({"plan": "1. refactor"})), MockTurn::text("ok")]);
+    let mut e = h.engine_with(EngineConfig::default(), PermissionMode::Default, Arc::new(ApprovesIntoAuto), json!({}));
+    e.submit(prompt("refactor")).await;
+    let r = tool_results(&e);
+    assert!(r[0].2 && r[0].1.contains("Plan mode is not on (the mode is default)"), "{r:?}");
+    assert_eq!(e.handle().permissions.read().unwrap().mode, PermissionMode::Default);
+
+    // In plan mode, the same approval ends plan mode as the person chose.
+    let h = Harness::new(vec![MockTurn::tool("ExitPlanMode", json!({"plan": "1. refactor"})), MockTurn::text("ok")]);
+    let mut e = h.engine_with(EngineConfig::default(), PermissionMode::Plan, Arc::new(ApprovesIntoAuto), json!({}));
+    e.submit(prompt("refactor")).await;
+    assert!(!tool_results(&e)[0].2);
+    assert_eq!(e.handle().permissions.read().unwrap().mode, PermissionMode::Auto);
+}
+
 fn question() -> Value {
     json!({"questions": [{"question": "Which database?", "header": "DB", "multiSelect": false,
         "options": [{"label": "Postgres", "description": "x"}, {"label": "SQLite", "description": "y"}]}]})
@@ -3471,11 +3503,11 @@ async fn c8_headless_questions_and_plans_are_answered_by_contract() {
     assert_eq!(e.handle().permissions.read().unwrap().mode, PermissionMode::Plan);
     assert_eq!(r.permission_denials.len(), 2);
 
-    // Bypass approves plans by itself; deny rules still win.
+    // Out of plan mode there is no plan to approve, in bypass as in any other mode.
     let h = Harness::new(vec![MockTurn::tool("ExitPlanMode", json!({"plan": "p"})), MockTurn::text("ok")]);
     let mut e = h.engine();
     e.submit(prompt("go")).await;
-    assert!(!tool_results(&e)[0].2);
+    assert!(tool_results(&e)[0].2 && tool_results(&e)[0].1.contains("Plan mode is not on"));
 
     // BypassPermissions still asks the person on AskUserQuestion (and ignores any answers
     // hallucinated by the model itself), while headless BypassPermissions declines via DenyPrompter.

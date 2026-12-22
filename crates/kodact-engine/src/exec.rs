@@ -247,6 +247,19 @@ async fn run_one(
 
     // 1. Rules and mode.
     let perm = shared.permissions.read().unwrap().clone();
+    // Out of plan mode there is no plan to approve, and the approval's answers change the mode:
+    // one Enter on its first answer switched a Manual session to Auto at the model's request.
+    if name == "ExitPlanMode" && perm.mode != PermissionMode::Plan {
+        return CallResult::plain(
+            id,
+            ToolOutput::error(format!(
+                "<tool_use_error>Plan mode is not on (the mode is {}), so there is no plan to approve and the \
+                 mode is unchanged. Go on with the work as the mode allows; to agree on an approach with the user \
+                 first, ask with AskUserQuestion.</tool_use_error>",
+                perm.mode.as_str()
+            )),
+        );
+    }
     let subject = tool.permission_subject(&input, &ctx);
     let req = Request {
         tool: name,
