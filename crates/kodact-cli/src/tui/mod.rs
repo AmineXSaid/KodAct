@@ -930,7 +930,7 @@ fn setup(full: bool) -> std::io::Result<Guard> {
 /// Left to their default they killed the process where it stood: the terminal stayed in
 /// raw mode on the alternate screen with the mouse captured, and the session never
 /// closed its hooks or MCP servers. Caught, they end the UI the way `/exit` does.
-struct StopSignals {
+pub(crate) struct StopSignals {
     #[cfg(unix)]
     signals: Vec<(i32, tokio::signal::unix::Signal)>,
 }
@@ -947,8 +947,20 @@ impl StopSignals {
         StopSignals {}
     }
 
+    /// SIGTERM and SIGHUP for a headless run, which handles Ctrl+C itself. A SIGHUP ignored
+    /// at start (`nohup kodact -p …`) stays ignored: the run is meant to outlive its terminal.
+    #[cfg(unix)]
+    pub(crate) fn for_print() -> StopSignals {
+        use tokio::signal::unix::{signal, SignalKind};
+        let mut kinds = vec![(15, SignalKind::terminate())];
+        if !kodact_platform::hangup_ignored() {
+            kinds.push((1, SignalKind::hangup()));
+        }
+        StopSignals { signals: kinds.into_iter().filter_map(|(n, k)| signal(k).ok().map(|s| (n, s))).collect() }
+    }
+
     /// The number of the next signal to arrive.
-    async fn recv(&mut self) -> i32 {
+    pub(crate) async fn recv(&mut self) -> i32 {
         #[cfg(unix)]
         {
             if self.signals.is_empty() {
@@ -970,7 +982,7 @@ impl StopSignals {
 
 /// The exit status after a signal ended the UI: 128 plus its number, as a shell reports
 /// a signalled program (130 for SIGINT, as CLI.md documents for Ctrl-C).
-fn signal_status(signal: i32) -> i32 {
+pub(crate) fn signal_status(signal: i32) -> i32 {
     128 + signal
 }
 

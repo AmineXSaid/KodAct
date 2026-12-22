@@ -3146,3 +3146,65 @@ async fn a_deny_rule_sees_a_command_inside_another() {
     let said = std::fs::read_to_string(e.cwd.join("said.txt")).unwrap_or_default();
     assert_eq!(said.lines().count(), 3, "commands that only name touch still run: {said:?} {err}");
 }
+
+/// SIGTERM and SIGHUP end a headless run as Ctrl+C does: the command it was running stops with
+/// it, the result is written, and the exit status is 128 plus the signal.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn a_signal_stops_the_command_and_writes_the_result() {
+    for (name, status, secs) in [("TERM", 143, "971.25"), ("HUP", 129, "972.25")] {
+        let e = env();
+        let api = MockApi::start(vec![
+            MockTurn::tool("Bash", json!({"command": format!("echo up > up; sleep {secs}")})),
+            MockTurn::text("never"),
+        ])
+        .await;
+        let args = ["-p", "go", "--permission-mode", "bypassPermissions", "--output-format", "json"];
+        let mut cmd = command(&kodact_bin(), &e.cwd, &e.home, &api.url, &args);
+        let child = cmd
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        for _ in 0..200 {
+            if e.cwd.join("up").exists() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        let sh = |line: String| std::process::Command::new("sh").arg("-c").arg(line).output().unwrap();
+        sh(format!("kill -{name} {}", child.id().unwrap()));
+        let out = tokio::time::timeout(Duration::from_secs(20), child.wait_with_output()).await.unwrap().unwrap();
+        // The bracket keeps pgrep's own shell from matching.
+        let left = sh(format!("pgrep -f '[s]leep {secs}'"));
+        sh(format!("pkill -f '[s]leep {secs}'"));
+        assert_eq!(out.status.code(), Some(status), "SIG{name}: {out:?}");
+        assert!(left.stdout.is_empty(), "SIG{name} left the command running");
+        let v: Value = serde_json::from_slice(&out.stdout).unwrap_or_else(|_| panic!("no result: {out:?}"));
+        assert_eq!(v["stop_reason"], "interrupted");
+    }
+}
+
+/// `nohup kodact -p …` outlives its terminal: a SIGHUP ignored at start stays ignored.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn a_run_under_nohup_ignores_a_hangup() {
+    let e = env();
+    let api = MockApi::start(vec![MockTurn::text("finished").with_delay(Duration::from_millis(1500))]).await;
+    let args = ["-c", "trap '' HUP; exec \"$0\" -p go"];
+    let mut cmd = command(std::path::Path::new("/bin/sh"), &e.cwd, &e.home, &api.url, &args);
+    let child = cmd
+        .arg(kodact_bin())
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    while api.requests().is_empty() {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    std::process::Command::new("kill").args(["-HUP", &child.id().unwrap().to_string()]).status().unwrap();
+    let out = tokio::time::timeout(Duration::from_secs(20), child.wait_with_output()).await.unwrap().unwrap();
+    assert!(out.status.success() && String::from_utf8_lossy(&out.stdout).contains("finished"), "{out:?}");
+}

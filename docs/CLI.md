@@ -31,7 +31,7 @@ a note in `CHANGELOG.md`.
 | `4` | A limit ended the run: `--max-turns` or `--max-budget-usd`. |
 | `5` | Nothing was changed because a change the run needed was denied: a `-p` run with no host answering prompts, at least one denied call that wasn't read-only (nobody could approve it, a deny rule, or a hook blocked it), and no call that wasn't read-only ran (an edit, a command, an MCP tool). A denied read alone doesn't count. The result's `subtype` stays `success` for SDK hosts; `permission_denials` lists the calls, and in text mode stderr names them. |
 | `130` | Interrupted by Ctrl-C (SIGINT). The current turn's result is still written. |
-| `129`, `143` | The terminal UI was ended by SIGHUP or SIGTERM (128 plus the signal, as a shell reports it). The UI closes as `/exit` does: the terminal is restored, the conversation is saved and the resume hint is printed. |
+| `129`, `143` | Ended by SIGHUP or SIGTERM (128 plus the signal, as a shell reports it). With `-p`, the turn stops, the command it was running stops with it, and the result is written. The terminal UI closes as `/exit` does: the terminal is restored, the conversation is saved and the resume hint is printed. |
 
 ## Commands
 
@@ -210,7 +210,8 @@ the files as they are then). Other slash commands and `!shell` lines aren't scan
     rate limit waited out three times in a row, a `retry-after` over a minute,
     a spent quota).
 - **Interrupting:** Ctrl-C stops the run; the result is written and the exit
-  status is `130`.
+  status is `130`. SIGTERM and SIGHUP do the same with `143` and `129`, and
+  force the exit after 5 seconds. Under `nohup`, SIGHUP stays ignored.
 - **Worktree:** `-w/--worktree [name]` runs the session in
   `.kodact/worktrees/<name>`, on a new branch `kodact/<name>` (the name is
   generated when left out). The worktree is kept afterwards, and the main

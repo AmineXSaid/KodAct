@@ -456,12 +456,13 @@ async fn run_print(cli_prompt: Option<String>, o: Opts) -> Result<i32, Fail> {
     let live = driver.live();
 
     // Ctrl-C interrupts the current turn (the result is still written); a second one exits at once.
+    // Holds the exit status an interrupt ends with, 0 while there was none.
     let handle = live.clone();
-    let interrupted = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let interrupted = Arc::new(std::sync::atomic::AtomicI32::new(0));
     let flag = interrupted.clone();
     tokio::spawn(async move {
         if tokio::signal::ctrl_c().await.is_ok() {
-            flag.store(true, std::sync::atomic::Ordering::SeqCst);
+            flag.store(exit::INTERRUPTED, std::sync::atomic::Ordering::SeqCst);
             handle.handle().interrupt();
             if tokio::signal::ctrl_c().await.is_ok() {
                 std::process::exit(exit::INTERRUPTED);
@@ -470,6 +471,29 @@ async fn run_print(cli_prompt: Option<String>, o: Opts) -> Result<i32, Fail> {
     });
 
     let (tx, mut rx) = mpsc::unbounded_channel::<Input>();
+    // SIGTERM (a cancelled CI job, `timeout`, a container stopping) and SIGHUP (the connection
+    // went away) end the run the same way: the turn stops, its command with it, and the result
+    // is written. Left to their default they killed KodAct alone and its command ran on.
+    #[cfg(unix)]
+    {
+        let (handle, flag, tx) = (live.clone(), interrupted.clone(), tx.downgrade());
+        let mut stop = tui::StopSignals::for_print();
+        tokio::spawn(async move {
+            let status = tui::signal_status(stop.recv().await);
+            flag.store(status, std::sync::atomic::Ordering::SeqCst);
+            handle.handle().interrupt();
+            // Wakes a stream-json host's session waiting for its next message.
+            if let Some(tx) = tx.upgrade() {
+                let _ = tx.send(Input::Eof);
+            }
+            // Whoever sent it kills soon after (10 s in most runners); don't wait for that.
+            tokio::select! {
+                _ = stop.recv() => {}
+                _ = tokio::time::sleep(Duration::from_secs(5)) => {}
+            }
+            std::process::exit(status);
+        });
+    }
     let mut control: Option<Arc<ControlContext>> = None;
     // SDK servers connecting through the host: the first prompt waits for them (at most a minute).
     let mut sdk_ready: Option<tokio::task::JoinHandle<()>> = None;
@@ -540,6 +564,10 @@ async fn run_print(cli_prompt: Option<String>, o: Opts) -> Result<i32, Fail> {
     let mut finished = driver.subtasks.watch();
     let view = driver.view();
     loop {
+        // A signal to end (not Ctrl+C, which ends one turn): messages still queued don't run.
+        if !matches!(interrupted.load(std::sync::atomic::Ordering::SeqCst), 0 | exit::INTERRUPTED) {
+            break;
+        }
         // Mark subtask news seen before looking at the subtasks: one that ends after this line
         // still wakes the waits below.
         let _ = *finished.borrow_and_update();
@@ -703,8 +731,9 @@ async fn run_print(cli_prompt: Option<String>, o: Opts) -> Result<i32, Fail> {
         c.finish_tasks().await;
     }
     driver.shutdown("other").await;
-    if interrupted.load(std::sync::atomic::Ordering::SeqCst) {
-        return Ok(exit::INTERRUPTED);
+    let stopped = interrupted.load(std::sync::atomic::Ordering::SeqCst);
+    if stopped != 0 {
+        return Ok(stopped);
     }
     Ok(code)
 }
@@ -819,10 +848,10 @@ impl Reporter {
 }
 
 /// Sleep for `d`, waking early on Ctrl-C. False when interrupted.
-async fn sleep_unless(d: Duration, interrupted: &std::sync::atomic::AtomicBool) -> bool {
+async fn sleep_unless(d: Duration, interrupted: &std::sync::atomic::AtomicI32) -> bool {
     let end = std::time::Instant::now() + d;
     loop {
-        if interrupted.load(std::sync::atomic::Ordering::SeqCst) {
+        if interrupted.load(std::sync::atomic::Ordering::SeqCst) != 0 {
             return false;
         }
         let left = end.saturating_duration_since(std::time::Instant::now());

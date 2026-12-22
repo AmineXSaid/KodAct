@@ -6,3 +6,13 @@
 pub mod path;
 pub mod process;
 pub mod shell;
+
+/// Whether SIGHUP is ignored in this process, as `nohup` leaves it. Ask before installing a
+/// handler for it, which would undo that.
+#[cfg(unix)]
+pub fn hangup_ignored() -> bool {
+    let mut current: libc::sigaction = unsafe { std::mem::zeroed() };
+    // Safety: a null new action only reads the current one into `current`.
+    let read = unsafe { libc::sigaction(libc::SIGHUP, std::ptr::null(), &mut current) };
+    read == 0 && current.sa_sigaction == libc::SIG_IGN
+}
