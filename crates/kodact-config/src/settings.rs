@@ -170,6 +170,13 @@ fn check_types(v: &mut Value, path: &Path, errors: &mut Vec<String>) {
     }
 }
 
+/// What in `v` has a type its setting can't take.
+pub fn wrong_types(v: &Value) -> Vec<String> {
+    let mut errors = vec![];
+    check_types(&mut v.clone(), Path::new(""), &mut errors);
+    errors.iter().map(|e| e.trim_start_matches(": ").trim_end_matches("; it is not used").to_string()).collect()
+}
+
 /// The list at `pointer` of a settings file read for editing: one value given alone is a list of one.
 pub fn list_at(v: &Value, pointer: &str) -> Vec<Value> {
     match v.pointer(pointer) {

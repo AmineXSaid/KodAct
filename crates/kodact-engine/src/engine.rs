@@ -143,7 +143,6 @@ pub(crate) fn request_budget(window: u64) -> usize {
     (usize::try_from(window).unwrap_or(usize::MAX).saturating_mul(4) / 10).max(2_000)
 }
 
-/// "about 12 minutes", for time-limit notes.
 /// Replies of a request between two clock notes, in a run without a time limit: the model's own
 /// pace sets how often it speaks (every 10 replies, the reference CLI's task-list cadence).
 const CLOCK_REPLIES: u32 = 10;
@@ -203,6 +202,7 @@ fn thousands(n: u64) -> String {
     out
 }
 
+/// "about 12 minutes", for time-limit notes.
 fn about(left: Duration) -> String {
     match left.as_secs() {
         s if s < 60 => "less than a minute".into(),
@@ -4134,7 +4134,7 @@ impl Engine {
             "end with what is done, what was verified and what remains"
         };
         Some(format!(
-            "<system-reminder>\nAbout {} of the run's time left (--max-time): the run stops at the limit, wherever \
+            "<system-reminder>\nYou have {} of the run's time left (--max-time): the run stops at the limit, wherever \
              you are. Start nothing new. Make sure every file the request asks for is on disk now, in the best \
              working version you have (put back a better one you tested, if the current one is worse or broken), \
              run one quick check of it, then {end}.\n</system-reminder>",

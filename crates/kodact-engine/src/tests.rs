@@ -2672,7 +2672,7 @@ async fn the_model_is_told_the_time_limit_and_warned_near_the_end() {
     let warned: Vec<usize> =
         (0..reqs.len()).filter(|&i| last_user_text(&reqs[i]).contains("Start nothing new")).collect();
     assert_eq!(warned, vec![1], "once");
-    assert!(last_user_text(&reqs[1]).contains("less than a minute of the run's time left (--max-time)"));
+    assert!(last_user_text(&reqs[1]).contains("You have less than a minute of the run's time left (--max-time)"));
     assert!(reqs.iter().all(|r| !last_user_text(r).contains("Wrap up")), "not both");
 
     // A fifth of the time left, but more than the last stage's share: the first stage only.

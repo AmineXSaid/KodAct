@@ -10,8 +10,8 @@ pub use redact::{is_secret_key, redact, redact_deep, redact_text};
 
 mod redact;
 pub use settings::{
-    deep_merge, list_at, load_settings, parse_sources, read_for_edit, remove_setting, write_setting, LoadedSettings,
-    SettingSource, SettingsLayer, SettingsOptions,
+    deep_merge, list_at, load_settings, parse_sources, read_for_edit, remove_setting, write_setting, wrong_types,
+    LoadedSettings, SettingSource, SettingsLayer, SettingsOptions,
 };
 
 use std::path::{Path, PathBuf};

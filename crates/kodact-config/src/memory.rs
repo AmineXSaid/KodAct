@@ -24,6 +24,30 @@ pub struct MemoryFile {
 
 const MAX_IMPORT_DEPTH: usize = 5;
 
+/// A memory file's text. One not in UTF-8 was left out without a word: UTF-16 by its mark, else
+/// Latin-1, or UTF-8 with a few bad bytes. `None` for a folder or binary.
+fn read_text(path: &Path) -> Option<String> {
+    let bytes = std::fs::read(path).ok()?;
+    let wide = |of: fn([u8; 2]) -> u16| {
+        let units: Vec<u16> = bytes[2..].chunks_exact(2).map(|c| of([c[0], c[1]])).collect();
+        String::from_utf16_lossy(&units)
+    };
+    match bytes.as_slice() {
+        [0xFF, 0xFE, ..] => return Some(wide(u16::from_le_bytes)),
+        [0xFE, 0xFF, ..] => return Some(wide(u16::from_be_bytes)),
+        b if b.contains(&0) => return None,
+        _ => {}
+    }
+    let text = match String::from_utf8(bytes) {
+        Ok(t) => t,
+        Err(e) if e.as_bytes().utf8_chunks().all(|c| c.valid().is_ascii()) => {
+            e.as_bytes().iter().map(|&b| b as char).collect()
+        }
+        Err(e) => String::from_utf8_lossy(e.as_bytes()).into_owned(),
+    };
+    Some(text.strip_prefix('\u{feff}').map(String::from).unwrap_or(text))
+}
+
 /// Expand `@path` imports (outside code fences) recursively.
 fn expand_imports(
     content: &str,
@@ -48,7 +72,7 @@ fn expand_imports(
             if let Ok(canon) = path.canonicalize() {
                 if !seen.contains(&canon) {
                     // A pipe or a device would never end.
-                    if let Some(text) = canon.is_file().then(|| std::fs::read_to_string(&canon).ok()).flatten() {
+                    if let Some(text) = canon.is_file().then(|| read_text(&canon)).flatten() {
                         seen.push(canon.clone());
                         let parent = canon.parent().unwrap_or(dir).to_path_buf();
                         out.push_str(&expand_imports(&text, &parent, depth + 1, seen, missing));
@@ -67,7 +91,7 @@ fn expand_imports(
 }
 
 fn push(files: &mut Vec<MemoryFile>, path: PathBuf, kind: MemoryKind) {
-    let Ok(text) = std::fs::read_to_string(&path) else { return };
+    let Some(text) = path.is_file().then(|| read_text(&path)).flatten() else { return };
     if text.trim().is_empty() || files.iter().any(|f| f.path == path) {
         return;
     }

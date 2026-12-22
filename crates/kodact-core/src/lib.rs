@@ -1215,9 +1215,15 @@ pub fn build_session(
         opts.permission_mode.clone().or_else(|| settings.str("/permissions/defaultMode").map(str::to_string))
     };
     let mut mode = match mode_name.as_deref() {
-        Some(m) => {
-            PermissionMode::parse(m).ok_or_else(|| CoreError::Config(format!("unknown permission mode {m:?}")))?
-        }
+        Some(m) => PermissionMode::parse(m).ok_or_else(|| {
+            CoreError::Config(match &opts.permission_mode {
+                Some(_) => format!("unknown permission mode {m:?}"),
+                None => format!(
+                    "unknown permission mode {m:?} in permissions.defaultMode of the settings; \
+                         `kodact config set permissions.defaultMode default` puts it right"
+                ),
+            })
+        })?,
         None => PermissionMode::Default,
     };
     let bypass_disabled =
@@ -1322,6 +1328,12 @@ pub fn build_session(
     if let Some(list) = &opts.tools {
         let names: Vec<String> = list.iter().flat_map(|s| kodact_permissions::split_rule_list(s)).collect();
         if !(names.len() == 1 && names[0] == "default") {
+            // `bash` for `Bash` ran with no tools and said nothing.
+            for n in names.iter().filter(|n| !known_tools.contains(n) && !n.starts_with("mcp__")) {
+                if let Some(near) = known_tools.iter().find(|k| commands::edit_distance(k, n) <= 2) {
+                    warnings.push(format!("--tools names the tool {n}, which doesn't exist. Did you mean {near}?"));
+                }
+            }
             tools.retain(|n| names.iter().any(|x| x == n));
         }
     }

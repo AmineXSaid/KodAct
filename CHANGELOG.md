@@ -2,6 +2,26 @@
 
 ## 0.1.0 (unreleased)
 
+### Names, settings and limits mean what they say
+- **`kodact skill remove ../../project --force` deleted that folder.** `remove`
+  takes the name of a skill or plugin, never a path.
+- **`skill update` and `plugin update` replaced your own edits without a word.**
+  They list the files you changed; with `--yes` such a skill is left alone, and
+  **scripts that want it replaced** pass `--force`.
+- **Auto ran `rails db:drop`, `prisma migrate reset`, `manage.py flush`,
+  `artisan migrate:fresh`** and their like. It asks now, and `-p` runs in Auto
+  deny them unless a rule allows them.
+- **`--max-time` ends a run that is waiting** for a scheduled prompt (exit code
+  as for any limit); `-p "/loop 1h …" --max-time 5m` ran on.
+- **`config set` and `config add` refuse what can't work**: `model 5`,
+  `permissions.defaultMode yolo` (every later `-p` run then stopped), `Bash(rm`.
+- **A `KODACT.md` in Latin-1 or UTF-16 is read**; it was left out silently.
+- **OpenAI-compatible servers that send only the closing `</think>`:** the
+  reasoning no longer ends up in the answer and in later requests.
+- `--tools bash` asks "Did you mean Bash?"; `kodact setup` without a terminal
+  says what to set instead; `sessions show`, `rename` and `fork` take a session's
+  name; `/advisor` refuses an id with spaces.
+
 ### What you approve is shown, and Auto asks before more damage
 - **The approval box left a long command out.** One line of 3000 characters
   showed nothing under "Run this command?"; 161 lines showed a middle piece.

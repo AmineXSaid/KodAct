@@ -153,7 +153,14 @@ impl SessionStore {
     /// The newest session in `cwd`'s project named `name` (`--name`, `/rename`), ignoring case.
     pub fn find_named(&self, cwd: &Path, name: &str) -> Option<SessionSummary> {
         let name = name.trim();
-        self.list(cwd).into_iter().find(|s| s.title.as_deref().is_some_and(|t| t.trim().eq_ignore_ascii_case(name)))
+        let mut list = self.list(cwd);
+        let titled = |s: &SessionSummary| s.title.as_deref().is_some_and(|t| t.trim().eq_ignore_ascii_case(name));
+        if let Some(i) = list.iter().position(titled) {
+            return Some(list.swap_remove(i));
+        }
+        // The start of an id, long enough to be meant as one, when only one session has it.
+        list.retain(|s| name.len() >= 6 && s.session_id.starts_with(name));
+        (list.len() == 1).then(|| list.remove(0))
     }
 
     /// Find a session by id in any project.

@@ -473,6 +473,10 @@ Each request goes to, in this order:
 `set`, `add` and `remove` write only the file of the scope given (`user` by
 default) and keep its other keys. The output goes to stdout.
 
+`set` and `add` refuse a value the setting can't take (`model 5`, an unknown
+permission mode, a rule without its closing parenthesis) and leave the file as it
+was; a rule for a tool that doesn't exist (`Bsah`) is saved with a warning.
+
 ### `--restricted`: for evaluation harnesses
 
 A run that can't step outside its folder or run code:
@@ -518,7 +522,7 @@ description, source, model and tools for each.
 | --- | --- |
 | `kodact skill add <source> [--skill name]... [--all] [-s user\|project] [--yes] [--force]` | Installs skills. `<source>` is `owner/repo[/path][@ref]` (GitHub), a git URL, a GitHub link to a folder (`.../tree/<ref>/<path>`) or file, or a local folder. Every `SKILL.md` folder under it is offered; with several, name them with `--skill` or take `--all`. Shows each skill's files, the scripts among them and the tools it may use without asking, and asks first (`--yes` without a terminal). `user` installs to `<config>/skills`, `project` to `.kodact/skills` |
 | `kodact skill list` | Installed skills, by scope, with the repository and commit each came from (or "added by hand") |
-| `kodact skill update [name] [-s scope] [--yes]` | Fetches each installed skill's source again; when its commit moved, lists the files that changed and asks before replacing it |
+| `kodact skill update [name] [-s scope] [--yes] [--force]` | Fetches each installed skill's source again; when its commit moved, lists the files that changed, and those you changed yourself since the install, and asks before replacing it. With `--yes` a skill you changed is left as it was (exit code not 0); `--force` replaces it |
 | `kodact skill remove <name> [-s scope] [--force]` | Removes a skill `skill add` installed; one added by hand needs `--force` |
 | `kodact plugin add <source> [--plugin name]... [--all] [-s user\|project] [--yes] [--force]` | Installs plugins from a marketplace (`.claude-plugin/marketplace.json` or `.kodact-plugin/marketplace.json`: pick with `--plugin`) or a plugin folder. Shows each plugin's commands, agents, skills, hooks (they run on their own) and MCP servers (what each runs), and asks first. An entry that describes its plugin itself (`strict: false`) gets only the skills, commands and agents it lists. Installs to `<config>/plugins/<name>` or `.kodact/plugins/<name>` and adds it to that scope's `pluginDirs` |
 | `kodact plugin list` / `update [name]` / `remove <name>` | As for skills; `remove` also takes it out of `pluginDirs` |
@@ -1177,6 +1181,9 @@ line (`X=rm; $X f`):
   cloud tools (`aws`, `gcloud`, `az`, `vercel`…) unless they only look,
   `terraform apply`, `psql -c 'drop …'`, `rsync` to a host or with `--delete`,
   `git config --global`, `git remote set-url`, `systemctl stop`;
+- a framework's own command that drops or empties the database: `rails db:drop`,
+  `prisma migrate reset`, `manage.py flush`, `artisan migrate:fresh`. Migrating
+  forward runs;
 - what can't be read before it runs: a shell fed by a pipe (`… | sh`), a program
   named by a substitution.
 

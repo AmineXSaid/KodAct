@@ -1149,6 +1149,7 @@ async fn advisor_is_consulted_only_while_set() {
     run(&mut t.d, "refactor the parser").await;
     assert!(!tool_names(&t.p.requests()[0]).contains(&"Advisor".to_string()), "hidden until set");
 
+    assert!(fails(&mut t.d, "/advisor zz ../x").await.contains("A model id is one word"));
     let out = local(&mut t.d, "/advisor sonnet").await;
     assert_eq!(out, "Advisor set to claude-sonnet-5-5. KodAct can now ask it for advice; each question is a request to that model. (This session only.)");
     let cost_before = t.d.engine.state.total_cost_usd;

@@ -54,12 +54,15 @@ fn canonical(p: &Path) -> PathBuf {
     std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf())
 }
 
-/// A session's transcript, by id, in any project. `Err` is the message for the person.
-fn find(store: &SessionStore, id: &str) -> Result<PathBuf, String> {
-    store.find(id).map_err(|e| match e {
-        kodact_session::SessionError::NotFound(_) => format!("No saved session {id}"),
-        e => e.to_string(),
-    })
+/// A session's id and transcript: by id in any project, or as `--resume` takes it, by name or the
+/// start of its id in this one. `Err` is the message for the person.
+fn find(store: &SessionStore, id: &str) -> Result<(String, PathBuf), String> {
+    if let Ok(path) = store.find(id) {
+        return Ok((id.to_string(), path));
+    }
+    let here = std::env::current_dir().map_err(|e| e.to_string())?;
+    let named = store.find_named(&canonical(&here), id).map(|s| (s.session_id, s.path));
+    named.ok_or_else(|| format!("No saved session {id:?} here; `kodact sessions list` shows them"))
 }
 
 /// The longest prompt `sessions list` shows, in characters.
@@ -103,7 +106,7 @@ fn run(action: SessionsAction) -> Result<(Value, String), String> {
             Ok((json!(list.iter().map(info).collect::<Vec<_>>()), text))
         }
         SessionsAction::Show { id, .. } => {
-            let rows = kodact_session::chain_rows(&find(&store, &id)?).map_err(|e| e.to_string())?;
+            let rows = kodact_session::chain_rows(&find(&store, &id)?.1).map_err(|e| e.to_string())?;
             let text = rows
                 .iter()
                 .filter(|r| matches!(r["type"].as_str(), Some("user" | "assistant")))
@@ -118,12 +121,12 @@ fn run(action: SessionsAction) -> Result<(Value, String), String> {
             if title.is_empty() {
                 return Err("The title is empty".into());
             }
-            let path = find(&store, &id)?;
+            let (id, path) = find(&store, &id)?;
             kodact_session::append_title(&path, &id, &title).map_err(|e| e.to_string())?;
             Ok((json!({"sessionId": id, "title": title}), format!("Renamed {id}: {title}")))
         }
         SessionsAction::Fork { id, at, title, .. } => {
-            let path = find(&store, &id)?;
+            let (id, path) = find(&store, &id)?;
             let loaded = kodact_session::LoadedSession::load(&path, at.as_deref()).map_err(|e| match e {
                 kodact_session::SessionError::NotFound(m) => format!("No {m} in session {id}"),
                 e => e.to_string(),
@@ -143,7 +146,7 @@ fn run(action: SessionsAction) -> Result<(Value, String), String> {
             Ok((json!({"sessionId": new_id}), new_id))
         }
         SessionsAction::Subagent { id, agent_id, .. } => {
-            kodact_session::validate_session_id(&id).map_err(|e| e.to_string())?;
+            let (id, _) = find(&store, &id)?;
             let agents = SessionStore::new(store.root.join("agents").join(&id));
             let path = agents.find(&agent_id).map_err(|_| format!("No agent {agent_id} in session {id}"))?;
             let rows = kodact_session::chain_rows(&path).map_err(|e| e.to_string())?;

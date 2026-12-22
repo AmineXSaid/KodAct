@@ -34,7 +34,7 @@ pub use run::{count, execute, memory_target, plugin_cli_args, run_editor, run_ko
 pub(crate) use run::{duration, expand_inline};
 pub use session::{clean_title, export_text, render_conversation};
 pub(crate) use session::{goal_model, side_request_within};
-pub use settings::{set_style as set_output_style, Scope, STYLES, THEMES};
+pub use settings::{misnamed_tool, set_style as set_output_style, setting_problem, Scope, STYLES, THEMES};
 
 use std::path::Path;
 use std::sync::Arc;

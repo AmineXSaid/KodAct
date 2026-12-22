@@ -369,3 +369,42 @@ async fn an_mcp_server_from_the_registry_is_added_without_secrets_in_the_file() 
     assert_eq!(code, 2, "{err}");
     assert!(err.contains("io.example/notes"), "{err}");
 }
+
+/// `kodact skill remove ../../project --force` deleted the project.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn removing_takes_a_name_never_a_path() {
+    let e = env();
+    write(&e.cwd.join("work.txt"), "mine");
+    write(&e.home.join(".kodact/skills/by-hand/SKILL.md"), &skill_md("by-hand", "Mine"));
+    write(&e.home.join(".kodact/plugins/x/plugin.json"), "{}");
+    let project = e.cwd.to_string_lossy().into_owned();
+    for kind in ["skill", "plugin"] {
+        for name in [project.as_str(), "..", ".", "", "../skills", "by-hand/../../skills", "by-hand/"] {
+            let (code, _, err) = kodact(&e, &[kind, "remove", name, "--force"]).await;
+            assert!(
+                code == 2 && err.contains(&format!("is not the name of a {kind}")),
+                "{kind} {name:?}: {code} {err}"
+            );
+        }
+    }
+    assert!(exists(e.cwd.join("work.txt")) && exists(e.home.join(".kodact/skills/by-hand/SKILL.md")));
+    let (code, _, err) = kodact(&e, &["skill", "remove", "by-hand", "--force"]).await;
+    assert!(code == 0 && !exists(e.home.join(".kodact/skills/by-hand")), "{err}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_update_says_what_it_would_undo_and_keeps_it() {
+    let e = env();
+    let (dir, url) = repo(&e.root, "one", &[("tidy/SKILL.md", &skill_md("tidy", "Tidy")), ("tidy/a.txt", "one")]);
+    assert_eq!(kodact(&e, &["skill", "add", &url, "--yes"]).await.0, 0);
+    let mine = e.home.join(".kodact/skills/tidy/a.txt");
+    write(&mine, "my own steps");
+    write(&dir.join("tidy/a.txt"), "two");
+    git(&dir, &["commit", "--quiet", "-am", "second"]);
+    let (code, out, err) = kodact(&e, &["skill", "update", "--yes"]).await;
+    assert!(code != 0 && out.contains("you changed, and the update replaces: a.txt"), "{code} {out}{err}");
+    assert!(err.contains("--force"), "{err}");
+    assert_eq!(std::fs::read_to_string(&mine).unwrap(), "my own steps");
+    let (code, _, err) = kodact(&e, &["skill", "update", "--force"]).await;
+    assert_eq!((code, std::fs::read_to_string(&mine).unwrap().as_str()), (0, "two"), "{err}");
+}

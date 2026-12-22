@@ -184,3 +184,50 @@ async fn a_command_s_output_does_not_hold_kodact_s_own_key() {
     assert!(told[0].contains("KODACT_API_KEY=<KODACT_API_KEY>") && told[0].contains("23"), "{told:?}");
     assert!(!told[0].contains("0123456789abcdef"), "{told:?}");
 }
+
+/// A server whose template writes `<think>` itself sends only the closing tag: the reasoning was
+/// in the answer, and went back to the model as if it had said it.
+#[tokio::test(flavor = "multi_thread")]
+async fn thinking_only_closed_is_not_the_answer() {
+    let e = env();
+    let none = MockApi::start(vec![]).await;
+    let run = |chunks: Vec<&'static str>| {
+        let mut c = start(&e, &none, &["-p", "go", "--model", "local-model"]);
+        c.env("KODACT_OPENAI_BASE_URL", server(vec![chunks])).env("KODACT_OPENAI_API_KEY", "k");
+        c.env("KODACT_MAX_RETRIES", "0");
+        end(c)
+    };
+    let (_, out, err) = run(vec![
+        r#"{"choices":[{"delta":{"content":"The user wants"}}]}"#,
+        r#"{"choices":[{"delta":{"content":" a greeting.\n</th"}}]}"#,
+        r#"{"choices":[{"delta":{"content":"ink>\n\nHello"}}]}"#,
+        r#"{"choices":[{"delta":{"content":" there"},"finish_reason":"stop"}]}"#,
+    ])
+    .await;
+    assert_eq!(out.trim(), "Hello there", "{err}");
+    // About the tag, not ending in it.
+    let (_, out, _) = run(vec![
+        r#"{"choices":[{"delta":{"content":"Close it with `</think>`:\n```\nplan\n</think>\n```\nDone"},"finish_reason":"stop"}]}"#,
+    ])
+    .await;
+    assert_eq!(out.trim(), "Close it with `</think>`:\n```\nplan\n</think>\n```\nDone");
+}
+
+/// A `KODACT.md` saved in another encoding was left out without a word.
+#[tokio::test(flavor = "multi_thread")]
+async fn instructions_in_another_encoding_are_read() {
+    let e = env();
+    let text = "Always answer in fran\u{e7}ais.\n";
+    let wide =
+        |mark: [u8; 2], of: fn(u16) -> [u8; 2]| [mark.to_vec(), text.encode_utf16().flat_map(of).collect()].concat();
+    for (name, bytes) in [
+        ("latin-1", text.chars().map(|c| c as u8).collect::<Vec<u8>>()),
+        ("utf-16 le", wide([0xFF, 0xFE], u16::to_le_bytes)),
+        ("utf-16 be", wide([0xFE, 0xFF], u16::to_be_bytes)),
+    ] {
+        std::fs::write(e.cwd.join("KODACT.md"), bytes).unwrap();
+        let api = MockApi::start(vec![MockTurn::text("ok")]).await;
+        let (_, _, err) = end(start(&e, &api, &["-p", "go"])).await;
+        assert!(api.requests()[0].to_string().contains("Always answer in fran\u{e7}ais."), "{name}: {err}");
+    }
+}

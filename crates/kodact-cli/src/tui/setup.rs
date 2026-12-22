@@ -1507,11 +1507,17 @@ pub async fn run(theme: &Theme, add: Option<&str>) -> Result<SetupOutcome, Fail>
 
 /// Standalone `kodact setup` entrypoint.
 pub async fn run_standalone(add: Option<String>) -> Result<i32, Fail> {
+    if !io::stdin().is_terminal() || !io::stdout().is_terminal() {
+        return Err(Fail::usage("setup asks its questions at a terminal".to_string()).with_hint(
+            "in a script, set KODACT_API_KEY (or KODACT_OPENAI_BASE_URL and KODACT_OPENAI_API_KEY), and \
+             `kodact config set model <id>`",
+        ));
+    }
     let theme = Theme::named("auto", crate::term::get().color, palette::Depth::detect());
     let mut add = add;
     if let Some(name) = &add {
         valid_endpoint_name(name).map_err(Fail::config)?;
-    } else if io::stdin().is_terminal() && io::stdout().is_terminal() {
+    } else {
         // An endpoint is set up already: replace it, or add this one beside it.
         let saved: Value = std::fs::read_to_string(settings_path())
             .ok()

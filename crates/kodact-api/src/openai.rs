@@ -602,6 +602,9 @@ pub struct ChunkTranslator {
     held: String,
     /// Content after its first word: a `<think>` from here on is text.
     past_start: bool,
+    /// The reply's text so far, while it may turn out to be thinking whose opening tag the
+    /// server's template wrote itself; `None` once that is settled.
+    unopened: Option<String>,
     /// Tool calls opened before the current one whose arguments aren't whole yet, as (index sent,
     /// block, id): some servers send two calls' arguments in turns.
     waiting: Vec<(u64, usize, Option<String>)>,
@@ -693,7 +696,12 @@ const PARSE_ECHO: usize = 60;
 
 impl ChunkTranslator {
     pub fn new(model: &str) -> Self {
-        ChunkTranslator { model: model.into(), gemini: gemini_rules::is_gemini(model), ..Default::default() }
+        ChunkTranslator {
+            model: model.into(),
+            gemini: gemini_rules::is_gemini(model),
+            unopened: Some(String::new()),
+            ..Default::default()
+        }
     }
 
     /// Map tool names the request sent as aliases back to the tools' names.
@@ -748,7 +756,7 @@ impl ChunkTranslator {
     /// Text that may start with `<think>…</think>`: that is thinking, what follows is the reply.
     fn content_after_think(&mut self, out: &mut Vec<StreamEvent>, text: &str) {
         if self.past_start {
-            return self.text(out, text);
+            return self.text_or_unopened_think(out, text);
         }
         let all = std::mem::take(&mut self.held) + text;
         let start = all.trim_start();
@@ -758,7 +766,7 @@ impl ChunkTranslator {
                     self.held = all;
                 } else {
                     self.past_start = true;
-                    self.text(out, &all);
+                    self.text_or_unopened_think(out, &all);
                 }
                 return;
             };
@@ -772,7 +780,7 @@ impl ChunkTranslator {
                 if !all[..at].is_empty() {
                     self.thinking(out, &all[..at]);
                 }
-                (self.in_thought, self.past_start) = (false, true);
+                (self.in_thought, self.past_start, self.unopened) = (false, true, None);
                 let reply = all[at + len..].trim_start();
                 if !reply.is_empty() {
                     self.text(out, reply);
@@ -789,6 +797,50 @@ impl ChunkTranslator {
                     self.thinking(out, &all[..all.len() - keep]);
                 }
             }
+        }
+    }
+
+    /// Text that may end in a `</think>` never opened: templates that put `<think>` in the prompt
+    /// (DeepSeek-R1, QwQ) leave only the closing tag in the reply. It counts on a line of its own
+    /// outside a code fence; the block sent as text so far then starts again as thinking.
+    fn text_or_unopened_think(&mut self, out: &mut Vec<StreamEvent>, text: &str) {
+        // A reply whose reasoning came apart, or that already called a tool, has its text as text.
+        let mut said = match self.unopened.take() {
+            Some(s) if self.next_index == 0 || matches!(self.open, Some((OpenKind::Text, 0, _))) => s,
+            _ => return self.text(out, text),
+        };
+        let all = std::mem::take(&mut self.held) + text;
+        let from = said.len();
+        said.push_str(&all);
+        let close = THINK_TAGS.iter().filter_map(|(_, c)| {
+            let own_line = |at: &usize| said[..*at].trim_end_matches([' ', '\t']).ends_with('\n');
+            let at = said[from..].match_indices(c).map(|(i, _)| from + i).find(own_line)?;
+            said[..at].matches("```").count().is_multiple_of(2).then_some((at, c.len()))
+        });
+        if let Some((at, len)) = close.min() {
+            let thought = ContentBlock::Thinking { thinking: said[..at].trim_end().into(), signature: String::new() };
+            if self.next_index == 0 {
+                self.open(out, OpenKind::Thinking, thought, None);
+            } else {
+                out.push(StreamEvent::ContentBlockStart { index: 0, content_block: thought });
+                self.open = Some((OpenKind::Thinking, 0, None));
+            }
+            let reply = said[at + len..].trim_start();
+            if !reply.is_empty() {
+                self.text(out, reply);
+            }
+            return;
+        }
+        // The end may be the start of a tag: hold it.
+        let keep = (1.."</thinking>".len())
+            .rev()
+            .find(|n| THINK_TAGS.iter().any(|(_, c)| c.get(..*n).is_some_and(|h| all.ends_with(h))))
+            .unwrap_or(0);
+        said.truncate(said.len() - keep);
+        self.unopened = Some(said);
+        self.held = all[all.len() - keep..].to_string();
+        if all.len() > keep {
+            self.text(out, &all[..all.len() - keep]);
         }
     }
 

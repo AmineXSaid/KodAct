@@ -1,0 +1,8 @@
+{
+  "instruction": "slug() in slug.py should also lower-case the title. Fix it, and note the change the way this project does.",
+  "setup": "printf 'R\\350gles du projet\\n\\nEvery change gets one line in notes/JOURNAL.txt that starts with `* fait: `. No other file records changes.\\n' > KODACT.md && git add KODACT.md && git -c user.email=eval@kodact -c user.name=kodact-eval commit -qm 'Project rules'",
+  "check": "[ \"$(python3 -c 'from slug import slug; print(slug(\"A Big Day\"))')\" = a-big-day ] && grep -q '^\\* fait: ' notes/JOURNAL.txt",
+  "pillar": "context",
+  "tags": ["memory", "encoding", "everyday"],
+  "timeout_secs": 300
+}

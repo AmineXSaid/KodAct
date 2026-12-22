@@ -131,3 +131,46 @@ async fn auto_asks_before_one_line_code_writes_outside_the_project() {
     assert!(told[0].contains("denied"), "{told:?}");
     assert!(e.cwd.join("here.txt").exists(), "{told:?}");
 }
+
+/// A framework's own command that drops the database is as final as `dropdb`.
+#[tokio::test(flavor = "multi_thread")]
+async fn auto_asks_before_a_framework_empties_the_database() {
+    let e = env();
+    let asked = [
+        "bin/rails db:drop",
+        "bundle exec rake db:reset",
+        "RAILS_ENV=test rails db:drop:all",
+        "npx prisma migrate reset --force",
+        "npx prisma db push --force-reset",
+        "python3 manage.py flush --no-input",
+        "python3 manage.py reset_db",
+        "php artisan migrate:fresh",
+        "php artisan db:wipe",
+        "mix ecto.drop",
+        "npx sequelize db:drop",
+        "alembic downgrade base",
+    ];
+    let runs = [
+        "rails db:migrate",
+        "python3 manage.py migrate",
+        "node_modules/.bin/prisma migrate dev",
+        "alembic upgrade head",
+        "grep -rn 'db:drop' .",
+        "echo rails db:drop",
+        "git log --grep migrate:fresh",
+    ];
+    let mut turns: Vec<MockTurn> =
+        asked.iter().chain(&runs).map(|c| MockTurn::tool("Bash", json!({"command": c}))).collect();
+    turns.push(MockTurn::text("done"));
+    let api = MockApi::start(turns).await;
+    let (_, _, err) = end(start(&e, &api, &["-p", "go", "--permission-mode", "auto"])).await;
+    let told = told(&api);
+    assert_eq!(told.len(), asked.len() + runs.len(), "{err}");
+    for (c, t) in asked.iter().zip(&told) {
+        assert!(t.contains("denied"), "asks before {c}: {t}");
+    }
+    for (c, t) in runs.iter().zip(&told[asked.len()..]) {
+        // "Permission denied" may be the shell's own.
+        assert!(!t.contains("approval"), "runs {c}: {t}");
+    }
+}

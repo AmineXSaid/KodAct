@@ -380,6 +380,48 @@ const KEYS: &[Key] = &[
     },
 ];
 
+/// A permission rule in `v` for a tool whose name is a slip of a built-in one's (`Bsah(rm:*)`).
+pub fn misnamed_tool(v: &Value) -> Option<String> {
+    use kodact_permissions::{EDIT_TOOLS, READ_TOOLS};
+    let known: Vec<&str> = [EDIT_TOOLS, READ_TOOLS, &["Bash", "WebFetch", "WebSearch", "Skill", "Task"]].concat();
+    let rules = ["allow", "ask", "deny"].map(|l| kodact_config::list_at(v, &format!("/permissions/{l}"))).concat();
+    rules.iter().filter_map(Value::as_str).filter_map(|r| kodact_permissions::Rule::parse(r).ok()).find_map(|r| {
+        let new = r.tool.len() >= 4 && !known.contains(&r.tool.as_str());
+        let near = known.iter().filter(|_| new).find(|k| super::edit_distance(k, &r.tool) <= 2)?;
+        Some(format!("the rule names the tool {}, which KodAct doesn't have. Did you mean {near}?", r.tool))
+    })
+}
+
+/// Why settings written as `v` (one key's path and value) can't be used, if they can't.
+pub fn setting_problem(v: &Value) -> Option<String> {
+    if let Some(wrong) = kodact_config::wrong_types(v).into_iter().next() {
+        return Some(wrong);
+    }
+    for list in ["allow", "ask", "deny"] {
+        for r in kodact_config::list_at(v, &format!("/permissions/{list}")).iter().filter_map(Value::as_str) {
+            if let Err(e) = kodact_permissions::Rule::parse(r) {
+                return Some(format!("permission rule {r:?}: {e}"));
+            }
+        }
+    }
+    KEYS.iter().find_map(|k| {
+        let set = v.pointer(&pointer(k.name)).filter(|x| !x.is_null())?;
+        let want = match k.kind {
+            Kind::Bool => (!set.is_boolean()).then(|| "true or false".to_string()),
+            Kind::Str => (!set.is_string()).then(|| "text".to_string()),
+            Kind::Enum(_) if k.name == "permissions.defaultMode" => {
+                let known = set.as_str().is_some_and(|m| kodact_permissions::PermissionMode::parse(m).is_some());
+                (!known).then(|| format!("one of {}, acceptEdits, bypassPermissions", MODES.join(", ")))
+            }
+            Kind::Enum(of) => {
+                (!set.as_str().is_some_and(|s| of.contains(&s))).then(|| format!("one of {}", of.join(", ")))
+            }
+            Kind::Window => None,
+        }?;
+        Some(format!("{} takes {want}, not {set}", k.name))
+    })
+}
+
 const SEARCH_ENGINES: &[&str] = &["server", "tavily", "brave", "searxng", "duckduckgo", "off"];
 
 fn config_help() -> String {
@@ -784,6 +826,10 @@ pub(super) fn advisor(d: &mut Driver, args: &str) -> Exec {
             *d.advisor.write().unwrap() = None;
             let saved = save_default(d, Scope::User, &["advisorModel"], None);
             ok(join(&["Advisor off.".to_string(), saved]))
+        }
+        // As for /model: every question to such an advisor would fail.
+        name if name.contains(char::is_whitespace) => {
+            err(format!("A model id is one word, without spaces: \"{name}\" isn't one. /model lists the models."))
         }
         name => {
             let id = kodact_api::resolve_model(name);

@@ -462,6 +462,9 @@ pub enum SkillAction {
         scope: Option<String>,
         #[arg(short, long)]
         yes: bool,
+        /// Update even where you changed the installed files: your changes are lost
+        #[arg(long)]
+        force: bool,
     },
     /// Remove a skill installed with `kodact skill add`
     Remove {
@@ -505,6 +508,9 @@ pub enum PluginAction {
         scope: Option<String>,
         #[arg(short, long)]
         yes: bool,
+        /// Update even where you changed the installed files: your changes are lost
+        #[arg(long)]
+        force: bool,
     },
     /// Remove a plugin installed with `kodact plugin add`
     Remove {

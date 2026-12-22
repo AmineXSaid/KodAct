@@ -215,3 +215,84 @@ async fn a_worktree_is_trusted_with_its_repository() {
         assert_eq!(there.cwd.join("made").exists(), trusted, "{dir}: {err}");
     }
 }
+
+/// Each was saved with success, and then stopped later runs or never held.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_setting_that_could_not_work_is_refused() {
+    let e = env();
+    let api = MockApi::start(vec![]).await;
+    let file = e.home.join(".kodact/settings.json");
+    let before = std::fs::read_to_string(&file).ok();
+    for (verb, key, value) in [
+        ("set", "model", "5"),
+        ("set", "permissions", "all"),
+        ("set", "hooks", "x"),
+        ("set", "permissions.defaultMode", "yolo"),
+        ("set", "autoCompactEnabled", "maybe"),
+        ("set", "a..b", "1"),
+        ("add", "permissions.allow", "Bash(rm"),
+    ] {
+        let (code, out, err) = end(start(&e, &api, &["config", verb, key, value])).await;
+        assert!(code != 0 && !err.is_empty(), "{key} {value}: {out}{err}");
+        assert_eq!(std::fs::read_to_string(&file).ok(), before, "{key} {value}");
+    }
+    for (verb, key, value) in [
+        ("set", "model", "some-model"),
+        ("set", "permissions.defaultMode", "acceptEdits"),
+        ("set", "autoCompactWindow", "200000"),
+        ("set", "env.PORT", "\"80\""),
+        ("add", "permissions.deny", "mcp__github"),
+    ] {
+        let (code, _, err) = end(start(&e, &api, &["config", verb, key, value])).await;
+        assert!(code == 0 && err.is_empty(), "{key} {value}: {err}");
+    }
+    let (code, _, err) = end(start(&e, &api, &["config", "add", "permissions.deny", "Bsah(rm:*)"])).await;
+    assert!(code == 0 && err.contains("Did you mean Bash?"), "{err}");
+    // One written by hand: the run that stops names the setting.
+    std::fs::write(&file, r#"{"permissions":{"defaultMode":"yolo"}}"#).unwrap();
+    let (_, _, err) = end(start(&e, &api, &["-p", "go"])).await;
+    assert!(err.contains("permissions.defaultMode"), "{err}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_tool_misnamed_in_tools_is_said() {
+    let e = env();
+    let api = MockApi::start(vec![MockTurn::text("ok"), MockTurn::text("ok")]).await;
+    let (_, _, err) = end(start(&e, &api, &["-p", "go", "--tools", "bash"])).await;
+    assert!(err.contains("Did you mean Bash?"), "{err}");
+    let (_, _, err) = end(start(&e, &api, &["-p", "go", "--tools", "Bash,Read"])).await;
+    assert!(!err.contains("--tools"), "{err}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_wait_past_the_time_limit_ends_at_it() {
+    let e = env();
+    let turn = MockTurn::tool("CronCreate", json!({"cron": "0 0 1 1 *", "prompt": "later", "recurring": false}));
+    let api = MockApi::start(vec![turn, MockTurn::text("planned")]).await;
+    let began = std::time::Instant::now();
+    let args = ["-p", "/loop 1h check the build", "--max-time", "10", "--dangerously-skip-permissions"];
+    let (code, out, err) = end(start(&e, &api, &args)).await;
+    assert!(code != 0 && err.contains("--max-time"), "{code} {out}{err}");
+    assert!(began.elapsed() < Duration::from_secs(12));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_session_is_shown_renamed_and_copied_by_its_name() {
+    let e = env();
+    let api = MockApi::start(vec![MockTurn::text("the reply")]).await;
+    assert_eq!(end(start(&e, &api, &["-p", "hello", "--name", "my work"])).await.0, 0);
+    let (code, out, err) = end(start(&e, &api, &["sessions", "show", "my work"])).await;
+    assert!(code == 0 && out.contains("the reply"), "{out}{err}");
+    assert_eq!(end(start(&e, &api, &["sessions", "fork", "My Work"])).await.0, 0);
+    assert_eq!(sessions(&e).len(), 2);
+    assert_eq!(end(start(&e, &api, &["sessions", "rename", "my work", "done"])).await.0, 0);
+    let (code, _, err) = end(start(&e, &api, &["sessions", "show", "no such"])).await;
+    assert!(code != 0 && err.contains("kodact sessions list"), "{err}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn setup_without_a_terminal_says_what_to_do() {
+    let e = env();
+    let (code, _, err) = end(start(&e, &MockApi::start(vec![]).await, &["setup"])).await;
+    assert!(code == 2 && err.contains("at a terminal") && err.contains("KODACT_API_KEY"), "{code} {err}");
+}

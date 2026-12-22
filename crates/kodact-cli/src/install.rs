@@ -7,7 +7,7 @@
 //! one commit; that commit is recorded beside what was installed (`.kodact-source.json`), so
 //! `update` shows what changed before replacing it and `remove` only removes what it installed.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -371,6 +371,21 @@ fn read_record(dir: &Path) -> Option<Value> {
 }
 
 /// Put `from` at `target` through a sibling folder, so a failed copy leaves the old one.
+/// Each file's SHA-256, so an update can tell what the person changed since. The record aside.
+fn sums(dir: &Path) -> BTreeMap<String, String> {
+    use sha2::{Digest, Sha256};
+    let sum = |f: &String| std::fs::read(dir.join(f)).map(|b| format!("{:x}", Sha256::digest(b)));
+    files(dir).into_iter().filter_map(|f| sum(&f).ok().map(|s| (f, s))).collect()
+}
+
+/// The files changed, added or removed since the install. `None` for one made before sums were kept.
+fn edited(dir: &Path, rec: &Value) -> Option<Vec<String>> {
+    let was: BTreeMap<String, String> = serde_json::from_value(rec.get("sums")?.clone()).ok()?;
+    let now = sums(dir);
+    let all: BTreeSet<&String> = was.keys().chain(now.keys()).collect();
+    Some(all.into_iter().filter(|f| was.get(*f) != now.get(*f)).cloned().collect())
+}
+
 fn place(target: &Path, rec: &Value, fill: impl FnOnce(&Path) -> std::io::Result<()>) -> Result<(), Fail> {
     let parent = target.parent().unwrap_or(target);
     let name = target.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
@@ -379,7 +394,9 @@ fn place(target: &Path, rec: &Value, fill: impl FnOnce(&Path) -> std::io::Result
     let result = (|| {
         std::fs::create_dir_all(parent)?;
         fill(&staging)?;
-        std::fs::write(staging.join(RECORD), serde_json::to_string_pretty(rec).unwrap_or_default())?;
+        let mut rec = rec.clone();
+        rec["sums"] = json!(sums(&staging));
+        std::fs::write(staging.join(RECORD), serde_json::to_string_pretty(&rec).unwrap_or_default())?;
         if target.exists() {
             std::fs::remove_dir_all(target)?;
         }
@@ -550,7 +567,9 @@ pub fn run_skill(action: SkillAction) -> Result<i32, Fail> {
             }
             Ok(exit::OK)
         }
-        SkillAction::Update { name, scope, yes } => update_all("skill", "skills", name, &scope, yes, &cwd),
+        SkillAction::Update { name, scope, yes, force } => {
+            update_all("skill", "skills", name, &scope, (yes, force), &cwd)
+        }
         SkillAction::Remove { name, scope, force } => remove("skill", "skills", &name, &scope, force, &cwd),
     }
 }
@@ -577,7 +596,7 @@ fn update_all(
     folder: &str,
     name: Option<String>,
     scope: &Option<String>,
-    yes: bool,
+    (yes, force): (bool, bool),
     cwd: &Path,
 ) -> Result<i32, Fail> {
     let mut list = installed(folder, scope, cwd)?;
@@ -640,7 +659,16 @@ fn update_all(
         if !r.scripts.is_empty() {
             outln!("  {} {}", term::yellow("scripts:"), some(&r.scripts, 12));
         }
-        if !confirm(&format!("Update {label}?"), yes)? {
+        let own = edited(&target, &rec).unwrap_or_default();
+        if !own.is_empty() {
+            outln!("  {} {}", term::yellow("you changed, and the update replaces:"), some(&own, 12));
+            if yes && !force {
+                eprintln!("kodact: {label} was left as it was: it holds your own changes (--force replaces them)");
+                failed = true;
+                continue;
+            }
+        }
+        if !confirm(&format!("Update {label}?"), yes || force)? {
             outln!("{label} was left as it was.");
             continue;
         }
@@ -652,27 +680,29 @@ fn update_all(
     Ok(if failed { exit::FAILED } else { exit::OK })
 }
 
-/// Files added, removed or changed between two folders (the record aside).
-fn diff(a: &Path, b: &Path) -> Vec<String> {
-    fn files(root: &Path) -> BTreeSet<String> {
-        let mut out = BTreeSet::new();
-        fn walk(root: &Path, d: &Path, out: &mut BTreeSet<String>) {
-            let Ok(rd) = std::fs::read_dir(d) else { return };
-            for e in rd.flatten() {
-                let p = e.path();
-                if p.is_dir() {
-                    walk(root, &p, out);
-                } else {
-                    let rel = p.strip_prefix(root).unwrap_or(&p).to_string_lossy().replace('\\', "/");
-                    if rel != RECORD {
-                        out.insert(rel);
-                    }
+/// The files in a folder, by their path in it (the record aside).
+fn files(root: &Path) -> BTreeSet<String> {
+    fn walk(root: &Path, d: &Path, out: &mut BTreeSet<String>) {
+        let Ok(rd) = std::fs::read_dir(d) else { return };
+        for e in rd.flatten() {
+            let p = e.path();
+            if p.is_dir() {
+                walk(root, &p, out);
+            } else {
+                let rel = p.strip_prefix(root).unwrap_or(&p).to_string_lossy().replace('\\', "/");
+                if rel != RECORD {
+                    out.insert(rel);
                 }
             }
         }
-        walk(root, root, &mut out);
-        out
     }
+    let mut out = BTreeSet::new();
+    walk(root, root, &mut out);
+    out
+}
+
+/// Files added, removed or changed between two folders (the record aside).
+fn diff(a: &Path, b: &Path) -> Vec<String> {
     let (fa, fb) = (files(a), files(b));
     let mut out = vec![];
     for f in fa.union(&fb) {
@@ -687,6 +717,12 @@ fn diff(a: &Path, b: &Path) -> Vec<String> {
 }
 
 fn remove(kind: &str, folder: &str, name: &str, scope: &Option<String>, force: bool, cwd: &Path) -> Result<i32, Fail> {
+    // One folder's name: `../../project --force` removed the project, `..` KodAct's own folder.
+    let mut parts = Path::new(name).components();
+    let one = matches!((parts.next(), parts.next()), (Some(std::path::Component::Normal(n)), None) if n == name);
+    if !one {
+        return Err(Fail::usage(format!("{name:?} is not the name of a {kind}: `kodact {kind} list` shows them")));
+    }
     let mut removed = vec![];
     for s in scopes(scope) {
         let target = base(&s, cwd)?.join(folder).join(name);
@@ -1040,7 +1076,9 @@ pub fn run_plugin(action: PluginAction) -> Result<i32, Fail> {
             }
             Ok(exit::OK)
         }
-        PluginAction::Update { name, scope, yes } => update_all("plugin", "plugins", name, &scope, yes, &cwd),
+        PluginAction::Update { name, scope, yes, force } => {
+            update_all("plugin", "plugins", name, &scope, (yes, force), &cwd)
+        }
         PluginAction::Remove { name, scope, force } => remove("plugin", "plugins", &name, &scope, force, &cwd),
     }
 }

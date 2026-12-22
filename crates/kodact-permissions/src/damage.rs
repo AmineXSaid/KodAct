@@ -220,6 +220,9 @@ pub(crate) fn asks(part: &str) -> bool {
     } else if first.starts_with("python") && words.get(1).is_some_and(|w| w == "-m") {
         words.drain(..2);
     }
+    if empties_a_database(&words) && !takes_text(part) {
+        return true;
+    }
     let Some((first, args)) = words.split_first() else { return false };
     let name = program(first);
     let p = plain(args);
@@ -304,6 +307,36 @@ pub(crate) fn asks(part: &str) -> bool {
         | "parted" | "wipefs" | "diskutil" | "diskpart" | "mount" | "umount" => !args.is_empty(),
         _ => false,
     }
+}
+
+/// A framework's own command that drops or empties the database (`rails db:drop`, `prisma migrate
+/// reset`), under whatever runs it (`bundle exec`, `npm run`). Migrating forward runs.
+fn empties_a_database(words: &[String]) -> bool {
+    const TASKS: &[&str] = &[
+        "db:drop",
+        "db:reset",
+        "db:purge",
+        "db:wipe",
+        "db:truncate_all",
+        "db:migrate:reset",
+        "db:migrate:undo:all",
+        "db:seed:replant",
+        "migrate:fresh",
+        "migrate:reset",
+        "migrate:refresh",
+        "ecto.drop",
+        "ecto.reset",
+        "doctrine:database:drop",
+        "doctrine:schema:drop",
+        "schema:drop",
+    ];
+    let has = |w: &str| words.iter().any(|x| x == w);
+    let runs = |w: &str| words.iter().any(|x| program(x) == w);
+    words.iter().any(|w| TASKS.contains(&w.as_str()) || w.starts_with("db:drop:"))
+        || (runs("prisma") && ((has("migrate") && has("reset")) || has("--force-reset") || has("--accept-data-loss")))
+        || ((runs("manage.py") || runs("django-admin"))
+            && (has("flush") || has("reset_db") || (has("migrate") && has("zero"))))
+        || (has("downgrade") && has("base") && (runs("alembic") || runs("flask")))
 }
 
 /// A git command that throws away what was never committed, or changes git for every project.

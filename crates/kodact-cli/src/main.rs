@@ -592,6 +592,13 @@ async fn run_print(cli_prompt: Option<String>, o: Opts) -> Result<i32, Fail> {
             if let Some(m) = o.max_turns {
                 driver.engine.cfg.max_turns = Some(m - driver.activity.turns);
             }
+            // Nor does anything run after --max-time: a wait that ends later ends now.
+            let left = driver.engine.cfg.time_limit.as_ref().map(|t| t.remaining());
+            if left.is_some_and(|l| l.is_zero() || (!running && wait.is_some_and(|w| w >= l))) {
+                eprintln!("Reached the time limit (--max-time): what was still scheduled or running won't run.");
+                rep.fail(exit::LIMIT);
+                break;
+            }
             if !running && !driver.subtasks.is_empty() {
                 // Every subtask is back: one more turn gives the model their reports.
                 driver.continue_with_subtasks(&mut |r| rep.report(r)).await;
@@ -607,6 +614,7 @@ async fn run_print(cli_prompt: Option<String>, o: Opts) -> Result<i32, Fail> {
                         driver.run_due(&mut |r| rep.report(r)).await;
                     }
                     _ = finished.changed(), if running => {}
+                    _ = tokio::time::sleep(left.unwrap_or(far)), if left.is_some() => {}
                 }
             }
         } else {
@@ -1044,6 +1052,7 @@ fn run_config(action: Option<ConfigAction>) -> Result<i32, Fail> {
             let parts = setting_key(&key)?;
             let path = scope_file(&cwd, scope);
             let val: Value = serde_json::from_str(&value).unwrap_or_else(|_| Value::String(value));
+            refuse_unusable(&parts, &val)?;
             kodact_config::write_setting(&path, &parts, val).map_err(|e| Fail::config(e.to_string()))?;
             outln!("Set {key} in {}", path.display());
         }
@@ -1066,13 +1075,26 @@ fn run_config(action: Option<ConfigAction>) -> Result<i32, Fail> {
 /// A `config` key, dotted (`permissions.allow`) or a JSON pointer (`/permissions/allow`).
 fn setting_key(key: &str) -> Result<Vec<&str>, Fail> {
     let parts: Vec<&str> = match key.strip_prefix('/') {
-        Some(rest) => rest.split('/').filter(|s| !s.is_empty()).collect(),
-        None => key.split('.').filter(|s| !s.is_empty()).collect(),
+        Some(rest) => rest.split('/').collect(),
+        None => key.split('.').collect(),
     };
-    if parts.is_empty() {
+    // `a..b` was saved as `a.b`.
+    if parts.iter().any(|p| p.trim().is_empty()) {
         return Err(Fail::config(format!("invalid setting key: {key}")));
     }
     Ok(parts)
+}
+
+/// A value KodAct can't use is refused: saved, it stopped later runs, or a rule never held.
+fn refuse_unusable(parts: &[&str], val: &Value) -> Result<(), Fail> {
+    let whole = parts.iter().rev().fold(val.clone(), |v, k| json!({ *k: v }));
+    if let Some(slip) = kodact_core::commands::misnamed_tool(&whole) {
+        eprintln!("{} {slip}", term::yellow("kodact: warning:"));
+    }
+    match kodact_core::commands::setting_problem(&whole) {
+        Some(why) => Err(Fail::usage(format!("{why}. Nothing was changed"))),
+        None => Ok(()),
+    }
 }
 
 fn scope_file(cwd: &std::path::Path, scope: ConfigScope) -> std::path::PathBuf {
@@ -1102,6 +1124,7 @@ fn edit_list(cwd: &std::path::Path, key: &str, values: Vec<String>, scope: Confi
     let parsed: Vec<Value> = values.into_iter().map(|v| serde_json::from_str(&v).unwrap_or(Value::String(v))).collect();
     let before = list.len();
     if add {
+        refuse_unusable(&parts, &Value::Array(parsed.clone()))?;
         for v in parsed {
             if !list.contains(&v) {
                 list.push(v);
