@@ -3106,3 +3106,43 @@ async fn a_hook_that_rewrites_a_call_reports_what_runs() {
     assert_eq!(updated["input"]["command"], "echo apply --dry-run");
     assert!(api.requests()[1]["messages"].to_string().contains("apply --dry-run"));
 }
+
+/// A deny rule holds for a command inside another one or behind shell syntax, not only for the
+/// plain form; naming the command as text is not running it.
+#[tokio::test]
+async fn a_deny_rule_sees_a_command_inside_another() {
+    let e = env();
+    let wrapped = [
+        "sh -c 'touch p1'",
+        "bash -lc \"touch p2\"",
+        "echo p3 | xargs touch",
+        "'touch' p4",
+        "\\touch p5",
+        "find . -maxdepth 0 -exec touch p6 \\;",
+        "if true; then touch p7; fi",
+        "for i in 8; do touch p$i; done",
+        "(touch p9)",
+        "{ touch p10; }",
+        "eval 'touch p11'",
+        "! touch p12",
+        "f() { touch p13; }; f",
+        "case x in x) touch p14 ;; esac",
+        "bash <<EOF\ntouch p15\nEOF",
+        "sudo -n sh -c \"cd . && /usr/bin/touch p16\" || env sh -c 'touch p16'",
+    ];
+    let allowed = ["echo touch ok > said.txt", "command -v touch >> said.txt", "echo 'x; touch no' >> said.txt"];
+    let mut turns: Vec<MockTurn> =
+        wrapped.iter().chain(&allowed).map(|c| MockTurn::tool("Bash", json!({"command": c}))).collect();
+    turns.push(MockTurn::text("done"));
+    let api = MockApi::start(turns).await;
+    let args = ["-p", "go", "--permission-mode", "bypassPermissions", "--disallowedTools", "Bash(touch:*)"];
+    let (_, _, err) = run(&e, &api, &args, None).await;
+    let made: Vec<String> = std::fs::read_dir(&e.cwd)
+        .unwrap()
+        .map(|f| f.unwrap().file_name().to_string_lossy().to_string())
+        .filter(|n| n.starts_with('p') && n[1..].parse::<u32>().is_ok())
+        .collect();
+    assert!(made.is_empty(), "denied `touch` made {made:?}: {err}");
+    let said = std::fs::read_to_string(e.cwd.join("said.txt")).unwrap_or_default();
+    assert_eq!(said.lines().count(), 3, "commands that only name touch still run: {said:?} {err}");
+}

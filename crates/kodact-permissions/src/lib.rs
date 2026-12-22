@@ -11,6 +11,7 @@ pub use mode::{auto_mode_allows, reads_the_web};
 mod paths;
 mod rule;
 mod shell;
+mod spelling;
 pub mod threat;
 
 pub use mode::{force_pushes, rewrites_git_history, PermissionMode};
