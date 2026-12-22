@@ -1,4 +1,6 @@
-use crate::shell::split_compound;
+use crate::damage;
+use crate::shell::{fill, split_compound};
+use crate::spelling::commands_run;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum PermissionMode {
@@ -122,7 +124,6 @@ const RISKY: &[&str] = &[
     "kodact trust",
     "shutdown",
     "reboot",
-    "> /dev/",
     ":(){",
 ];
 
@@ -130,7 +131,23 @@ const RISKY: &[&str] = &[
 /// privilege escalation, force-pushes, raw device writes).
 pub fn auto_mode_allows(command: &str) -> bool {
     let parts = split_compound(command);
-    !parts.is_empty() && parts.iter().all(|p| part_allowed(p.trim(), 0))
+    let own = assigned(&parts);
+    // Every command in the line, those inside `if`, `for`, `{ }`, `eval` and `sh -c` included.
+    let run = commands_run(&fill(command, &own));
+    !run.is_empty()
+        && run.len() < crate::spelling::MAX_COMMANDS
+        && run.iter().all(|p| part_allowed(p.trim(), 0) && !damage::asks(p.trim()))
+        && !damage::feeds_a_shell(command)
+}
+
+/// The variables a command line sets for the commands after it: `X=rm; $X a`.
+pub(crate) fn assigned(parts: &[String]) -> Vec<(String, String)> {
+    let set = |p: &String| {
+        let words = shell_words(p);
+        let all = !words.is_empty() && words.iter().all(|w| is_assignment(w));
+        words.into_iter().filter(move |_| all).filter_map(|w| w.split_once('=').map(|(n, v)| (n.into(), v.into())))
+    };
+    parts.iter().flat_map(set).filter(|(_, v): &(String, String)| !v.contains('$')).collect()
 }
 
 /// Programs that remove files or what is in them, on Unix and on Windows (cmd and
@@ -251,7 +268,7 @@ const RUNNERS: &[Runner] = &[
 
 /// The words of the command a part runs, past `VAR=value` assignments and the runners above with
 /// their options: `GIT_DIR=.git nice -n 5 git gc` runs `git gc`. Quotes are removed.
-fn command_words(part: &str) -> Vec<String> {
+pub(crate) fn command_words(part: &str) -> Vec<String> {
     let words = shell_words(part);
     let mut i = 0;
     loop {
@@ -296,7 +313,7 @@ const GIT_GLOBAL_WITH_VALUE: &[&str] =
 
 /// The subcommand of a `git` command and its arguments, after git's global options (`-C <dir>`,
 /// `-c k=v`, `--git-dir=…`, `--no-pager`…). `None` when `words` is no git command.
-fn git_subcommand(words: &[String]) -> Option<(&str, Vec<&str>)> {
+pub(crate) fn git_subcommand(words: &[String]) -> Option<(&str, Vec<&str>)> {
     let (first, rest) = words.split_first()?;
     if program(first) != "git" {
         return None;
@@ -313,7 +330,7 @@ fn git_subcommand(words: &[String]) -> Option<(&str, Vec<&str>)> {
 }
 
 /// A short option cluster (`-fu`) that holds `c`.
-fn has_short(args: &[&str], c: char) -> bool {
+pub(crate) fn has_short(args: &[&str], c: char) -> bool {
     args.iter().any(|a| a.starts_with('-') && !a.starts_with("--") && a.contains(c))
 }
 
@@ -410,7 +427,12 @@ fn stays_local(p: &str, risky: &str) -> bool {
 }
 
 fn part_allowed(p: &str, depth: u8) -> bool {
-    if RISKY.iter().any(|r| has_word(p, r) && !stays_local(p, r)) || rewrites_git_history(p) || risky_git(p) {
+    // A heredoc's text and the words of a message or a search are no commands:
+    // `git commit -m "Add docker support"` runs no docker. What they run (`$(…)`, a shell's
+    // script) is checked as commands of their own.
+    let line = damage::without_heredoc(p);
+    let named = |r: &&&str| !damage::takes_text(line) && has_word(line, r);
+    if RISKY.iter().filter(named).any(|r| !stays_local(line, r)) || rewrites_git_history(p) || risky_git(p) {
         return false;
     }
     // The program run past assignments and runners: `nohup rm x`, `xargs rm < list`.

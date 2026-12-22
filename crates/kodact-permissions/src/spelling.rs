@@ -12,7 +12,7 @@ use crate::shell::split_compound;
 /// How deep commands inside commands are followed.
 const MAX_DEPTH: usize = 8;
 /// How many commands are listed, so a hostile line can't take long.
-const MAX_COMMANDS: usize = 2_000;
+pub(crate) const MAX_COMMANDS: usize = 2_000;
 
 /// Every command `line` runs that its text shows, as written and in the plain spelling.
 pub(crate) fn commands_run(line: &str) -> Vec<String> {
@@ -68,7 +68,8 @@ fn unwrapped(part: &str) -> Option<&str> {
 
 /// A simple command's plain spelling, and the commands it runs in turn.
 fn simple(part: &str, depth: usize, out: &mut Vec<String>) {
-    let words = shell_words(part);
+    // A heredoc is what the command reads, not its arguments.
+    let words = shell_words(crate::damage::without_heredoc(part));
     let mut i = 0;
     // Assignments and launchers that run the rest as a command, with their options.
     let name = loop {

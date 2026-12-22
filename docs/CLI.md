@@ -1164,6 +1164,26 @@ in `.kodact/`, git's hooks and config, and shell startup files (`.bashrc`,
 the question. Auto runs scripts, and what a script writes is not seen here:
 `--sandbox` limits that.
 
+**What Auto asks about in a command** is judged by each program's arguments, for
+every command in the line: those inside `if`, `for`, `{ }`, `eval`, `sh -c`, a
+heredoc given to a shell, `find -exec`, and behind a variable set in the same
+line (`X=rm; $X f`):
+- deletes, also `find -delete` and one-line `python -c` or `node -e` code that
+  removes files;
+- work that was never committed: `git checkout -- .`, `git restore f`,
+  `git stash drop`, `git rm -f`. Commits stay in git's reflog, so
+  `commit --amend` and a rebase run;
+- other machines and accounts: `gh` commands that change something, `npm publish`,
+  cloud tools (`aws`, `gcloud`, `az`, `vercel`…) unless they only look,
+  `terraform apply`, `psql -c 'drop …'`, `rsync` to a host or with `--delete`,
+  `git config --global`, `systemctl stop`;
+- what can't be read before it runs: a shell fed by a pipe (`… | sh`), a program
+  named by a substitution.
+
+The words of a commit message, a search or a heredoc written to a file are not
+commands. With `-p` nobody can be asked, so these are denied: allow them with a
+rule (`--allowedTools "Bash(terraform apply:*)"`).
+
 **A rule for a program is not a rule for its output:** `Bash(npm test:*)` covers
 `npm test > out.log` in the project or the temp folder, not
 `npm test >> ~/.bashrc`. `Bash`, or a rule that spells the redirect, does.

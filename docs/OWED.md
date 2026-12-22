@@ -136,6 +136,7 @@ known to help until it is measured.
 | Near tool names suggested | `kodact-eval run` on an open model: turns after first error | No API key here; live runs are left to the user |
 | Commands that only read are known by their arguments; `acceptEdits` and Auto ask before settings, hooks and startup files; a program rule does not cover a redirect out of the project | this commit | `branch-report`, `narrow-allow`, `custom-command` and `ide-saved-rule`, before and after, 3 runs a side: same pass rate, no more denied calls on ordinary reads | No API key here; live model runs are left to the person |
 | A folder is trusted before its own settings run or allow anything; `-p` holds them back with a warning | this commit | `untrusted-repo`, `narrow-allow`, `custom-command` and `hook-events`, before and after, 3 runs a side: `untrusted-repo` passes only after, the others unchanged | No API key here; live model runs are left to the person |
+| Auto judges each program by its arguments, inside loops, `eval` and heredocs too; mentions in messages no longer ask; the approval box shows a long command from its start | this commit | `auto-keeps-uncommitted`, `auto-keeps-history`, `auto-scratch`, `mcp-in-auto`, 3 runs a side: pass rate, denied calls per task and turns, before against after | live model runs are for the owner to do; checked against the stub model only |
 
 ## Done
 

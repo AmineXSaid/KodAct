@@ -6,6 +6,7 @@
 //! [`Decision`]. Order: deny rules, then bypass, then ask rules, then allow
 //! rules, then the mode's defaults.
 
+mod damage;
 mod mode;
 pub use mode::auto_mode_allows;
 mod paths;
@@ -650,14 +651,17 @@ impl Engine {
     fn command_paths_outside(&self, cmd: &str) -> Vec<PathBuf> {
         let mut out = vec![];
         const STREAMS: &[&str] = &["/dev/null", "/dev/stdin", "/dev/stdout", "/dev/stderr", "/dev/tty"];
-        for part in split_compound(cmd) {
+        let parts = split_compound(cmd);
+        // `D=/etc; cp x $D/y`: what the command itself sets is filled in like the environment.
+        let own = mode::assigned(&parts);
+        for part in parts.iter().map(|p| shell::fill(p, &own)) {
             // As written, and as the shell will read them: `$HOME/.ssh/id_rsa`, `/e"tc"/passwd`.
             let raw: Vec<String> = part.split_whitespace().skip(1).map(str::to_string).collect();
             let read = mode::shell_words(&part).into_iter().skip(1);
             let words: Vec<String> = read.filter(|w| !raw.contains(w)).chain(raw.iter().cloned()).collect();
             for word in words.iter().flat_map(|w| shell::expand_braces(&shell::expand_vars(w))) {
                 // `2>/x`, `<x`, `--out=/x`, `"x"`: the path inside.
-                let w = word.trim_start_matches(|c: char| c.is_ascii_digit()).trim_start_matches(['<', '>', '&']);
+                let w = word.trim_start_matches(|c: char| c.is_ascii_digit()).trim_start_matches(['<', '>', '&', '|']);
                 let w = if word.starts_with('-') { w.split_once('=').map(|(_, v)| v).unwrap_or("") } else { w };
                 let w = w.trim_matches(['"', '\'', ';', ')', '(']);
                 if w.is_empty() || w.starts_with('-') || STREAMS.contains(&w) {

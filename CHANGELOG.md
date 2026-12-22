@@ -2,6 +2,18 @@
 
 ## 0.1.0 (unreleased)
 
+### What you approve is shown, and Auto asks before more damage
+- **The approval box left a long command out.** One line of 3000 characters
+  showed nothing under "Run this command?"; 161 lines showed a middle piece.
+  The box now starts at the command's first line, says how much is below, and
+  PgDn goes to its end.
+- **Auto ran deletes and outside changes it promises to ask about**: a `rm`
+  inside `if`, `for`, `eval` or `… | sh`, `find -delete`, `git checkout -- .`,
+  `git stash drop`, `gh repo delete`, `terraform destroy`, `aws s3 rm`,
+  `psql -c 'drop …'`, `echo x >| /elsewhere/f`. It asks now, and **`-p` runs in
+  Auto deny them** unless a rule allows them. It no longer asks because a commit
+  message or a file it writes mentions `docker` or `curl`.
+
 ### A folder is trusted before its own settings run or allow anything
 - **A cloned repository's `.kodact/settings.json` ran its status line command as
   soon as KodAct opened there and its hooks with the first message**, and could start it in `bypassPermissions` with everything

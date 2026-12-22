@@ -327,6 +327,9 @@ const FILE_MATCHES: usize = 50;
 /// Two presses of Esc or Ctrl-C within this make the second one count.
 const DOUBLE_PRESS: Duration = Duration::from_millis(800);
 
+/// How much of a command its approval shows, to scroll through. What is left out is counted.
+const COMMAND_LINES: usize = 2000;
+
 pub struct App {
     /// Tool calls of this turn by id (name, input), so each result is shown the way its tool needs.
     calls: std::collections::HashMap<String, (String, Value)>,
@@ -1974,7 +1977,12 @@ impl App {
                 let arg = summarize(&p.tool_name, &p.input);
                 let mut body = vec![];
                 if p.tool_name == "Bash" {
-                    body.extend(p.input["command"].as_str().unwrap_or("").lines().take(100).map(|l| format!("  {l}")));
+                    let command = p.input["command"].as_str().unwrap_or("");
+                    body.extend(command.lines().take(COMMAND_LINES).map(|l| format!("  {l}")));
+                    let more = command.lines().count().saturating_sub(COMMAND_LINES);
+                    if more > 0 {
+                        body.push(format!("  … {more} more lines, not shown here"));
+                    }
                     // Where it runs: a relative path means nothing without it.
                     if !self.status.cwd.is_empty() {
                         body.push(format!("  in {}", super::short_path(&self.status.cwd)));
@@ -2036,7 +2044,7 @@ impl App {
         if p.tool_name != "Bash" {
             return 0;
         }
-        p.input["command"].as_str().unwrap_or("").lines().take(100).count()
+        p.input["command"].as_str().unwrap_or("").lines().take(COMMAND_LINES).count()
     }
 
     /// The edit an open permission dialog asks about (`Edit`, `MultiEdit`, `Write`): the tool,
@@ -2073,13 +2081,9 @@ impl App {
         if !matches!(d.kind, DialogKind::Permission { .. }) {
             return false;
         }
-        // An edit's preview is drawn as a diff whose rows depend on the width: the drawing says
-        // how far it scrolls. Other dialogs scroll over their text.
-        let max_scroll = if self.dialog_edit().is_some() {
-            self.dialog_preview_scroll.get()
-        } else {
-            self.dialog_text().1.len().saturating_sub(1)
-        };
+        // What it asks about is drawn in rows that depend on the width: the drawing says how far
+        // it scrolls.
+        let max_scroll = self.dialog_preview_scroll.get();
         if let Some(d) = self.dialog.as_mut() {
             d.scroll = d.scroll.saturating_add_signed(delta).min(max_scroll);
         }

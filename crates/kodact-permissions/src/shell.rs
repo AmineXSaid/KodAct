@@ -117,6 +117,11 @@ pub fn split_with_separators(cmd: &str) -> Vec<(String, Separator)> {
         }
         let quoted = single || double || tick || paren > 0;
         if !quoted && matches!(c, ';' | '\n' | '|' | '&') {
+            // `>| file` writes over a file whatever `noclobber` says: a redirection too.
+            if c == '|' && cur.ends_with('>') && !cur.ends_with("\\>") {
+                cur.push(c);
+                continue;
+            }
             // `>&` / `2>&1` and `&>` are redirections, not separators.
             if c == '&' && (cur.ends_with('>') || chars.peek() == Some(&'>')) {
                 cur.push(c);
@@ -228,6 +233,26 @@ pub(crate) fn expand_vars(word: &str) -> String {
         rest = &after[end..];
     }
     out + rest
+}
+
+/// `text` with `$NAME` and `${NAME}` replaced by the values in `set`; others stay as written.
+pub(crate) fn fill(text: &str, set: &[(String, String)]) -> String {
+    let mut out = text.to_string();
+    for (name, value) in set {
+        out = out.replace(&format!("${{{name}}}"), value);
+        let plain = format!("${name}");
+        let mut from = 0;
+        while let Some(at) = out[from..].find(&plain).map(|i| i + from) {
+            let end = at + plain.len();
+            if out[end..].starts_with(|c: char| c.is_ascii_alphanumeric() || c == '_') {
+                from = end;
+            } else {
+                out.replace_range(at..end, value);
+                from = at + value.len();
+            }
+        }
+    }
+    out
 }
 
 /// What `{a,b}` in a word stands for, one level at a time; the word alone when it has none.

@@ -370,7 +370,18 @@ pub(super) fn dialog(app: &App, w: usize, room: usize) -> Vec<Line<'static>> {
         app.dialog_preview_scroll.set(0);
         return all;
     }
-    if permission && preview.len() > 1 {
+    let frame_w = match app.look {
+        super::look::Look::Frame => w.min(frame_max),
+        super::look::Look::Status if w >= 60 => w.min(76),
+        _ => w,
+    };
+    let inner = if app.look == super::look::Look::Bare { frame_w } else { frame_w.saturating_sub(4) }.max(8);
+    if permission {
+        // Counted as drawn: one long line is many rows. Counted as one, a command of 3000
+        // characters left the box altogether, and it asked about nothing.
+        let preview = text::wrap(preview.clone(), inner as u16);
+        // The choices take a row each: a long "Always allow" gives up its end, not the command.
+        let option_lines: Vec<Line<'static>> = (0..options.len()).map(|i| option(i, Some(inner))).collect();
         let fixed = whole(&[], option_lines.clone(), None).len();
         let preview_room = room.saturating_sub(fixed);
         if preview_room >= 2 {
@@ -383,26 +394,25 @@ pub(super) fn dialog(app: &App, w: usize, room: usize) -> Vec<Line<'static>> {
             let mut sliced = preview[start..end].to_vec();
             let above = start;
             let below = preview.len().saturating_sub(end);
+            // What isn't seen yet is pointed out: it is approved with the rest.
             sliced.push(Line::from(Span::styled(
                 format!("  ↑ {above} above · ↓ {below} below · PgUp/PgDn or wheel"),
-                t.dim(),
+                if below > 0 { t.warning() } else { t.dim() },
             )));
             let candidate = whole(&sliced, option_lines, None);
             if candidate.len() <= room {
                 return candidate;
             }
         }
+        // No room even for that: it says so rather than ask about something unseen.
+        let head = [Line::from(Span::styled("  The window is too small to show it: make it taller.", t.warning()))];
+        let n = options.len();
+        return whole(&head, (0..n).map(|i| option(i, Some(inner))).collect(), None);
     }
     // More than the window holds (an endpoint that lists a hundred models, a small
     // window): the title, the filter and the keys stay, and the options scroll in what
     // is left, around the selected one. Before, the box ran off the top of the window
     // and took its title, its filter and its first rows with it.
-    let frame_w = match app.look {
-        super::look::Look::Frame => w.min(frame_max),
-        super::look::Look::Status if w >= 60 => w.min(76),
-        _ => w,
-    };
-    let inner = if app.look == super::look::Look::Bare { frame_w } else { frame_w.saturating_sub(4) }.max(8);
     let mut head = preview;
     loop {
         let fixed = whole(&head, vec![], None).len();

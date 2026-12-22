@@ -493,3 +493,32 @@ async fn a_folder_with_its_own_commands_is_asked_about_before_they_run() {
     tui.wait_for(front, WAIT).unwrap_or_else(|s| panic!("asked again, or did not start:\n{s}"));
     assert!(line_ran(WAIT), "a trusted folder's command runs");
 }
+
+/// A command longer than the window is asked about with its first line in view, what is left out
+/// counted, and its end a few keys away. One long line used to leave a question about nothing.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_long_command_is_shown_before_it_is_approved() {
+    let one_line = format!("echo first {}; touch hidden-end", "word ".repeat(700));
+    let many = format!(
+        "echo first\n{}\ntouch hidden-end",
+        (0..90).map(|i| format!("echo {i}")).collect::<Vec<_>>().join("\n")
+    );
+    for command in [one_line, many] {
+        let d = dirs();
+        let ask = MockTurn::tool("Bash", serde_json::json!({"command": command}));
+        let api = MockApi::start(vec![ask, MockTurn::text("ok")]).await;
+        let mut tui = Pty::spawn(&kodact_bin(), &d.cwd, &d.home, &api.url, &[], 100, 30);
+        tui.wait_for("What shall we build?", WAIT).unwrap_or_else(|s| panic!("no front page:\n{s}"));
+        tui.keys("go\r");
+        let screen = tui.wait_for("Run this command?", WAIT).unwrap_or_else(|s| panic!("not asked:\n{s}"));
+        assert!(
+            screen.contains("echo first") && screen.contains(" below"),
+            "its start, and how much is left:\n{screen}"
+        );
+        for _ in 0..12 {
+            tui.keys("\x1b[6~");
+        }
+        let end = tui.wait_for("↓ 0 below", WAIT).unwrap_or_else(|s| panic!("no end:\n{s}"));
+        assert!(end.contains("touch hidden-end") && end.contains("Allow once"), "{end}");
+    }
+}
