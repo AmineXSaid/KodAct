@@ -28,6 +28,14 @@ impl ToolRegistry {
         self.tools.iter().find(|t| t.name() == name && t.is_enabled()).cloned()
     }
 
+    /// The offered tool whose name differs from `name` only in case or underscores (`bash`,
+    /// `web_fetch`).
+    pub fn similar_name(&self, name: &str) -> Option<String> {
+        let plain = |s: &str| s.replace('_', "").to_ascii_lowercase();
+        let want = plain(name);
+        self.iter().filter(|t| t.is_enabled()).map(|t| t.name().to_string()).find(|n| plain(n) == want)
+    }
+
     pub fn names(&self) -> Vec<String> {
         self.tools.iter().filter(|t| t.is_enabled()).map(|t| t.name().to_string()).collect()
     }

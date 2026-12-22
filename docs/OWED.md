@@ -133,6 +133,7 @@ known to help until it is measured.
 | UTF-8 files with stray bytes, byte order marks and UTF-16 handled by Read, Edit and Write | None for scores (no eval task holds such a file) | Not a harness change on current tasks |
 | Headless runs stop their command on SIGTERM and SIGHUP | None for scores (process lifetime only) | Not a harness change |
 | Broken hook JSON reported | None for scores (a warning only) | Not a harness change |
+| Near tool names suggested | `kodact-eval run` on an open model: turns after first error | No API key here; live runs are left to the user |
 
 ## Done
 

@@ -3223,3 +3223,18 @@ async fn a_hook_with_broken_json_is_reported() {
     let (_, _, err) = run(&e, &api, &["-p", "go", "--permission-mode", "bypassPermissions"], None).await;
     assert!(err.contains("PreToolUse hook ignored: its output is not valid JSON"), "{err}");
 }
+
+/// A tool called by a near name (`bash`) is answered with the right one.
+#[tokio::test]
+async fn a_tool_called_in_the_wrong_case_is_told_its_name() {
+    let e = env();
+    let api = MockApi::start(vec![MockTurn::tool("bash", json!({"command": "ls"})), MockTurn::text("done")]).await;
+    run(&e, &api, &["-p", "go"], None).await;
+    let told = api.requests()[1]["messages"].to_string();
+    assert!(told.contains("Did you mean `Bash`?"), "{told}");
+    // Not a tool this run leaves out.
+    let api = MockApi::start(vec![MockTurn::tool("bash", json!({"command": "ls"})), MockTurn::text("done")]).await;
+    run(&e, &api, &["-p", "go", "--tools", "Read"], None).await;
+    let told = api.requests()[1]["messages"].to_string();
+    assert!(told.contains("No such tool available: bash") && !told.contains("Did you mean"), "{told}");
+}

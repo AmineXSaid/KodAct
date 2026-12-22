@@ -134,7 +134,10 @@ fn no_such_tool(tools: &kodact_tools::ToolRegistry, name: &str) -> String {
             "{base}. MCP server {server} isn't connected, so its tools are unavailable until the user runs \
              /mcp reconnect {server}."
         ),
-        _ => base,
+        _ => match tools.similar_name(name) {
+            Some(near) => format!("{base}. Did you mean `{near}`? Tool names are case-sensitive."),
+            None => base,
+        },
     }
 }
 
