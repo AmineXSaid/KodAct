@@ -1170,9 +1170,11 @@ async fn verify_reminds_once_when_changes_are_unchecked() {
 #[tokio::test]
 async fn the_result_reports_the_verification_state() {
     let h = Harness::new(vec![]);
-    let f = h.cwd().join("a.py");
+    // A file per engine: each is a new session, which may not write over a file it hasn't read.
+    let file = |name: &str| h.cwd().join(name);
+    let written = |name: &str| std::fs::read_to_string(h.cwd().join(name)).unwrap_or_default();
     // The reminder was ignored: the turn still ends, and the result says the change is unchecked.
-    h.provider.push(MockTurn::tool("Write", json!({"file_path": f, "content": "x = 1\n"})));
+    h.provider.push(MockTurn::tool("Write", json!({"file_path": file("a.py"), "content": "x = 1\n"})));
     h.provider.push(MockTurn::text("done"));
     h.provider.push(MockTurn::text("done, really"));
     let mut e = verifying_engine(&h, &["true"]);
@@ -1180,21 +1182,24 @@ async fn the_result_reports_the_verification_state() {
     assert_eq!(r.subtype, ResultSubtype::Success);
     assert_eq!(r.verification, Some(Verified::Unchecked { files: vec!["a.py".into()], shell: false }));
     // A check that failed, with nothing changed after it.
-    h.provider.push(MockTurn::tool("Write", json!({"file_path": f, "content": "x = 2\n"})));
+    h.provider.push(MockTurn::tool("Write", json!({"file_path": file("b.py"), "content": "x = 2\n"})));
     h.provider.push(MockTurn::tool("Bash", json!({"command": "false"})));
     h.provider.push(MockTurn::text("the check fails"));
     h.provider.push(MockTurn::text("it is unrelated"));
     let mut e = verifying_engine(&h, &["false"]);
     let r = e.submit(prompt("again")).await;
+    assert_eq!(written("b.py"), "x = 2\n");
+    assert_eq!(r.result.as_deref(), Some("it is unrelated"), "reminded once that the check failed");
     assert_eq!(r.verification, Some(Verified::Failed { command: "false".into() }));
     // A check whose exit code the command hides: it ran, and no pass is claimed. No reminder
     // comes of it: the turn ends where the model ended it.
-    h.provider.push(MockTurn::tool("Write", json!({"file_path": f, "content": "x = 3\n"})));
+    h.provider.push(MockTurn::tool("Write", json!({"file_path": file("c.py"), "content": "x = 3\n"})));
     h.provider.push(MockTurn::tool("Bash", json!({"command": "false; echo exit=$?"})));
     h.provider.push(MockTurn::text("checked"));
     let mut e = verifying_engine(&h, &["false"]);
     let before = h.provider.requests().len();
     let r = e.submit(prompt("once more")).await;
+    assert_eq!(written("c.py"), "x = 3\n");
     assert_eq!(r.result.as_deref(), Some("checked"));
     assert_eq!(h.provider.requests().len() - before, 3, "no extra turn");
     assert_eq!(r.verification, Some(Verified::Ran { command: "false; echo exit=$?".into() }));
