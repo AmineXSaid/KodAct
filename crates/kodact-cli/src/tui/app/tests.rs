@@ -1292,6 +1292,29 @@ fn slash_menu_filters_completes_and_runs() {
     assert!(a.menu().is_empty(), "Esc hides the menu");
 }
 
+/// The person's own skill comes before built-ins that share its first letters, so Enter runs
+/// it; a built-in typed in full still comes first.
+#[test]
+fn slash_menu_puts_the_projects_own_skill_before_built_ins() {
+    let mut a = app();
+    let mut commands: Vec<CommandInfo> = ["release-notes", "reload-plugins", "reload-skills"]
+        .iter()
+        .map(|n| CommandInfo { name: (*n).into(), args: "".into(), description: "built-in".into() })
+        .collect();
+    commands
+        .push(CommandInfo { name: "release".into(), args: "".into(), description: "skill · Cut a release".into() });
+    a.on_event(UiEvent::Commands(commands));
+    a.on_event(UiEvent::Skills(vec!["release".into()]));
+    typed(&mut a, "/rel");
+    let names: Vec<&str> = a.menu().iter().map(|c| c.name.as_str()).collect();
+    assert_eq!(names.first(), Some(&"release"), "{names:?}");
+    assert!(names.contains(&"release-notes"), "{names:?}");
+    assert_eq!(a.on_key(key(KeyCode::Enter)), vec![Action::Send("/release".into())]);
+    a.on_event(UiEvent::Idle);
+    typed(&mut a, "/release-notes");
+    assert_eq!(a.menu().first().map(|c| c.name.as_str()), Some("release-notes"));
+}
+
 #[test]
 fn slash_menu_works_mid_prompt_and_preserves_surrounding_text() {
     let mut a = app();

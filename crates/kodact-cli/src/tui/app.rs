@@ -2708,6 +2708,10 @@ impl App {
         let skill_kw = q.len() >= 2 && ("skill".starts_with(&q) || q == "skills");
         let mut starts: Vec<&CommandInfo> =
             self.commands.iter().filter(eligible).filter(|c| c.name.to_lowercase().starts_with(&q)).collect();
+        // The name typed in full first, then the project's and the person's own skills and commands
+        // before the built-ins: "/rel" toward a skill /release offered /release-notes, /reload-plugins
+        // and /reload-skills above it, and Enter ran /release-notes. Otherwise the list's order.
+        starts.sort_by_key(|c| (c.name.to_lowercase() != q, kodact_core::commands::lookup(&c.name).is_some()));
         let contains = self
             .commands
             .iter()
