@@ -6,6 +6,13 @@ pub fn split_compound(cmd: &str) -> Vec<String> {
     split_with_separators(cmd).into_iter().map(|(part, _)| part).collect()
 }
 
+/// Whether the text left (`rest`) ends each heredoc in turn with its delimiter's line.
+fn all_end(rest: &std::iter::Peekable<std::str::Chars>, heredocs: &[(String, bool, Option<usize>)]) -> bool {
+    let text: String = rest.clone().collect();
+    let mut lines = text.split('\n');
+    heredocs.iter().all(|(delim, dash, _)| lines.any(|l| (if *dash { l.trim_start_matches('\t') } else { l }) == delim))
+}
+
 /// What follows a simple command in a command line.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Separator {
@@ -63,6 +70,11 @@ pub fn split_with_separators(cmd: &str) -> Vec<(String, Separator)> {
                 heredocs.push((delim, dash, None));
             }
             continue;
+        }
+        // A heredoc whose end line never comes is not taken for one: the lines after it stay
+        // commands (as a caller that has already cut the bodies out passes them).
+        if !quoted && c == '\n' && !heredocs.is_empty() && !all_end(&chars, &heredocs) {
+            heredocs.clear();
         }
         if !quoted && c == '\n' && !heredocs.is_empty() {
             if !cur.trim().is_empty() {

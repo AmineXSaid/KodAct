@@ -644,6 +644,8 @@ fn heredoc_bodies_stay_with_the_command_that_opens_them() {
         split_compound("cat <<-END | grep x\n\tx here\n\tEND\necho after"),
         ["cat <<-END\n\tx here\n\tEND", "grep x", "echo after"]
     );
+    // No end line: not a heredoc, so the next line is a command a deny rule sees.
+    assert_eq!(split_compound("cat <<EOF\nrm -rf build"), ["cat <<EOF", "rm -rf build"]);
     assert_eq!(split_compound("grep x <<< \"a b\"; echo y"), ["grep x <<< \"a b\"", "echo y"]);
     assert_eq!(split_compound("echo $((1<<2)); echo z"), ["echo $((1<<2))", "echo z"]);
 }
