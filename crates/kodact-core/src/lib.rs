@@ -16,6 +16,7 @@ pub mod schedule;
 pub mod schedule_tools;
 pub mod subtask;
 pub mod suggest;
+pub mod trust;
 pub mod view;
 pub mod web;
 
@@ -1004,6 +1005,12 @@ pub fn build_session(
         }
     }
     let mut skills = if no_custom { vec![] } else { kodact_agents::load_skills(&cwd, &plugins, &mut warnings) };
+    if !kodact_config::trust::is_trusted(&cwd) {
+        trust::hold_back(&mut skills, &mut commands);
+        if !opts.restricted && !opts.bare {
+            warnings.extend(trust::warning(&cwd));
+        }
+    }
     apply_skill_settings(&mut skills, &settings);
     let styles = kodact_agents::load_styles(&cwd, &plugins, &mut warnings);
     let style_name = settings.str("/outputStyle").unwrap_or("default").to_string();

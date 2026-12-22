@@ -63,6 +63,8 @@ pub struct LoadedSettings {
     pub layers: Vec<SettingsLayer>,
     /// Files that exist but failed to parse (ignored, reported).
     pub errors: Vec<String>,
+    /// What the project's own files set and is not used: its folder isn't trusted ([`crate::trust`]).
+    pub held: Vec<SettingsLayer>,
 }
 
 #[derive(Debug, Clone)]
@@ -73,6 +75,8 @@ pub struct SettingsOptions {
     /// `--settings`: a path or an inline JSON object.
     pub flag: Option<String>,
     pub managed_path: PathBuf,
+    /// The project's folder is trusted: all of its settings are used ([`crate::trust`]).
+    pub trusted: bool,
 }
 
 impl SettingsOptions {
@@ -82,6 +86,7 @@ impl SettingsOptions {
             sources: vec![SettingSource::User, SettingSource::Project, SettingSource::Local],
             flag: None,
             managed_path: PathBuf::from("/etc/kodact/managed-settings.json"),
+            trusted: crate::trust::is_trusted(project_dir),
         }
     }
 }
@@ -146,7 +151,16 @@ pub fn load_settings(opts: &SettingsOptions) -> LoadedSettings {
         }
     }
     for (src, path) in files {
-        if let Some(v) = read_json(&path, &mut out.errors) {
+        if let Some(mut v) = read_json(&path, &mut out.errors) {
+            // A project at the configuration folder's place: its file is the person's own.
+            let own = src == SettingSource::User || path.parent() == Some(kodact_home().as_path());
+            if !own && !opts.trusted {
+                let (used, held) = crate::trust::split(src, &v);
+                v = used;
+                if held.as_object().is_some_and(|h| !h.is_empty()) {
+                    out.held.push(SettingsLayer { source: src, path: Some(path.clone()), value: held });
+                }
+            }
             out.layers.push(SettingsLayer { source: src, path: Some(path), value: v });
         }
     }
@@ -300,7 +314,7 @@ fn read_for_edit(path: &Path) -> std::io::Result<Value> {
 
 /// Write a settings file whole: a temporary file renamed over it, so a crash
 /// or a second writer never leaves it half written. A symlink is followed.
-fn write_whole(path: &Path, root: &Value) -> std::io::Result<()> {
+pub(crate) fn write_whole(path: &Path, root: &Value) -> std::io::Result<()> {
     let target = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
     if let Some(parent) = target.parent() {
         std::fs::create_dir_all(parent)?;
@@ -338,7 +352,13 @@ pub fn write_setting(path: &Path, pointer: &[&str], value: Value) -> std::io::Re
             cur = cur.get_mut(*key).unwrap();
         }
     }
-    write_whole(path, &root)
+    let own = crate::trust::becomes_own(path);
+    write_whole(path, &root)?;
+    // The person's own first setting here: KodAct doesn't ask them later whether to trust it.
+    if let Some(project) = own {
+        let _ = crate::trust::trust(&project);
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -359,6 +379,7 @@ mod tests {
         assert_eq!(v, json!({"permissions": {"allow": ["Read"]}}));
 
         let mut s = LoadedSettings {
+            held: vec![],
             merged: json!({}),
             layers: vec![
                 SettingsLayer { source: SettingSource::User, path: None, value: json!({"model": "a"}) },

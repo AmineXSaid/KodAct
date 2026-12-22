@@ -1121,6 +1121,33 @@ where stopping to ask is right. `--autonomous` has its own, firmer reminders.
 
 ## Security
 
+### Trusting a folder
+
+A project's own files can run commands and grant permissions, and a cloned
+repository brings its own. Until its folder is trusted, they do neither.
+
+| From a folder that isn't trusted | |
+| --- | --- |
+| Held back | `hooks`, `permissions.allow`, `permissions.defaultMode`, `permissions.additionalDirectories`, `env`, `statusLine`, `pluginDirs`, `sandbox`, endpoints and key helpers in `settings.local.json`, and any setting not known to be harmless; its skills' and commands' `allowed-tools` and `hooks` |
+| Used | its `deny` and `ask` rules, `model`, `outputStyle` and other settings that run and allow nothing, `KODACT.md`, and the text of its skills, commands and agents |
+
+`.mcp.json` servers need their own approval as before. `settings.local.json` is
+treated like `settings.json`: a repository can ship one.
+
+- **At the terminal**, KodAct lists what the files would do and asks
+  `Trust this folder? [y/N]` before it starts. Yes is remembered; no starts without
+  them and asks again next time. A folder that asks for nothing gets no question.
+- **In `-p` runs and for IDE hosts** nobody can be asked: they are held back with a
+  warning. `--trust` uses them for one run, `KODACT_TRUST_FOLDER=1` in every folder
+  (for CI, where the repository is your own).
+- **`kodact trust [path]`** shows what they do and remembers the folder;
+  `--remove` forgets it, `--list` shows the list (`trusted-folders.json` in the
+  state directory).
+- What is trusted is the repository's root and all below it, later changes
+  included: a `git pull` that adds a hook is not asked about again. Trusting the home folder covers only itself.
+- A setting you save yourself (`kodact config set`, "always allow") in a folder
+  that has nothing of its own trusts that folder.
+
 **What runs unasked because it only reads** (Manual, and Plan):
 - a command whose program and arguments are both known to read. `sort f`,
   `git branch -a` and `sed -n 5p f` run; `sort -o out f`, `git branch -D x`,

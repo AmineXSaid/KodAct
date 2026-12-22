@@ -127,7 +127,8 @@ pub fn is_protected(path: &Path) -> bool {
         || names.iter().enumerate().any(|(i, n)| match n.as_str() {
             ".git" => names[i + 1..].iter().any(|n| n == "hooks" || n == "config" || n == "config.worktree"),
             ".kodact" => {
-                i + 1 == names.len() || under(i, &["hooks", "skills", "commands", "agents", "plugins", "output-styles"])
+                i + 1 == names.len()
+                    || under(i, &["hooks", "skills", "commands", "agents", "plugins", "output-styles", "state"])
             }
             _ => false,
         })

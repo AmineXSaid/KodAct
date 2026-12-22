@@ -314,7 +314,7 @@ class Sandbox:
         env = {k: v for k, v in os.environ.items()
                if not k.startswith("KODACT_") and k not in ("NO_COLOR", "FORCE_COLOR", "CLICOLOR_FORCE", "TMUX", "STY")}
         env.update({"HOME": self.home, "KODACT_HOME": self.kodact_home, "TERM": "xterm-256color", "COLORTERM": "truecolor",
-                    "NO_PROXY": "127.0.0.1,localhost", "no_proxy": "127.0.0.1,localhost", "LANG": "C.UTF-8",
+                    "KODACT_TRUST_FOLDER": "1", "NO_PROXY": "127.0.0.1,localhost", "no_proxy": "127.0.0.1,localhost", "LANG": "C.UTF-8",
                     "XDG_CONFIG_HOME": os.path.join(self.home, ".config"), "XDG_STATE_HOME": os.path.join(self.home, ".state"),
                     "XDG_CACHE_HOME": os.path.join(self.home, ".cache")})
         if stub is not None:

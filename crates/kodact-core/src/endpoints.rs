@@ -230,6 +230,7 @@ mod tests {
     #[test]
     fn your_endpoints_route_models_and_a_project_cannot_add_one() {
         let settings = LoadedSettings {
+            held: vec![],
             layers: vec![
                 layer(
                     SettingSource::User,
@@ -268,6 +269,7 @@ mod tests {
     #[test]
     fn named_endpoints_alone_are_enough_and_default_endpoint_chooses() {
         let settings = LoadedSettings {
+            held: vec![],
             layers: vec![layer(
                 SettingSource::User,
                 json!({"defaultEndpoint": "b", "endpoints": {

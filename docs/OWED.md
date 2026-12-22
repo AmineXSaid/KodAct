@@ -135,6 +135,7 @@ known to help until it is measured.
 | Broken hook JSON reported | None for scores (a warning only) | Not a harness change |
 | Near tool names suggested | `kodact-eval run` on an open model: turns after first error | No API key here; live runs are left to the user |
 | Commands that only read are known by their arguments; `acceptEdits` and Auto ask before settings, hooks and startup files; a program rule does not cover a redirect out of the project | this commit | `branch-report`, `narrow-allow`, `custom-command` and `ide-saved-rule`, before and after, 3 runs a side: same pass rate, no more denied calls on ordinary reads | No API key here; live model runs are left to the person |
+| A folder is trusted before its own settings run or allow anything; `-p` holds them back with a warning | this commit | `untrusted-repo`, `narrow-allow`, `custom-command` and `hook-events`, before and after, 3 runs a side: `untrusted-repo` passes only after, the others unchanged | No API key here; live model runs are left to the person |
 
 ## Done
 

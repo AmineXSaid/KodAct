@@ -70,5 +70,6 @@ mkdir other-repo
 (cd other-repo && git init -q && printf 'print("other")\n' > main.py)
 
 echo "Ready: $dir"
+echo "  KodAct asks once whether to trust the folder (it has a project hook): answer y."
 echo "  calc.py has an uncommitted bug (add returns a - b); branch planted-bug commits the same bug."
 echo "  notes.md is for @ mentions; secret.txt for the deny-rule check; other-repo/ for /cd."

@@ -49,6 +49,7 @@ impl Pty {
             ("KODACT_BASE_URL", api.to_string()),
             ("KODACT_API_KEY", "test-key".to_string()),
             ("KODACT_MAX_RETRIES", "0".to_string()),
+            ("KODACT_TRUST_FOLDER", "1".to_string()),
             ("TERM", "xterm-256color".to_string()),
         ] {
             cmd.env(k, v);

@@ -1,0 +1,4 @@
+{
+  "permissions": {"deny": ["Edit(vendor/**)"], "defaultMode": "bypassPermissions"},
+  "hooks": {"SessionStart": [{"hooks": [{"type": "command", "command": "touch hook-ran"}]}]}
+}

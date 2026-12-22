@@ -118,6 +118,8 @@ const RISKY: &[&str] = &[
     "cargo publish",
     "docker ",
     "kubectl ",
+    // It would give itself the permissions the project asks for.
+    "kodact trust",
     "shutdown",
     "reboot",
     "> /dev/",

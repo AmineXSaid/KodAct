@@ -57,6 +57,20 @@ pub struct SkillDef {
     pub name_only: bool,
 }
 
+impl SkillDef {
+    /// Does it run or allow anything the session's own rules don't: `allowed-tools`, `hooks`?
+    /// (Its ``!`command` `` lines need one of those rules.)
+    pub fn grants(&self) -> bool {
+        !self.allowed_tools.is_empty() || self.hooks.is_some()
+    }
+
+    /// From a folder that isn't trusted: its text is used, and it allows nothing.
+    pub fn hold_back(&mut self) {
+        self.allowed_tools.clear();
+        self.hooks = None;
+    }
+}
+
 /// Descriptions longer than this are cut in the Skill tool's list.
 const DESCRIPTION_MAX: usize = 1536;
 
@@ -222,6 +236,9 @@ pub fn add_dir_skills(skills: &mut Vec<SkillDef>, dirs: &[PathBuf], warnings: &m
         let folder = dir.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
         for root in [dir.join(".claude").join("skills"), dir.join(".kodact").join("skills")] {
             for mut s in load_dir(&root, "add-dir", warnings) {
+                if !kodact_config::trust::is_trusted(dir) {
+                    s.hold_back();
+                }
                 if skills.iter().any(|o| o.name == s.name) {
                     s.name = format!("{folder}:{}", s.name);
                 }
@@ -282,6 +299,9 @@ impl SkillTool {
                 }
                 let rel = dir.strip_prefix(&project).unwrap_or(dir).to_string_lossy().replace('\\', "/");
                 for mut s in load_dir(&dir.join(".claude").join("skills"), "nested", &mut vec![]) {
+                    if !kodact_config::trust::is_trusted(&project) {
+                        s.hold_back();
+                    }
                     if self.skills.iter().chain(nested.iter()).any(|o| o.name == s.name) {
                         s.name = format!("{rel}:{}", s.name);
                     }

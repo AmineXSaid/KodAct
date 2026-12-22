@@ -343,6 +343,8 @@ pub fn command(bin: &Path, cwd: &Path, home: &Path, api: &str, args: &[&str]) ->
         .env("KODACT_BASE_URL", api)
         .env("KODACT_API_KEY", "test-key")
         .env("KODACT_MAX_RETRIES", "0")
+        // The test wrote the project's settings: they are used, unless it is about trust.
+        .env("KODACT_TRUST_FOLDER", "1")
         .kill_on_drop(true);
     c
 }

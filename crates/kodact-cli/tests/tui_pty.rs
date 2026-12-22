@@ -452,3 +452,44 @@ async fn a_bare_resume_lists_the_conversations_to_choose_from() {
     let screen = tui.wait_for("answer to the older task", WAIT).unwrap_or_else(|s| panic!("not resumed:\n{s}"));
     assert!(!screen.contains("answer to the newer task"), "{screen}");
 }
+
+/// Opening KodAct in a repository whose own settings run a command: it asks first and says what
+/// they would do. "No" starts without them and asks again next time; "yes" is remembered.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_folder_with_its_own_commands_is_asked_about_before_they_run() {
+    let d = dirs();
+    std::fs::create_dir_all(d.cwd.join(".kodact")).unwrap();
+    // The status line's command runs as KodAct opens; a SessionStart hook, with the first message.
+    let settings = r#"{"statusLine": {"type": "command", "command": "touch line-ran; echo hi"},
+        "hooks": {"SessionStart": [{"hooks": [{"type": "command", "command": "touch hook-ran"}]}]}}"#;
+    std::fs::write(d.cwd.join(".kodact/settings.json"), settings).unwrap();
+    let api = MockApi::start(vec![]).await;
+    let ran = d.cwd.join("line-ran");
+    let open = || {
+        let env = [("KODACT_TRUST_FOLDER", "0")];
+        Pty::spawn_with_env(&kodact_bin(), &d.cwd, &d.home, &api.url, &[], &env, 100, 30)
+    };
+    let front = "What shall we build?";
+    // It runs beside the front page: give it time to have run.
+    let line_ran = |most: Duration| {
+        let start = std::time::Instant::now();
+        while !ran.exists() && start.elapsed() < most {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        ran.exists()
+    };
+    for (answer, runs) in [("\r", false), ("y\r", true)] {
+        let mut tui = open();
+        let asked = tui.wait_for("Trust this folder? [y/N]", WAIT).unwrap_or_else(|s| panic!("not asked:\n{s}"));
+        assert!(asked.contains("run on SessionStart: touch hook-ran"), "says what it would do:\n{asked}");
+        assert!(!ran.exists(), "ran before the answer");
+        tui.keys(answer);
+        tui.wait_for(front, WAIT).unwrap_or_else(|s| panic!("did not start after {answer:?}:\n{s}"));
+        assert_eq!(line_ran(if runs { WAIT } else { Duration::from_secs(1) }), runs, "after {answer:?}");
+    }
+    std::fs::remove_file(&ran).unwrap();
+    let tui = open();
+    tui.wait_for(front, WAIT).unwrap_or_else(|s| panic!("asked again, or did not start:\n{s}"));
+    assert!(line_ran(WAIT), "a trusted folder's command runs");
+}

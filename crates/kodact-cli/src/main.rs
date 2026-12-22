@@ -23,6 +23,7 @@ mod repl;
 mod sessions_cmd;
 mod stdin_writer;
 mod term;
+mod trust_cmd;
 mod tui;
 
 use std::io::Read;
@@ -982,6 +983,14 @@ fn run_config(action: Option<ConfigAction>) -> Result<i32, Fail> {
     for e in &settings.errors {
         eprintln!("{} {e}", term::yellow("kodact: warning: invalid settings file skipped:"));
     }
+    if !settings.held.is_empty() {
+        let names: Vec<String> = settings.held.iter().flat_map(|l| kodact_config::trust::names(&l.value)).collect();
+        eprintln!(
+            "{} this folder isn't trusted, so what it sets for {} is not used (`kodact trust` allows it)",
+            term::yellow("kodact: warning:"),
+            names.join(", ")
+        );
+    }
     let pretty = |v: &Value| serde_json::to_string_pretty(&kodact_config::redact(v)).unwrap_or_default();
     match action {
         None | Some(ConfigAction::List { origin: false }) => {
@@ -1170,6 +1179,11 @@ fn main() {
         Cli::command().error(clap::error::ErrorKind::UnknownArgument, msg).exit();
     }
     term::init(cli.opts.color);
+    if cli.opts.trust {
+        if let Ok(cwd) = std::env::current_dir() {
+            kodact_config::trust::trust_this_run(&cwd);
+        }
+    }
     init_tracing(&cli.opts);
     let rt = match tokio::runtime::Builder::new_multi_thread().enable_all().build() {
         Ok(rt) => rt,
@@ -1183,6 +1197,7 @@ fn main() {
             Some(Command::Setup { add }) => tui::setup::run_standalone(add).await,
             Some(Command::Doctor { probe, json }) => run_doctor(probe, json).await,
             Some(Command::Config { action }) => run_config(action),
+            Some(Command::Trust { path, remove, list }) => trust_cmd::run(path, remove, list),
             Some(Command::Completion { shell }) => {
                 let mut script = vec![];
                 clap_complete::generate(shell, &mut Cli::command(), "kodact", &mut script);
@@ -1206,6 +1221,8 @@ fn main() {
                     Err(Fail::usage("interactive mode needs a terminal on stdin").with_hint(
                         "For scripts and pipes use print mode: kodact -p \"<prompt>\", or: echo \"<prompt>\" | kodact -p",
                     ))
+                } else if let Err(f) = trust_cmd::ask(&cli.opts) {
+                    Err(f)
                 } else if use_tui(&cli.opts, t) {
                     let (prompt, opts) = pick_to_resume(cli.prompt, cli.opts);
                     tui::run(prompt, opts).await

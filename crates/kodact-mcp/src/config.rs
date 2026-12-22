@@ -468,7 +468,7 @@ mod tests {
             kodact_config::deep_merge(&mut merged, &value);
             out.push(SettingsLayer { source, path: None, value });
         }
-        LoadedSettings { merged, layers: out, errors: vec![] }
+        LoadedSettings { merged, layers: out, errors: vec![], held: vec![] }
     }
 
     #[test]

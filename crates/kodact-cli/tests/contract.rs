@@ -38,6 +38,8 @@ fn kodact(e: &Env, args: &[&str]) -> Command {
         .env("PATH", std::env::var("PATH").unwrap_or_default())
         .env("HOME", &e.home)
         .env("KODACT_HOME", e.home.join(".kodact"))
+        // The test wrote the project's settings: they are used (trust has its own tests in e2e.rs).
+        .env("KODACT_TRUST_FOLDER", "1")
         .stdin(Stdio::null());
     c
 }

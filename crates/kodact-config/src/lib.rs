@@ -2,6 +2,7 @@
 
 mod memory;
 mod settings;
+pub mod trust;
 
 pub use memory::{load_memory, MemoryFile, MemoryKind};
 pub use redact::{is_secret_key, redact, redact_deep, redact_text};

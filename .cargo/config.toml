@@ -1,0 +1,4 @@
+# Tests write project settings in temporary folders and use them: those folders are trusted, and
+# none is added to the developer's own list.
+[env]
+KODACT_TRUST_FOLDER = "1"

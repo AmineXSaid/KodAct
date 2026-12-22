@@ -232,6 +232,9 @@ pub struct Opts {
     /// Setting sources to load (user, project, local)
     #[arg(long = "setting-sources")]
     pub setting_sources: Option<String>,
+    /// Trust this folder for this run: use all of its own settings, hooks and allow rules (`kodact trust` remembers it)
+    #[arg(long)]
+    pub trust: bool,
     /// Minimal mode: no hooks or memory files
     #[arg(long)]
     pub bare: bool,
@@ -271,6 +274,17 @@ pub enum Command {
     Config {
         #[command(subcommand)]
         action: Option<ConfigAction>,
+    },
+    /// Trust a folder's own settings, hooks, allow rules and skills, after showing what they do
+    Trust {
+        /// The folder (default: this one); its repository's root is what is trusted
+        path: Option<PathBuf>,
+        /// Stop trusting it
+        #[arg(long, conflicts_with = "list")]
+        remove: bool,
+        /// List the trusted folders
+        #[arg(long)]
+        list: bool,
     },
     /// Print a shell completion script (bash, zsh, fish, elvish, powershell)
     Completion {

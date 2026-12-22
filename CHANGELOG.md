@@ -2,6 +2,15 @@
 
 ## 0.1.0 (unreleased)
 
+### A folder is trusted before its own settings run or allow anything
+- **A cloned repository's `.kodact/settings.json` ran its status line command as
+  soon as KodAct opened there and its hooks with the first message**, and could start it in `bypassPermissions` with everything
+  allowed. KodAct now lists what the folder's files would do and asks
+  `Trust this folder? [y/N]`, once per repository.
+- **Scripts and CI must say so:** `-p` runs and IDE hosts hold those settings back
+  with a warning. Pass `--trust`, set `KODACT_TRUST_FOLDER=1`, or run
+  `kodact trust` in the folder once. Deny and ask rules always apply.
+
 ### `/manager`: the highlight stays on its agent, and bars read as progress
 - **The highlight follows the agent.** The list puts running agents first;
   when one finished it moved, and the highlight, kept as a place in the list,
