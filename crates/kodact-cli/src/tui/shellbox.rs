@@ -368,7 +368,7 @@ fn rows(st: &Styles, command: &str, output: &str, state: State, width: usize, ve
 /// A command's output as lines to show: escapes, blank edges and progress dots gone,
 /// tabs as spaces; and how many lines it printed.
 fn output_lines(output: &str) -> (Vec<String>, usize) {
-    let clean = strip_escapes(output);
+    let clean = super::text::strip_escapes(output);
     let all: Vec<String> = clean
         .lines()
         .map(|l| expand_tabs(l.trim_end_matches('\r')))
@@ -399,29 +399,6 @@ fn expand_tabs(l: &str) -> String {
         }
     }
     s
-}
-
-/// Text without terminal escape sequences (colours, cursor moves).
-fn strip_escapes(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    let mut it = s.chars().peekable();
-    while let Some(c) = it.next() {
-        if c == '\u{1b}' {
-            if it.peek() == Some(&'[') {
-                it.next();
-                for d in it.by_ref() {
-                    if ('@'..='~').contains(&d) {
-                        break;
-                    }
-                }
-            } else {
-                it.next();
-            }
-        } else {
-            out.push(c);
-        }
-    }
-    out
 }
 
 /// A command line in colour: each program bold, flags, quoted strings and the

@@ -1158,6 +1158,53 @@ pub fn shown(c: char) -> char {
     }
 }
 
+/// Reads text a character at a time and says which characters are text, skipping whole
+/// terminal escape sequences: `ESC [ … m` colours and cursor moves, `ESC ] … BEL` titles and
+/// links (`OSC 8`), `ESC P … ESC \` device strings, and two-character escapes. Dropping only
+/// the `ESC` drew the rest of each as text ("[2J[H]0;PWNED-TITLE", "0;CMD-TITLEcleared").
+#[derive(Default, Clone, Copy)]
+pub struct EscFilter(EscState);
+
+#[derive(Default, Clone, Copy, PartialEq)]
+enum EscState {
+    #[default]
+    Text,
+    Start,
+    Csi,
+    Str,
+    StrEsc,
+    One,
+}
+
+impl EscFilter {
+    /// Whether `c` is text to draw; false for the characters of an escape sequence.
+    pub fn keep(&mut self, c: char) -> bool {
+        use EscState::*;
+        self.0 = match (self.0, c) {
+            (Text, '\u{1b}') => Start,
+            (Text, '\u{9b}') => Csi,
+            (Text, _) => return true,
+            (Start, '[') => Csi,
+            (Start, ']' | 'P' | 'X' | '^' | '_') => Str,
+            (Start, '(' | ')' | '*' | '+' | '#' | '%' | ' ') => One,
+            (Start | One, _) => Text,
+            (Csi, c) if ('@'..='~').contains(&c) => Text,
+            (Csi, _) => Csi,
+            (Str, '\u{7}') => Text,
+            (Str, '\u{1b}') => StrEsc,
+            (Str, _) => Str,
+            (StrEsc, _) => Text,
+        };
+        false
+    }
+}
+
+/// `s` without its terminal escape sequences ([`EscFilter`]).
+pub fn strip_escapes(s: &str) -> String {
+    let mut f = EscFilter::default();
+    s.chars().filter(|&c| f.keep(c)).collect()
+}
+
 /// `s` with every control character as its picture ([`shown`]).
 pub fn printable(s: &str) -> std::borrow::Cow<'_, str> {
     if s.chars().any(char::is_control) {
@@ -1325,9 +1372,14 @@ fn width_of(cells: &[(char, Style)]) -> usize {
 /// `1\tdef …` line numbers did this).
 fn cells_of(spans: &[Span<'static>], base: Style) -> Vec<(char, Style)> {
     let mut cells: Vec<(char, Style)> = vec![];
+    // Over the whole line: a sequence the markdown split across spans is still skipped whole.
+    let mut esc = EscFilter::default();
     for s in spans {
         let style = base.patch(s.style);
         for c in s.content.chars() {
+            if !esc.keep(c) {
+                continue;
+            }
             if c == '\t' {
                 let col: usize = cells.iter().map(|(c, _)| c.width().unwrap_or(0)).sum();
                 cells.extend(std::iter::repeat_n((' ', style), 4 - col % 4));

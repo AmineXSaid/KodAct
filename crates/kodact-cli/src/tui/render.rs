@@ -2204,6 +2204,71 @@ mod tests {
         assert!(text.contains("had an error") && text.contains("try again in a moment"), "the end is written: {text}");
     }
 
+    /// Escape sequences in the model's answer and in a command's output are not drawn as text:
+    /// "[2J[H]0;PWNED-TITLE" and "0;CMD-TITLEcleared" were left on screen once their ESC was
+    /// dropped. The words around them stay.
+    #[test]
+    fn escape_sequences_from_the_model_or_a_command_are_not_drawn() {
+        use kodact_types::ContentBlock;
+        let mut a = app(false);
+        a.look = crate::tui::look::Look::Frame;
+        let said = "before\x1b[2J\x1b[H\x1b]0;PWNED-TITLE\x07 middle \x1b]8;;http://evil.example\x07click\x1b]8;;\x07 \
+                    \x1b[31mred\x1b[0m after";
+        let reply = |content: Vec<ContentBlock>, stop| {
+            UiEvent::Engine(kodact_engine::EngineEvent::Assistant {
+                message: kodact_types::ApiMessage {
+                    id: "m".into(),
+                    kind: "message".into(),
+                    role: kodact_types::Role::Assistant,
+                    model: "m".into(),
+                    content,
+                    stop_reason: Some(stop),
+                    stop_sequence: None,
+                    usage: Default::default(),
+                },
+                uuid: "u".into(),
+                parent_tool_use_id: None,
+            })
+        };
+        a.on_event(reply(
+            vec![ContentBlock::ToolUse {
+                id: "t".into(),
+                name: "Bash".into(),
+                input: json!({"command": "printf colours"}),
+                cache_control: None,
+                provider: None,
+            }],
+            kodact_types::StopReason::ToolUse,
+        ));
+        let out = "\x1b[31mRED\x1b[0m ok\n\x1b]0;CMD-TITLE\x07\x1b[2Kcleared\n\x1b[5Aup";
+        a.on_event(UiEvent::Engine(kodact_engine::EngineEvent::User {
+            message: kodact_types::Message::user(vec![ContentBlock::tool_result("t".to_string(), out, false)]),
+            uuid: "r".into(),
+            tool_use_result: None,
+            is_meta: false,
+            parent_tool_use_id: None,
+        }));
+        a.on_event(reply(vec![ContentBlock::text(said)], kodact_types::StopReason::EndTurn));
+        let drawn: Vec<_> = a
+            .take_pending()
+            .into_iter()
+            .flat_map(|l| {
+                if crate::tui::shellbox::is_placeholder(&l) {
+                    crate::tui::shellbox::lay_out(&l, 100)
+                } else {
+                    crate::tui::text::wrap(vec![l], 100)
+                }
+            })
+            .collect();
+        let text: Vec<String> = drawn.iter().map(crate::tui::text::plain).collect();
+        let text = text.join("\n");
+        for junk in ["[2J", "PWNED", "0;CMD-TITLE", "[31m", "]8;;", "\x1b"] {
+            assert!(!text.contains(junk), "{junk:?} drawn: {text}");
+        }
+        assert!(text.contains("before middle click red after"), "{text}");
+        assert!(text.contains("RED ok") && text.contains("cleared") && text.contains("up"), "{text}");
+    }
+
     /// A sub-agent's retry, passed up with its name, is drawn as the same card, named as the
     /// sub-agent's: not as raw text, and not as the session's own trouble.
     #[test]

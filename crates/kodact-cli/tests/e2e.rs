@@ -2859,3 +2859,34 @@ async fn calls_a_deny_rule_refused_name_the_rule_not_a_flag() {
     assert!(!err.contains("--allowedTools"), "a flag can't override a deny rule: {err}");
     assert!(!e.cwd.join("docs/new.md").exists());
 }
+
+/// `-p` printing to a terminal drops the escape sequences in the answer (a title, a link whose
+/// text hides its address); printing to a pipe keeps the answer's bytes. Run under `script`
+/// for a terminal.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn print_mode_keeps_escape_sequences_from_reaching_a_terminal() {
+    if std::process::Command::new("script").arg("--version").output().is_err() {
+        return;
+    }
+    let e = env();
+    let said = "hi \u{1b}]0;PWNED-TITLE\u{7}there \u{1b}]8;;http://evil.example\u{7}click\u{1b}]8;;\u{7} end";
+    let api = MockApi::start(vec![MockTurn::text(said), MockTurn::text(said)]).await;
+    let (_, out, _) = run(&e, &api, &["-p", "say it"], None).await;
+    assert!(out.contains("\u{1b}]0;PWNED-TITLE"), "a pipe gets the bytes as they are: {out:?}");
+
+    let c = command(&kodact_bin(), &e.cwd, &e.home, &api.url, &["-p", "say it"]);
+    let std = c.as_std();
+    let line = format!("{} -p 'say it'", std.get_program().to_string_lossy());
+    let mut tty = tokio::process::Command::new("script");
+    tty.args(["-qec", &line, "/dev/null"]).current_dir(&e.cwd).env_clear().stdin(Stdio::null());
+    for (k, v) in std.get_envs() {
+        if let Some(v) = v {
+            tty.env(k, v);
+        }
+    }
+    let out = tokio::time::timeout(Duration::from_secs(60), tty.output()).await.unwrap().unwrap();
+    let shown = String::from_utf8_lossy(&out.stdout);
+    assert!(shown.contains("hi there click end"), "{shown:?}");
+    assert!(!shown.contains("PWNED") && !shown.contains("evil.example"), "{shown:?}");
+}

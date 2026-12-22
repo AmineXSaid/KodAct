@@ -396,29 +396,8 @@ pub async fn run_status_command(
     let text = String::from_utf8_lossy(&out.stdout);
     let first = text.lines().next()?.trim_end();
     // Control characters would break the screen; colours aren't kept.
-    let clean: String = strip_escapes(first).chars().filter(|c| !c.is_control()).collect();
+    let clean: String = super::text::strip_escapes(first).chars().filter(|c| !c.is_control()).collect();
     Some(clean).filter(|s| !s.trim().is_empty())
-}
-
-/// `s` without ANSI escape sequences.
-fn strip_escapes(s: &str) -> String {
-    let mut out = String::new();
-    let mut chars = s.chars().peekable();
-    while let Some(c) = chars.next() {
-        if c == '\x1b' {
-            if chars.peek() == Some(&'[') {
-                chars.next();
-                for c in chars.by_ref() {
-                    if c.is_ascii_alphabetic() {
-                        break;
-                    }
-                }
-            }
-            continue;
-        }
-        out.push(c);
-    }
-    out
 }
 
 /// Run `work` (a turn, holding the driver) to its end. Meanwhile immediate commands from the

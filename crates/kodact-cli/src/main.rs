@@ -763,7 +763,15 @@ impl Reporter {
                         .unwrap_or_else(|| "the run failed".into());
                     eprintln!("{} {msg}", term::red("kodact:"));
                 } else if let Some(t) = &r.result {
-                    outln!("{t}");
+                    // To a terminal, an escape sequence in the answer is an instruction to it (a
+                    // title, a clear, a link whose text hides its address), not something the
+                    // model said; a pipe gets the answer's bytes as they are.
+                    use std::io::IsTerminal;
+                    if std::io::stdout().is_terminal() {
+                        outln!("{}", crate::tui::text::strip_escapes(t));
+                    } else {
+                        outln!("{t}");
+                    }
                 }
                 if denied {
                     let mut tools: Vec<&str> = r.permission_denials.iter().map(|d| d.tool_name.as_str()).collect();

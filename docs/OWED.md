@@ -115,6 +115,7 @@ known to help until it is measured.
 | Grep: invalid regex told with the escaped pattern | `kodact-eval run` on code-search tasks, failed tool calls per task | No API key here; live runs are left to the user |
 | Slash menu: own skills and commands before built-ins | None for scores (TUI only) | Not a harness change |
 | Script hint names the deny rule or hook that refused calls | None for scores (stderr message only) | Not a harness change |
+| Escape sequences skipped whole in the TUI and in -p to a terminal | None for scores (display only; the model gets the same output) | Not a harness change |
 
 ## Done
 
