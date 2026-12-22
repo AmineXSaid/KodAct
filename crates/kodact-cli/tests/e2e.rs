@@ -458,14 +458,17 @@ async fn host_stops_one_agent_and_the_turn_goes_on() {
     let r = h.until(|v| v["type"] == "control_response" && v["response"]["request_id"] == "s4").await;
     assert_eq!(r["response"]["subtype"], "success", "{r}");
     assert_eq!(r["response"]["response"]["stopped"], 1);
-    // The parent sees the stopped result and its turn continues to a normal end.
-    let tr = h
-        .until(|v| {
-            v["type"] == "user"
-                && v["parent_tool_use_id"].is_null()
-                && v["message"]["content"][0]["tool_use_id"] == "toolu_00_task"
-        })
-        .await;
+    // The parent sees the stopped result and its turn continues to a normal end. These lines come
+    // from the turn and the reply above from the host's request: any of them may be written first.
+    let stopped = |v: &Value| {
+        v["type"] == "user"
+            && v["parent_tool_use_id"].is_null()
+            && v["message"]["content"][0]["tool_use_id"] == "toolu_00_task"
+    };
+    let tr = match h.transcript.iter().find(|v| stopped(v)).cloned() {
+        Some(v) => v,
+        None => h.until(stopped).await,
+    };
     let block = &tr["message"]["content"][0];
     assert_eq!(block["is_error"], true, "{tr}");
     let text = block["content"].to_string();
@@ -473,7 +476,10 @@ async fn host_stops_one_agent_and_the_turn_goes_on() {
     // Its last words before the stop come along; the slow answer never finished.
     assert!(text.contains("Listing the files first.") && !text.contains("a long survey"), "{tr}");
     assert_eq!(tr["tool_use_result"]["status"], "stopped", "{tr}");
-    let r = h.until_type("result").await;
+    let r = match h.transcript.iter().find(|v| v["type"] == "result").cloned() {
+        Some(v) => v,
+        None => h.until_type("result").await,
+    };
     assert_eq!(r["result"], "Carrying on without the survey.", "{r}");
     assert_eq!(r["subtype"], "success");
     assert_ne!(r["stop_reason"], "interrupted");
