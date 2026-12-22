@@ -151,6 +151,7 @@ impl Rule {
                     // runs `rm`.
                     MatchMode::Any => parts.iter().any(|p| {
                         self.command_matches(p)
+                            || canonical(p).is_some_and(|c| self.command_matches(&c))
                             || substitutions(p).iter().any(|inner| {
                                 let sub = Request { subject: Subject::Command(inner.clone()), ..req.clone() };
                                 self.matches(&sub, cwd, MatchMode::Any)
@@ -219,6 +220,88 @@ pub(crate) fn substitutions(part: &str) -> Vec<String> {
         i += 1;
     }
     out.into_iter().map(|s: String| s.trim().to_string()).filter(|s| !s.is_empty()).collect()
+}
+
+/// The words of a simple command, split at blanks outside quotes; quotes are kept.
+fn shell_words(part: &str) -> Vec<String> {
+    let (mut out, mut cur, mut single, mut double, mut esc) = (vec![], String::new(), false, false, false);
+    for c in part.chars() {
+        if esc {
+            cur.push(c);
+            esc = false;
+            continue;
+        }
+        match c {
+            '\\' if !single => esc = true,
+            '\'' if !double => single = !single,
+            '"' if !single => double = !double,
+            c if c.is_whitespace() && !single && !double => {
+                if !cur.is_empty() {
+                    out.push(std::mem::take(&mut cur));
+                }
+                continue;
+            }
+            _ => {}
+        }
+        cur.push(c);
+    }
+    if !cur.is_empty() {
+        out.push(cur);
+    }
+    out
+}
+
+/// The command a deny rule should also be checked against: the same command as the rule would
+/// spell it, when it was written another way. `git -C . push`, `/usr/bin/git push`,
+/// `env GIT_DIR=x git push`, `sudo -u bob git push` and `nohup git push` all run `git push`,
+/// which a deny rule `Bash(git push:*)` names. `None` when it is already in that form.
+///
+/// Only deny and ask rules use it: an allow is never widened by it.
+fn canonical(part: &str) -> Option<String> {
+    let words = shell_words(part);
+    let mut i = 0;
+    // Variable assignments and launchers that run the rest as a command, with their options.
+    loop {
+        let w = words.get(i)?;
+        let name = w.rsplit('/').next().unwrap_or(w);
+        if w.contains('=') && !w.starts_with(['-', '=']) && !w.starts_with(['\'', '"']) {
+            i += 1;
+            continue;
+        }
+        // Launchers, each with the options that take a value after them.
+        let takes_value: &[&str] = match name {
+            "env" => &["-u", "-C", "-S", "--unset", "--chdir"],
+            "sudo" | "doas" => &["-u", "-g", "-h", "-p", "-C", "-D", "-r", "-t", "-U", "--user", "--group"],
+            "nice" => &["-n", "--adjustment"],
+            "timeout" => &["-s", "-k", "--signal", "--kill-after"],
+            "stdbuf" => &["-i", "-o", "-e"],
+            "command" | "builtin" | "exec" | "nohup" | "time" => &[],
+            _ => break,
+        };
+        i += 1;
+        while let Some(o) = words.get(i).filter(|o| o.starts_with('-')) {
+            i += if takes_value.contains(&o.as_str()) { 2 } else { 1 };
+        }
+        // `timeout 30 cmd`: its duration.
+        if name == "timeout" && words.get(i).is_some_and(|d| d.starts_with(|c: char| c.is_ascii_digit())) {
+            i += 1;
+        }
+    }
+    let program = words.get(i)?;
+    let name = program.rsplit('/').next().unwrap_or(program);
+    let mut out = vec![name.to_string()];
+    let mut rest = &words[i + 1..];
+    // git's own options before its subcommand: `git -C dir -c k=v --no-pager push`.
+    if name == "git" {
+        while let Some(o) = rest.first().filter(|o| o.starts_with('-')) {
+            let value =
+                matches!(o.as_str(), "-C" | "-c" | "--git-dir" | "--work-tree" | "--namespace" | "--config-env");
+            rest = &rest[if value { 2 } else { 1 }.min(rest.len())..];
+        }
+    }
+    out.extend(rest.iter().cloned());
+    let c = out.join(" ");
+    (c != part.trim()).then_some(c)
 }
 
 /// Shell-style `*` wildcard (matches any run of characters, including none).

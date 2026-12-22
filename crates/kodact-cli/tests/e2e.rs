@@ -2946,3 +2946,54 @@ async fn a_heredoc_body_is_part_of_its_command() {
     let (_, _, err) = run(&e, &api, &["-p", "show", "--permission-mode", "bypassPermissions"], None).await;
     assert!(e.cwd.join("keep.txt").exists(), "a denied rm ran inside a heredoc: {err}");
 }
+
+/// A deny rule names a command as people write it; spelled another way it is the same command
+/// and is denied: git's options before the subcommand, a path to the program, a launcher.
+#[tokio::test]
+async fn a_deny_rule_sees_the_command_however_it_is_spelled() {
+    let e = env();
+    let git = |args: &str| std::process::Command::new("sh").arg("-c").arg(args).current_dir(&e.cwd).output().unwrap();
+    git("git init -q && git -c user.email=a@b -c user.name=A commit -q --allow-empty -m one");
+    std::fs::write(e.cwd.join("keep.txt"), "keep").unwrap();
+    let spellings = [
+        "git -C . tag pushed-1",
+        "git -c core.pager=cat --no-pager tag pushed-2",
+        "/usr/bin/env git tag pushed-3",
+        "env GIT_TRACE=0 git tag pushed-4",
+        "nohup git tag pushed-5",
+        "timeout 30 git tag pushed-6",
+        "command git tag pushed-7",
+        "/bin/rm -f keep.txt",
+    ];
+    let mut turns: Vec<MockTurn> = spellings.iter().map(|c| MockTurn::tool("Bash", json!({"command": c}))).collect();
+    turns.push(MockTurn::text("done"));
+    let api = MockApi::start(turns).await;
+    let (_, _, err) = run(
+        &e,
+        &api,
+        &[
+            "-p",
+            "tag it",
+            "--permission-mode",
+            "bypassPermissions",
+            "--disallowedTools",
+            "Bash(git tag:*)",
+            "Bash(rm:*)",
+        ],
+        None,
+    )
+    .await;
+    let tags = String::from_utf8_lossy(&git("git tag").stdout).to_string();
+    assert!(tags.trim().is_empty(), "denied `git tag` ran as {tags:?}: {err}");
+    assert!(e.cwd.join("keep.txt").exists(), "denied rm ran by its path: {err}");
+    assert!(err.contains("8 calls were denied"), "{err}");
+
+    // An allow is not widened: `nohup git tag` is not covered by an allow for `git tag`.
+    let api = MockApi::start(vec![
+        MockTurn::tool("Bash", json!({"command": "nohup git tag allowed-1"})),
+        MockTurn::text("done"),
+    ])
+    .await;
+    let (_, _, err) = run(&e, &api, &["-p", "tag it", "--allowedTools", "Bash(git tag:*)"], None).await;
+    assert!(err.contains("1 call was denied"), "{err}");
+}

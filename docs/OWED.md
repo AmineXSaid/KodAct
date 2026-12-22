@@ -121,6 +121,7 @@ known to help until it is measured.
 | Heredoc bodies kept with their command for permission rules | `kodact-eval run` on tasks run with --allowedTools: denials per task | No API key here; live runs are left to the user |
 | Dropped image paths attached in the TUI | None for scores (TUI only) | Not a harness change |
 | /memory lists imports and missing ones | None for scores (display only) | Not a harness change |
+| Deny rules match commands however spelled (git options, paths, launchers) | None for scores (denials only where a deny rule already applies) | Not a harness change |
 
 ## Done
 
