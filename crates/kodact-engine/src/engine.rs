@@ -942,6 +942,10 @@ pub struct TurnResult {
     pub total_cost_usd: f64,
     pub model_usage: Map<String, Value>,
     pub permission_denials: Vec<PermissionDenial>,
+    /// What denied those calls, where a settings rule or a hook did, not a person or the mode:
+    /// "the deny rule Edit(./docs/**)", "a PreToolUse hook". A script is told to change that,
+    /// since no flag or mode overrides it.
+    pub denied_by: Vec<String>,
     /// A call that would have changed something (its tool isn't read-only for that input) was
     /// denied, and no such call ran: the turn changed nothing it set out to change. A denied read,
     /// or a denial beside a change that went through (a file, a command, an MCP tool), leaves it
@@ -1132,6 +1136,8 @@ pub(crate) struct TurnAcc {
     pub api_ms: u64,
     pub usage: Usage,
     pub denials: Vec<PermissionDenial>,
+    /// What denied them, where a rule or a hook did ([`crate::exec::denied_by`]).
+    pub denied_by: Vec<String>,
     /// Calls that could change something (not read-only) and ran without error.
     pub changes_ran: u32,
     pub errors: Vec<String>,
@@ -2614,6 +2620,7 @@ impl Engine {
             total_cost_usd: self.state.total_cost_usd,
             model_usage: self.state.model_usage.clone(),
             permission_denials: vec![],
+            denied_by: vec![],
             change_denied: false,
             errors: vec![],
             structured_output: None,
@@ -3539,6 +3546,11 @@ impl Engine {
                 }
                 for r in results {
                     if let Some(d) = r.denial {
+                        if let Some(why) = crate::exec::denied_by(&r.output.text_content()) {
+                            if !turn.denied_by.contains(&why) {
+                                turn.denied_by.push(why);
+                            }
+                        }
                         turn.denials.push(d);
                     }
                     if r.interrupt_turn {

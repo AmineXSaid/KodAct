@@ -769,9 +769,21 @@ impl Reporter {
                     let mut tools: Vec<&str> = r.permission_denials.iter().map(|d| d.tool_name.as_str()).collect();
                     tools.sort_unstable();
                     tools.dedup();
+                    // A deny rule or a hook wins over every flag and mode: suggesting them would
+                    // send the person to a change that can't work.
+                    let way_out = if r.denied_by.is_empty() {
+                        "Calls nobody could approve can be allowed with --allowedTools, a --permission-mode, or an \
+                         allow rule in settings."
+                            .to_string()
+                    } else {
+                        format!(
+                            "Denied by {}: no flag or permission mode overrides that; change it in the settings \
+                             if these calls should run.",
+                            r.denied_by.join(" and ")
+                        )
+                    };
                     eprintln!(
-                        "{} nothing was changed: {} denied ({}). Calls nobody could approve can be allowed \
-                         with --allowedTools, a --permission-mode, or an allow rule in settings.",
+                        "{} nothing was changed: {} denied ({}). {way_out}",
                         term::yellow("kodact:"),
                         match r.permission_denials.len() {
                             1 => "1 call was".to_string(),

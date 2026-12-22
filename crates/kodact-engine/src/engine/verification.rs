@@ -941,6 +941,7 @@ impl Engine {
                     .iter()
                     .any(|d| self.shared.tools.get(&d.tool_name).is_none_or(|t| !t.is_read_only(&d.tool_input))),
             permission_denials: turn.denials,
+            denied_by: turn.denied_by,
             errors: turn.errors,
             structured_output,
             prompt_blocked,

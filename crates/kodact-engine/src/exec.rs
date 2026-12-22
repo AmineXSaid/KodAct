@@ -138,6 +138,15 @@ fn no_such_tool(tools: &kodact_tools::ToolRegistry, name: &str) -> String {
     }
 }
 
+/// What denied a call, from its result, where no flag or mode could have let it through: a deny
+/// rule in settings, or a PreToolUse hook. `None` for a person's no, the mode, or nobody to ask.
+pub fn denied_by(text: &str) -> Option<String> {
+    if let Some((_, rule)) = text.split_once(": matched Deny rule ") {
+        return Some(format!("the deny rule {}", rule.trim().trim_end_matches('.')));
+    }
+    hook_block_reason(text).map(|_| "a PreToolUse hook".to_string())
+}
+
 fn denial(name: &str, id: &str, input: &Value) -> Option<PermissionDenial> {
     Some(PermissionDenial { tool_name: name.into(), tool_use_id: id.into(), tool_input: input.clone() })
 }

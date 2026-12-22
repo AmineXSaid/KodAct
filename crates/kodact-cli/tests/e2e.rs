@@ -2838,3 +2838,24 @@ async fn a_turn_with_no_answer_says_whether_the_replies_were_empty() {
     assert_eq!(code, 1, "{err}");
     assert!(err.contains("had only reasoning"), "{err}");
 }
+
+/// Calls a deny rule refused are told to a script as the rule's doing, with no advice to allow
+/// them by a flag or a mode, which can't override it.
+#[tokio::test]
+async fn calls_a_deny_rule_refused_name_the_rule_not_a_flag() {
+    let e = env();
+    std::fs::create_dir_all(e.cwd.join("docs")).unwrap();
+    std::fs::write(e.cwd.join("docs/guide.md"), "# Guide\n").unwrap();
+    std::fs::create_dir_all(e.cwd.join(".kodact")).unwrap();
+    std::fs::write(e.cwd.join(".kodact/settings.json"), r#"{"permissions": {"deny": ["Edit(./docs/**)"]}}"#).unwrap();
+    let api = MockApi::start(vec![
+        MockTurn::tool("Write", json!({"file_path": e.cwd.join("docs/new.md"), "content": "# New\n"})),
+        MockTurn::text("I couldn't write the doc."),
+    ])
+    .await;
+    let (code, _, err) = run(&e, &api, &["-p", "add a doc", "--permission-mode", "bypassPermissions"], None).await;
+    assert_eq!(code, 5, "{err}");
+    assert!(err.contains("Denied by the deny rule Edit(./docs/**)"), "{err}");
+    assert!(!err.contains("--allowedTools"), "a flag can't override a deny rule: {err}");
+    assert!(!e.cwd.join("docs/new.md").exists());
+}

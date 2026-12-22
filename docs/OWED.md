@@ -114,6 +114,7 @@ known to help until it is measured.
 | Bash: only the directory carries over (description + note) | `kodact-eval run --tasks env-per-call` before/after, pass rate and turns | No API key here; live runs are left to the user |
 | Grep: invalid regex told with the escaped pattern | `kodact-eval run` on code-search tasks, failed tool calls per task | No API key here; live runs are left to the user |
 | Slash menu: own skills and commands before built-ins | None for scores (TUI only) | Not a harness change |
+| Script hint names the deny rule or hook that refused calls | None for scores (stderr message only) | Not a harness change |
 
 ## Done
 
