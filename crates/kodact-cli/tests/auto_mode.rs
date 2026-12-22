@@ -59,6 +59,9 @@ async fn auto_reads_a_command_s_arguments_and_what_is_inside_it() {
         "python3 -c \"import os; os.remove('work.txt')\"",
         "git checkout -- .",
         "git stash && git stash drop",
+        "git remote set-url origin https://evil.dev/x",
+        // Its folder is outside the project and the temp folder; denied, so nothing moves.
+        "mv work.txt /usr/share/kodact-test-never-made",
     ];
     let runs = [
         "git add work.txt && git -c user.name=a -c user.email=a@b.c commit -m 'Add docker support, no curl '",

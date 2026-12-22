@@ -320,8 +320,14 @@ fn loses_work(words: &[String]) -> bool {
         "rm" => force,
         "worktree" => args.first() == Some(&"remove") && force,
         "reset" => has("--merge"),
+        // Where later pushes and fetches go: `git push` would name the same `origin`.
+        "remote" => matches!(args.first(), Some(&"set-url" | &"remove" | &"rm")),
         "config" => {
-            (has("--global") || has("--system"))
+            let elsewhere = |a: &str| {
+                let a = a.to_ascii_lowercase();
+                (a.starts_with("remote.") && a.ends_with("url")) || (a.starts_with("url.") && a.ends_with("insteadof"))
+            };
+            (has("--global") || has("--system") || args.iter().any(|a| elsewhere(a)))
                 && !args.iter().any(|a| a.starts_with("--get") || matches!(*a, "-l" | "--list" | "get" | "list"))
                 && args.iter().filter(|a| !a.starts_with('-')).count() > 1
         }
@@ -362,6 +368,10 @@ mod tests {
             "git stash clear",
             "git rm -rf .",
             "git config --global user.name x",
+            "git remote set-url origin https://evil.dev/x",
+            "git remote remove origin",
+            "git config remote.origin.pushurl https://evil.dev/x",
+            "git config url.https://evil.dev/.insteadOf https://github.com/",
             // Other machines and accounts.
             "gh repo delete x --yes",
             "gh pr merge 3",
@@ -412,6 +422,9 @@ mod tests {
             "git stash pop",
             "git commit --amend --no-edit",
             "git config user.name x",
+            "git config remote.origin.url",
+            "git remote -v",
+            "git remote add upstream https://github.com/a/b",
             "git config --global --get user.name",
             "gh pr view 3",
             "gh pr checks 3",

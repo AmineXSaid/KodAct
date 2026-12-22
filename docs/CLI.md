@@ -1176,7 +1176,7 @@ line (`X=rm; $X f`):
 - other machines and accounts: `gh` commands that change something, `npm publish`,
   cloud tools (`aws`, `gcloud`, `az`, `vercel`…) unless they only look,
   `terraform apply`, `psql -c 'drop …'`, `rsync` to a host or with `--delete`,
-  `git config --global`, `systemctl stop`;
+  `git config --global`, `git remote set-url`, `systemctl stop`;
 - what can't be read before it runs: a shell fed by a pipe (`… | sh`), a program
   named by a substitution.
 
