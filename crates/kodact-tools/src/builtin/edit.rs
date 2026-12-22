@@ -322,14 +322,20 @@ fn edit_subject(input: &Value, ctx: &ToolContext) -> Subject {
     Subject::Path { path: expand_path(str_arg(input, "file_path"), &ctx.project_dir), write: true }
 }
 
+/// Why a file that isn't text can't be edited. Taken for an empty one, the error sent the model
+/// looking for text that "isn't there".
+fn not_text(path: &std::path::Path) -> String {
+    format!("{} is not a text file (it is binary, UTF-16 or unreadable), so it can't be edited.", path.display())
+}
+
 fn write_result(ctx: &ToolContext, path: &std::path::Path, old: &str, new: &str) -> Result<Vec<Value>, String> {
     ctx.checkpoint(path);
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
     }
     // A Latin-1 file stays Latin-1: written as UTF-8, every é already in it would change.
-    let latin1 = std::fs::read(path).is_ok_and(|b| std::str::from_utf8(&b).is_err());
-    let bytes = if latin1 { crate::util::latin1_bytes(new)? } else { new.as_bytes().to_vec() };
+    let encoding = crate::util::read_text(path).map_or(crate::util::Encoding::Utf8, |t| t.1);
+    let bytes = crate::util::encode_text(new, encoding)?;
     std::fs::write(path, bytes).map_err(|e| format!("Could not write {}: {e}", path.display()))?;
     ctx.files.record_write(path);
     Ok(patch_hunks(old, new))
@@ -527,7 +533,11 @@ impl Tool for Edit {
         let path = expand_path(str_arg(&input, "file_path"), &ctx.project_dir);
         let (old_s, new_s) = (str_arg(&input, "old_string"), str_arg(&input, "new_string"));
         let all = input.get("replace_all").and_then(Value::as_bool).unwrap_or(false);
-        let content = crate::util::read_text(&path).map(|t| t.0).unwrap_or_default();
+        let content = match crate::util::read_text(&path) {
+            Some((t, _)) => t,
+            None if path.exists() => return ToolOutput::error(not_text(&path)),
+            None => String::new(),
+        };
         // Files may use CRLF; match against normalised text and keep the style.
         let crlf = content.contains("\r\n");
         let norm = if crlf { content.replace("\r\n", "\n") } else { content.clone() };
@@ -645,7 +655,11 @@ impl Tool for MultiEdit {
 
     async fn call(&self, input: Value, ctx: &ToolContext) -> ToolOutput {
         let path = expand_path(str_arg(&input, "file_path"), &ctx.project_dir);
-        let original = crate::util::read_text(&path).map(|t| t.0).unwrap_or_default();
+        let original = match crate::util::read_text(&path) {
+            Some((t, _)) => t,
+            None if path.exists() => return ToolOutput::error(not_text(&path)),
+            None => String::new(),
+        };
         // As in Edit: match against LF text and keep the file's CRLF.
         let crlf = original.contains("\r\n");
         let lf = |s: &str| s.replace("\r\n", "\n");

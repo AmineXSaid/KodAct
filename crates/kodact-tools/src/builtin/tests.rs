@@ -138,6 +138,42 @@ async fn a_write_keeps_the_files_line_endings_and_encoding() {
     assert_eq!(std::fs::read(&g).unwrap(), b"caf\xe9 cr\xe8me\n");
 }
 
+/// One stray byte doesn't make a UTF-8 file Latin-1: its accents read as they are, an edit may
+/// add any character, and the stray byte is written back unchanged.
+#[tokio::test]
+async fn a_utf8_file_with_a_stray_byte_stays_utf8() {
+    let d = tempfile::tempdir().unwrap();
+    let c = ctx(d.path());
+    let f = d.path().join("m.txt").display().to_string();
+    let body = |price: &str| [format!("café — déjà\nprix: {price}\n").as_bytes(), b"stray \xff\xe9 byte\n"].concat();
+    std::fs::write(&f, body("3")).unwrap();
+    let out = Read.call(json!({"file_path": f}), &c).await.text_content();
+    assert!(out.contains("café — déjà"), "{out}");
+    let edit = json!({"file_path": f, "old_string": "prix: 3", "new_string": "prix: 4 €"});
+    let out = Edit::default().call(edit, &c).await;
+    assert!(!out.is_error, "{}", out.text_content());
+    assert_eq!(std::fs::read(&f).unwrap(), body("4 €"));
+}
+
+/// A Write keeps a byte order mark, which the model can't see to repeat; a UTF-16 file is named
+/// as one, with the way to read it, and an Edit of it doesn't take it for an empty file.
+#[tokio::test]
+async fn a_byte_order_mark_is_kept_and_utf16_is_named() {
+    let d = tempfile::tempdir().unwrap();
+    let c = ctx(d.path());
+    let f = d.path().join("a.cs").display().to_string();
+    std::fs::write(&f, "\u{feff}using System;\n").unwrap();
+    Read.call(json!({"file_path": f}), &c).await;
+    Write.call(json!({"file_path": f, "content": "using System.IO;\n"}), &c).await;
+    assert_eq!(std::fs::read_to_string(&f).unwrap(), "\u{feff}using System.IO;\n");
+    let g = d.path().join("u16.txt").display().to_string();
+    std::fs::write(&g, b"\xff\xfea\0b\0").unwrap();
+    let out = Read.call(json!({"file_path": g}), &c).await;
+    assert!(out.is_error && out.text_content().contains("iconv -f UTF-16"), "{}", out.text_content());
+    let out = Edit::default().call(json!({"file_path": g, "old_string": "a", "new_string": "b"}), &c).await;
+    assert!(out.text_content().contains("not a text file"), "{}", out.text_content());
+}
+
 #[tokio::test]
 async fn bash_reports_exit_code_and_stderr() {
     let d = tempfile::tempdir().unwrap();

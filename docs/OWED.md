@@ -130,6 +130,7 @@ known to help until it is measured.
 | Write keeps CRLF and Latin-1 of the file it replaces | None for scores (no eval task holds CRLF or Latin-1 files) | Not a harness change on current tasks |
 | Hook-rewritten calls shown as run | None for scores (display only) | Not a harness change |
 | Deny rules follow commands inside `sh -c`, `xargs`, `find -exec`, shell syntax | None for scores (denials only where a deny rule already applies) | Not a harness change |
+| UTF-8 files with stray bytes, byte order marks and UTF-16 handled by Read, Edit and Write | None for scores (no eval task holds such a file) | Not a harness change on current tasks |
 
 ## Done
 

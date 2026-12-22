@@ -250,32 +250,73 @@ pub fn number_lines(lines: &[&str], first: usize) -> String {
     out
 }
 
-/// A text file's characters: UTF-8 when its bytes are, and Latin-1 (each byte one character)
-/// otherwise, which reads any legacy 8-bit file without losing a byte. `None` for a file that
-/// can't be read or holds a NUL (binary).
-pub fn read_text(path: &Path) -> Option<(String, bool)> {
-    let bytes = std::fs::read(path).ok()?;
-    match String::from_utf8(bytes) {
-        Ok(s) => Some((s, false)),
-        Err(e) => {
-            let bytes = e.into_bytes();
-            (!bytes.contains(&0)).then(|| (bytes.iter().map(|&b| b as char).collect(), true))
+/// How a text file's bytes are written, so a change to it keeps the bytes it didn't touch.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Encoding {
+    Utf8,
+    /// UTF-8 with stray bytes that aren't (a truncated log, two files joined). Each such byte is
+    /// kept as a private-use character ([`STRAY`]) and written back as it was.
+    Utf8WithStrays,
+    /// A legacy 8-bit file: each byte is one character.
+    Latin1,
+}
+
+/// Where stray bytes go: byte `b` is the character `STRAY + b`, in the last private-use plane.
+const STRAY: u32 = 0x10_FE00;
+
+/// A text file's characters and encoding. Bytes that aren't UTF-8 make it Latin-1, unless the
+/// file also has valid multi-byte UTF-8 characters: then it is UTF-8 with a few bad bytes, and
+/// as Latin-1 every accent in it would read as two characters. `None` for binary (a NUL).
+pub fn decode_text(bytes: Vec<u8>) -> Option<(String, Encoding)> {
+    let bytes = match String::from_utf8(bytes) {
+        Ok(s) => return Some((s, Encoding::Utf8)),
+        Err(e) => e.into_bytes(),
+    };
+    if bytes.contains(&0) {
+        return None;
+    }
+    if bytes.utf8_chunks().all(|c| c.valid().is_ascii()) {
+        return Some((bytes.iter().map(|&b| b as char).collect(), Encoding::Latin1));
+    }
+    let mut text = String::with_capacity(bytes.len());
+    for c in bytes.utf8_chunks() {
+        text.push_str(c.valid());
+        text.extend(c.invalid().iter().filter_map(|&b| char::from_u32(STRAY + u32::from(b))));
+    }
+    Some((text, Encoding::Utf8WithStrays))
+}
+
+/// `text` as the bytes a file in `encoding` holds; an error naming the first character the
+/// encoding has no byte for.
+pub fn encode_text(text: &str, encoding: Encoding) -> Result<Vec<u8>, String> {
+    match encoding {
+        Encoding::Utf8 => Ok(text.as_bytes().to_vec()),
+        Encoding::Utf8WithStrays => {
+            let mut out = Vec::with_capacity(text.len());
+            for c in text.chars() {
+                match u32::from(c).checked_sub(STRAY).and_then(|b| u8::try_from(b).ok()) {
+                    Some(b) => out.push(b),
+                    None => out.extend_from_slice(c.encode_utf8(&mut [0; 4]).as_bytes()),
+                }
+            }
+            Ok(out)
         }
+        Encoding::Latin1 => text
+            .chars()
+            .map(|c| {
+                u8::try_from(u32::from(c)).map_err(|_| {
+                    format!(
+                        "The file is Latin-1 encoded and has no byte for {c:?} (U+{:04X}); the file was left \
+                         unchanged. Use only characters Latin-1 has, or convert the file to UTF-8 first.",
+                        u32::from(c)
+                    )
+                })
+            })
+            .collect(),
     }
 }
 
-/// `text` as the bytes a file in Latin-1 holds; an error naming the first character Latin-1
-/// has no byte for.
-pub fn latin1_bytes(text: &str) -> Result<Vec<u8>, String> {
-    text.chars()
-        .map(|c| {
-            u8::try_from(u32::from(c)).map_err(|_| {
-                format!(
-                    "The file is Latin-1 encoded and has no byte for {c:?} (U+{:04X}); the file was left \
-                     unchanged. Use only characters Latin-1 has, or convert the file to UTF-8 first.",
-                    u32::from(c)
-                )
-            })
-        })
-        .collect()
+/// [`decode_text`] of a file; `None` also when it can't be read.
+pub fn read_text(path: &Path) -> Option<(String, Encoding)> {
+    decode_text(std::fs::read(path).ok()?)
 }

@@ -50,7 +50,7 @@ impl Tool for Write {
         let content = str_arg(&input, "content");
         let existed = path.exists();
         let read = if existed { crate::util::read_text(&path) } else { None };
-        let latin1 = read.as_ref().is_some_and(|r| r.1);
+        let encoding = read.as_ref().map_or(crate::util::Encoding::Utf8, |r| r.1);
         let old = read.map(|r| r.0);
         // Over a file that exists, a line standing for text left out replaces that text.
         if let Some((n, line)) = old.as_deref().and_then(|o| super::omission::added_placeholder(o, content)) {
@@ -69,13 +69,12 @@ impl Tool for Write {
         // and blame with it.
         let crlf = old.as_deref().is_some_and(|o| o.contains("\r\n")) && !content.contains("\r\n");
         let body = if crlf { content.replace('\n', "\r\n") } else { content.to_string() };
-        let bytes = if latin1 {
-            match crate::util::latin1_bytes(&body) {
-                Ok(b) => b,
-                Err(e) => return ToolOutput::error(e),
-            }
-        } else {
-            body.into_bytes()
+        // A byte order mark is invisible in what the model read, so its body lacks it.
+        let bom = old.as_deref().is_some_and(|o| o.starts_with('\u{feff}')) && !body.starts_with('\u{feff}');
+        let body = if bom { format!("\u{feff}{body}") } else { body };
+        let bytes = match crate::util::encode_text(&body, encoding) {
+            Ok(b) => b,
+            Err(e) => return ToolOutput::error(e),
         };
         if let Err(e) = std::fs::write(&path, bytes) {
             return ToolOutput::error(format!("Could not write {}: {e}", path.display()));

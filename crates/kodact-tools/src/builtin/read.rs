@@ -259,6 +259,13 @@ impl Tool for Read {
             Ok(b) => b,
             Err(e) => return ToolOutput::error(e.to_string()),
         };
+        if bytes.starts_with(&[0xFF, 0xFE]) || bytes.starts_with(&[0xFE, 0xFF]) {
+            return ToolOutput::error(format!(
+                "This file is UTF-16 text, which Read and Edit don't take. To read it: \
+                 iconv -f UTF-16 -t UTF-8 '{}'",
+                path.display()
+            ));
+        }
         if bytes.iter().take(8000).any(|&b| b == 0) {
             return ToolOutput::error("This file appears to be binary and cannot be read as text.");
         }
@@ -283,12 +290,14 @@ impl Tool for Read {
             }
             ctx.files.record_view(&path, key_offset, limit, hash, &ctx.tool_use_id);
         }
-        // Not UTF-8 and no NUL: a legacy 8-bit file, read as Latin-1 so `é` is `é`, not `�`
-        // (Edit writes it back in the same encoding).
+        // Not all UTF-8: a legacy 8-bit file, or UTF-8 with stray bytes (shown as `\u{fffd}`).
+        // Edit writes either back in its own encoding.
         let text: std::borrow::Cow<str> = match std::str::from_utf8(&bytes) {
             Ok(s) => s.into(),
-            Err(_) if !bytes.contains(&0) => bytes.iter().map(|&b| b as char).collect::<String>().into(),
-            Err(_) => String::from_utf8_lossy(&bytes),
+            Err(_) => match crate::util::decode_text(bytes.clone()) {
+                Some((t, crate::util::Encoding::Latin1)) => t.into(),
+                _ => String::from_utf8_lossy(&bytes),
+            },
         };
         if text.is_empty() {
             return ToolOutput::text(
