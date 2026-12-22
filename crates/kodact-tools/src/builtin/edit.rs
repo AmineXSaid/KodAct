@@ -271,7 +271,7 @@ pub fn proposed_text(tool: &str, input: &Value, project_dir: &Path) -> Result<(S
     let path = expand_path(str_arg(input, "file_path"), project_dir);
     let before = match std::fs::metadata(&path) {
         Ok(m) if m.len() > PREVIEW_MAX_BYTES => return Err(format!("{} is too large to preview", path.display())),
-        Ok(_) => std::fs::read_to_string(&path).map_err(|e| e.to_string())?,
+        Ok(_) => crate::util::read_text(&path).map(|t| t.0).ok_or_else(|| format!("{} is not text", path.display()))?,
         // A file not there yet starts empty, as the tools treat it.
         Err(_) => String::new(),
     };
@@ -327,7 +327,10 @@ fn write_result(ctx: &ToolContext, path: &std::path::Path, old: &str, new: &str)
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
     }
-    std::fs::write(path, new).map_err(|e| format!("Could not write {}: {e}", path.display()))?;
+    // A Latin-1 file stays Latin-1: written as UTF-8, every é already in it would change.
+    let latin1 = std::fs::read(path).is_ok_and(|b| std::str::from_utf8(&b).is_err());
+    let bytes = if latin1 { crate::util::latin1_bytes(new)? } else { new.as_bytes().to_vec() };
+    std::fs::write(path, bytes).map_err(|e| format!("Could not write {}: {e}", path.display()))?;
     ctx.files.record_write(path);
     Ok(patch_hunks(old, new))
 }
@@ -367,7 +370,7 @@ fn known_edits(edits: &[Value], path: &std::path::Path, ctx: &ToolContext) -> bo
     if !ctx.working_dirs.read().unwrap().iter().any(|d| path.starts_with(d)) {
         return false;
     }
-    let Ok(content) = std::fs::read_to_string(path) else { return false };
+    let Some((content, _)) = crate::util::read_text(path) else { return false };
     let content = content.replace("\r\n", "\n");
     edits.iter().all(|e| {
         let old = str_arg(e, "old_string").replace("\r\n", "\n");
@@ -524,7 +527,7 @@ impl Tool for Edit {
         let path = expand_path(str_arg(&input, "file_path"), &ctx.project_dir);
         let (old_s, new_s) = (str_arg(&input, "old_string"), str_arg(&input, "new_string"));
         let all = input.get("replace_all").and_then(Value::as_bool).unwrap_or(false);
-        let content = std::fs::read_to_string(&path).unwrap_or_default();
+        let content = crate::util::read_text(&path).map(|t| t.0).unwrap_or_default();
         // Files may use CRLF; match against normalised text and keep the style.
         let crlf = content.contains("\r\n");
         let norm = if crlf { content.replace("\r\n", "\n") } else { content.clone() };
@@ -642,7 +645,7 @@ impl Tool for MultiEdit {
 
     async fn call(&self, input: Value, ctx: &ToolContext) -> ToolOutput {
         let path = expand_path(str_arg(&input, "file_path"), &ctx.project_dir);
-        let original = std::fs::read_to_string(&path).unwrap_or_default();
+        let original = crate::util::read_text(&path).map(|t| t.0).unwrap_or_default();
         // As in Edit: match against LF text and keep the file's CRLF.
         let crlf = original.contains("\r\n");
         let lf = |s: &str| s.replace("\r\n", "\n");

@@ -262,7 +262,13 @@ impl Tool for Read {
             }
             ctx.files.record_view(&path, key_offset, limit, hash, &ctx.tool_use_id);
         }
-        let text = String::from_utf8_lossy(&bytes);
+        // Not UTF-8 and no NUL: a legacy 8-bit file, read as Latin-1 so `é` is `é`, not `�`
+        // (Edit writes it back in the same encoding).
+        let text: std::borrow::Cow<str> = match std::str::from_utf8(&bytes) {
+            Ok(s) => s.into(),
+            Err(_) if !bytes.contains(&0) => bytes.iter().map(|&b| b as char).collect::<String>().into(),
+            Err(_) => String::from_utf8_lossy(&bytes),
+        };
         if text.is_empty() {
             return ToolOutput::text(
                 "<system-reminder>Warning: the file exists but its contents are empty.</system-reminder>",

@@ -249,3 +249,33 @@ pub fn number_lines(lines: &[&str], first: usize) -> String {
     }
     out
 }
+
+/// A text file's characters: UTF-8 when its bytes are, and Latin-1 (each byte one character)
+/// otherwise, which reads any legacy 8-bit file without losing a byte. `None` for a file that
+/// can't be read or holds a NUL (binary).
+pub fn read_text(path: &Path) -> Option<(String, bool)> {
+    let bytes = std::fs::read(path).ok()?;
+    match String::from_utf8(bytes) {
+        Ok(s) => Some((s, false)),
+        Err(e) => {
+            let bytes = e.into_bytes();
+            (!bytes.contains(&0)).then(|| (bytes.iter().map(|&b| b as char).collect(), true))
+        }
+    }
+}
+
+/// `text` as the bytes a file in Latin-1 holds; an error naming the first character Latin-1
+/// has no byte for.
+pub fn latin1_bytes(text: &str) -> Result<Vec<u8>, String> {
+    text.chars()
+        .map(|c| {
+            u8::try_from(u32::from(c)).map_err(|_| {
+                format!(
+                    "The file is Latin-1 encoded and has no byte for {c:?} (U+{:04X}); the file was left \
+                     unchanged. Use only characters Latin-1 has, or convert the file to UTF-8 first.",
+                    u32::from(c)
+                )
+            })
+        })
+        .collect()
+}

@@ -92,6 +92,32 @@ async fn grep_of_an_invalid_regex_says_how_to_search_the_text() {
     assert!(found.text_content().contains("a.py:1:def foo(x):"), "{}", found.text_content());
 }
 
+/// A legacy Latin-1 file reads as its characters (`café`, not `caf�`), an edit to it applies,
+/// and the file keeps its encoding: its other bytes are unchanged. A character Latin-1 has no
+/// byte for is refused, the file left as it was.
+#[tokio::test]
+async fn a_latin1_file_is_read_and_edited_in_its_encoding() {
+    let d = tempfile::tempdir().unwrap();
+    let c = ctx(d.path());
+    let f = d.path().join("legacy.txt").display().to_string();
+    std::fs::write(&f, b"name: caf\xe9\nprice: 3\n").unwrap();
+    let out = Read.call(json!({"file_path": f}), &c).await.text_content();
+    assert!(out.contains("name: café"), "{out}");
+    let edit = json!({"file_path": f, "old_string": "price: 3", "new_string": "price: 4 \u{20ac}"});
+    Edit::default().validate(&edit, &c).unwrap();
+    let out = Edit::default().call(edit, &c).await;
+    assert!(
+        out.is_error && out.text_content().contains("Latin-1 encoded and has no byte for '€'"),
+        "{}",
+        out.text_content()
+    );
+    assert_eq!(std::fs::read(&f).unwrap(), b"name: caf\xe9\nprice: 3\n");
+    let edit = json!({"file_path": f, "old_string": "price: 3", "new_string": "price: 4 \u{e0} la carte"});
+    let out = Edit::default().call(edit, &c).await;
+    assert!(!out.is_error, "{}", out.text_content());
+    assert_eq!(std::fs::read(&f).unwrap(), b"name: caf\xe9\nprice: 4 \xe0 la carte\n");
+}
+
 #[tokio::test]
 async fn bash_reports_exit_code_and_stderr() {
     let d = tempfile::tempdir().unwrap();
