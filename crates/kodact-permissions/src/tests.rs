@@ -630,3 +630,20 @@ fn substitutions_are_found_outside_single_quotes() {
     assert!(substitutions("echo '$(not run)' and '`nor this`'").is_empty());
     assert!(substitutions("npm test -- --grep 'a(b)'").is_empty());
 }
+
+#[test]
+fn heredoc_bodies_stay_with_the_command_that_opens_them() {
+    use crate::shell::split_compound;
+    // Split by lines, a body read as commands of its own.
+    assert_eq!(
+        split_compound("cat > a.txt <<'EOF'\nline one\nEOF\nwc -l a.txt"),
+        ["cat > a.txt <<'EOF'\nline one\nEOF", "wc -l a.txt"]
+    );
+    // A pipe after the heredoc: the body goes with `cat`, which opened it.
+    assert_eq!(
+        split_compound("cat <<-END | grep x\n\tx here\n\tEND\necho after"),
+        ["cat <<-END\n\tx here\n\tEND", "grep x", "echo after"]
+    );
+    assert_eq!(split_compound("grep x <<< \"a b\"; echo y"), ["grep x <<< \"a b\"", "echo y"]);
+    assert_eq!(split_compound("echo $((1<<2)); echo z"), ["echo $((1<<2))", "echo z"]);
+}

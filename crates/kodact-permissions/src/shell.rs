@@ -29,7 +29,65 @@ pub fn split_with_separators(cmd: &str) -> Vec<(String, Separator)> {
     let mut cur = String::new();
     let mut chars = cmd.chars().peekable();
     let (mut single, mut double, mut paren, mut tick) = (false, false, 0i32, false);
+    // Heredocs opened on this line, `(delimiter, <<- strips tabs, index of the command in out)`:
+    // their bodies, up to the delimiter's line, belong to that command. Split by lines, a
+    // body's text read as commands of their own ("Bash(line one *)", "Bash(EOF *)").
+    let mut heredocs: Vec<(String, bool, Option<usize>)> = vec![];
     while let Some(c) = chars.next() {
+        let quoted = single || double || tick || paren > 0;
+        if !quoted && c == '<' && chars.peek() == Some(&'<') {
+            chars.next();
+            cur.push_str("<<");
+            if chars.peek() == Some(&'<') {
+                continue; // `<<<` is a here-string, on its line.
+            }
+            let dash = chars.peek() == Some(&'-');
+            if dash {
+                cur.push(chars.next().unwrap_or('-'));
+            }
+            while let Some(&n) = chars.peek().filter(|n| **n == ' ' || **n == '\t') {
+                cur.push(n);
+                chars.next();
+            }
+            let mut word = String::new();
+            while let Some(&n) = chars.peek() {
+                if n.is_whitespace() || ";|&<>()".contains(n) {
+                    break;
+                }
+                word.push(n);
+                cur.push(n);
+                chars.next();
+            }
+            let delim: String = word.chars().filter(|c| !matches!(c, '\'' | '"' | '\\')).collect();
+            if !delim.is_empty() {
+                heredocs.push((delim, dash, None));
+            }
+            continue;
+        }
+        if !quoted && c == '\n' && !heredocs.is_empty() {
+            if !cur.trim().is_empty() {
+                out.push((cur.trim().to_string(), Separator::Seq));
+            }
+            cur.clear();
+            let last = out.len().saturating_sub(1);
+            for (delim, dash, owner) in std::mem::take(&mut heredocs) {
+                let mut body = String::new();
+                loop {
+                    let line: String = chars.by_ref().take_while(|&n| n != '\n').collect();
+                    let ended = chars.peek().is_none();
+                    body.push('\n');
+                    body.push_str(&line);
+                    let text = if dash { line.trim_start_matches('\t') } else { line.as_str() };
+                    if text == delim || ended {
+                        break;
+                    }
+                }
+                if let Some((part, _)) = out.get_mut(owner.unwrap_or(last)) {
+                    part.push_str(&body);
+                }
+            }
+            continue;
+        }
         match c {
             '\\' if !single => {
                 cur.push(c);
@@ -65,6 +123,9 @@ pub fn split_with_separators(cmd: &str) -> Vec<(String, Separator)> {
             };
             if !cur.trim().is_empty() {
                 out.push((cur.trim().to_string(), sep));
+                for h in heredocs.iter_mut().filter(|h| h.2.is_none()) {
+                    h.2 = Some(out.len() - 1);
+                }
             }
             cur.clear();
             continue;

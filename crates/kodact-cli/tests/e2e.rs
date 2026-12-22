@@ -2922,3 +2922,27 @@ async fn a_stop_hook_that_never_lets_go_is_stopped_when_nothing_happens() {
     let rounds = std::fs::read_to_string(e.cwd.join("rounds.txt")).unwrap();
     assert_eq!(rounds.lines().count(), 5, "{err}");
 }
+
+/// A heredoc's body is the text of the command that opens it, not commands of its own: allowed
+/// `cat` and `wc` run a command writing a file with one, and a deny rule still sees a
+/// substitution inside an unquoted body.
+#[tokio::test]
+async fn a_heredoc_body_is_part_of_its_command() {
+    let e = env();
+    let cmd = "cat > notes.txt <<'EOF'\nline one\nline two\nEOF\nwc -l notes.txt";
+    let api = MockApi::start(vec![MockTurn::tool("Bash", json!({"command": cmd})), MockTurn::text("done")]).await;
+    let (code, _, err) =
+        run(&e, &api, &["-p", "make notes", "--allowedTools", "Bash(cat:*)", "Bash(wc:*)"], None).await;
+    assert_eq!(code, 0, "{err}");
+    assert_eq!(std::fs::read_to_string(e.cwd.join("notes.txt")).unwrap(), "line one\nline two\n");
+    let told = api.requests().last().unwrap()["messages"].to_string();
+    assert!(told.contains("2 notes.txt"), "{told}");
+
+    std::fs::write(e.cwd.join("keep.txt"), "keep").unwrap();
+    let cmd = "cat <<EOF\n$(rm -f keep.txt)\nEOF";
+    let api = MockApi::start(vec![MockTurn::tool("Bash", json!({"command": cmd})), MockTurn::text("done")]).await;
+    std::fs::create_dir_all(e.cwd.join(".kodact")).unwrap();
+    std::fs::write(e.cwd.join(".kodact/settings.json"), r#"{"permissions": {"deny": ["Bash(rm *)"]}}"#).unwrap();
+    let (_, _, err) = run(&e, &api, &["-p", "show", "--permission-mode", "bypassPermissions"], None).await;
+    assert!(e.cwd.join("keep.txt").exists(), "a denied rm ran inside a heredoc: {err}");
+}

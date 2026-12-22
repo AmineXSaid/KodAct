@@ -118,6 +118,7 @@ known to help until it is measured.
 | Escape sequences skipped whole in the TUI and in -p to a terminal | None for scores (display only; the model gets the same output) | Not a harness change |
 | Stop-hook loop guard (3 idle send-backs) | `kodact-eval run --tasks stop-hook-loop` before/after: pass rate, requests, cost | No API key here; live runs are left to the user |
 | ExitPlanMode refused out of plan mode | None for scores (the mode stays as chosen) | Not a harness change |
+| Heredoc bodies kept with their command for permission rules | `kodact-eval run` on tasks run with --allowedTools: denials per task | No API key here; live runs are left to the user |
 
 ## Done
 
