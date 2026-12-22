@@ -3317,3 +3317,14 @@ async fn accept_edits_asks_before_settings_hooks_and_a_redirect_home() {
     assert_eq!(std::fs::read_to_string(e.cwd.join("copy.txt")).unwrap(), "x", "ordinary edits still run: {err}");
     assert_eq!(std::fs::read_to_string(e.cwd.join("said.txt")).unwrap(), "hi", "a redirect in the project runs");
 }
+
+/// A Windows host's pipe starts with a byte order mark: the first message is still read.
+#[tokio::test]
+async fn a_byte_order_mark_does_not_swallow_the_first_message() {
+    let e = env();
+    let api = MockApi::start(vec![MockTurn::text("heard you")]).await;
+    let line = json!({"type": "user", "message": {"role": "user", "content": "hello"}});
+    let args = ["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose"];
+    let (_, out, err) = run(&e, &api, &args, Some(&format!("\u{feff}{line}\n"))).await;
+    assert!(out.contains("heard you"), "{out} {err}");
+}

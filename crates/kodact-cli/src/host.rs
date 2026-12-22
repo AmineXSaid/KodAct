@@ -612,10 +612,12 @@ fn control_result(r: Result<Vec<Result<Outcome, String>>, String>) -> Result<(),
 pub async fn read_stdin(ctx: Arc<ControlContext>, tx: mpsc::UnboundedSender<Input>) {
     let mut lines = tokio::io::BufReader::new(tokio::io::stdin()).lines();
     while let Ok(Some(line)) = lines.next_line().await {
+        // A Windows host's pipe may start with a byte order mark: it is no part of the message.
+        let line = line.trim_start_matches('\u{feff}');
         if line.trim().is_empty() {
             continue;
         }
-        let msg: SdkMessage = match serde_json::from_str(&line) {
+        let msg: SdkMessage = match serde_json::from_str(line) {
             Ok(m) => m,
             Err(e) => {
                 eprintln!("kodact: ignoring invalid input line ({e}): {}", line.chars().take(200).collect::<String>());
