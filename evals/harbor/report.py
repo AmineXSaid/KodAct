@@ -869,9 +869,11 @@ class Job:
             )
         checks = Counter(c.get("verdict") or "?" for t in self.trials for c in getattr(t, "finish_checks", []))
         if checks:
-            # `unclear` (no verdict could be read, a reply its cap cut off among them) and `error`
-            # judged nothing: the claim then stood unchecked.
-            unjudged = checks["unclear"] + checks["error"]
+            # `timeout` (no verdict inside the check's time box), `unclear` (none could be read, a
+            # reply its cap cut off among them) and `error` judged nothing: the claim then stood
+            # unchecked. `timeout` was left out of this count until 2026-12-23, so a run whose
+            # checks all timed out read as "0 of them judged nothing".
+            unjudged = checks["timeout"] + checks["unclear"] + checks["error"]
             out.append(
                 f"- finish checks: {sum(checks.values())}, {unjudged} of them judged nothing: "
                 + ", ".join(f"{k} ×{v}" for k, v in checks.most_common())

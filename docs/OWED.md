@@ -13,6 +13,9 @@ known to help until it is measured.
   report it came from. A change measured as no better is reverted or switched
   off by default, and its row says which.
 - Keep the oldest rows first: they are the first to run.
+- `evals/owed-check.sh` runs a row's before/after on your own endpoint: `tasks`
+  for the eval tasks, `harbor` for the A/B against the commit before the change,
+  `numbers` to read a finished job's figures (`evals/owed_numbers.py`).
 
 ## Owed
 
