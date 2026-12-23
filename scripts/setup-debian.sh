@@ -433,6 +433,16 @@ step_harbor() {
   else
     fail "uv tool install harbor==$HARBOR_VERSION failed (see above)"
   fi
+  # The network guard of Harbor runs (evals/harbor/guard.sh) is mitmproxy's mitmdump.
+  if command -v mitmdump >/dev/null 2>&1; then
+    ok "mitmdump at $(command -v mitmdump), kept"
+  elif $CHECK; then
+    todo "mitmproxy is not installed (the network guard of Harbor runs needs it)"
+  elif run_logged uv tool install --python 3.12 mitmproxy; then
+    ok "installed mitmproxy (the network guard of Harbor runs)"
+  else
+    fail "uv tool install mitmproxy failed (see above); KODACT_HARBOR_GUARD=off runs without the guard"
+  fi
 }
 
 # --- Docker ---------------------------------------------------------------------------------

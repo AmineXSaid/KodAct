@@ -351,6 +351,33 @@ def hf_env() -> dict[str, str]:
     return env
 
 
+# The variables that point each tool's own certificate list at the kept bundle: verifier-ca.sh
+# gives the tests the same ones.
+CA_VARS = ("SSL_CERT_FILE", "REQUESTS_CA_BUNDLE", "CURL_CA_BUNDLE", "PIP_CERT", "GIT_SSL_CAINFO", "NODE_EXTRA_CA_CERTS")
+
+
+def guard_env() -> dict[str, str]:
+    """With KODACT_HARBOR_GUARD_PROXY (guard.sh): the agent's HTTP and HTTPS go through the network
+    guard, which refuses the benchmark's own task files (canary_guard.py), and its tools trust the
+    guard's CA through the kept bundle (in it since install(): guard.sh adds the CA to
+    KODACT_HARBOR_CA_BUNDLE). The model endpoint is reached directly. Empty otherwise.
+    """
+    proxy = os.environ.get("KODACT_HARBOR_GUARD_PROXY", "").strip()
+    if not proxy:
+        return {}
+    url = container_url(proxy)
+    direct = ["localhost", "127.0.0.1", "::1"]
+    for var in ("KODACT_OPENAI_BASE_URL", "KODACT_BASE_URL"):
+        host = urlparse(container_url(os.environ.get(var, ""))).hostname if os.environ.get(var) else None
+        if host and host not in direct:
+            direct.append(host)
+    env = {var: url for var in ("HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy")}
+    env.update({var: ",".join(direct) for var in ("NO_PROXY", "no_proxy")})
+    env.update({var: KEPT_CA for var in CA_VARS})
+    env["UV_NATIVE_TLS"] = "1"
+    return env
+
+
 def pinned_hosts() -> list[tuple[str, str]]:
     """(ip, name) for the endpoint's host and KODACT_HARBOR_HOSTS, as this machine resolves them.
 
@@ -412,7 +439,7 @@ def container_url(url: str) -> str:
     return parts._replace(netloc=netloc).geturl()
 
 
-SECRET = ("KEY", "TOKEN", "SECRET", "PASSWORD")
+SECRET = ("KEY", "TOKEN", "SECRET", "PASSWORD", "PROXY")
 
 
 def record_run(task_var: str, meta: dict) -> str:
@@ -504,6 +531,7 @@ class KodAct(BaseInstalledAgent):
         env["KODACT_TASK"] = instruction
         env.update(pip_cache_env())
         env.update(hf_env())
+        env.update(guard_env())
         flags = ["--dangerously-skip-permissions", "--output-format", "stream-json", "--verbose"]
         if os.environ.get("KODACT_HARBOR_AUTONOMOUS", "1").strip().lower() not in ("0", "false", "no", "off"):
             flags.append("--autonomous")

@@ -591,3 +591,14 @@ def test_a_canary_file_the_task_ships_in_its_container_is_no_leak(tmp_path):
     assert job.trials[0].verdict == "passed"
     assert job.trials[0].contamination == []
     assert job.score() == (1, 1)
+
+
+def test_the_report_lists_what_the_network_guard_refused(tmp_path):
+    job = make_job(tmp_path, [("raman-fitting", 0.0, 300, [])])
+    url = "https://raw.githubusercontent.com/someone/mirror/main/raman-fitting/solution/solve.sh"
+    lines = [{"time": "2026-12-23T10:00:00", "client": "172.17.0.3", "url": url}] * 2
+    (job.path / "guard-refused.jsonl").write_text("\n".join(json.dumps(x) for x in lines) + "\n")
+    text = report.Job(job.path).report()
+    assert "## Network guard" in text and "refused 2 responses" in text and f"- {url} ×2" in text
+    assert '"guard_refused": 2' in text
+    assert "## Network guard" not in make_job(tmp_path / "b", [("fix-git", 1.0, 60, [])]).report()
