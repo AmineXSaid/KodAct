@@ -24,6 +24,7 @@ use tokio::process::Command;
 use tokio_util::sync::CancellationToken;
 
 pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(60);
+const MAX_TIMEOUT: Duration = Duration::from_secs(30 * 24 * 3600);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum HookEvent {
@@ -113,6 +114,42 @@ pub struct HookCommand {
     /// A hook the SDK host registered (`initialize` `hooks`): the host runs it when KodAct
     /// sends `hook_callback` with this id. `command` only names it then.
     pub callback: Option<String>,
+    /// The plugin it comes with.
+    pub plugin: Option<HookPlugin>,
+}
+
+/// What a plugin's hook is told about its plugin, in its environment.
+#[derive(Debug, Clone, PartialEq)]
+pub struct HookPlugin {
+    pub name: String,
+    pub root: PathBuf,
+    pub data: PathBuf,
+}
+
+impl HookCommand {
+    /// The hook as an error names it: the start of its command, and its plugin.
+    fn label(&self) -> String {
+        let line = self.command.lines().next().unwrap_or_default();
+        let mut s: String = line.chars().take(80).collect();
+        if s.len() < self.command.len() {
+            s.push('…');
+        }
+        match &self.plugin {
+            Some(p) => format!("`{s}` of plugin {}", p.name),
+            None => format!("`{s}`"),
+        }
+    }
+}
+
+/// A hook's `timeout` in seconds. Out of range (it ended the program at start) or not a number: the
+/// default, and what is wrong with it.
+fn timeout_of(v: &Value) -> (Duration, Option<String>) {
+    let Some(t) = v.get("timeout").filter(|t| !t.is_null()) else { return (DEFAULT_TIMEOUT, None) };
+    let secs = t.as_f64().or_else(|| t.as_str()?.trim().parse().ok()).filter(|s| *s > 0.0);
+    match secs.and_then(|s| Duration::try_from_secs_f64(s).ok()).filter(|d| !d.is_zero() && *d <= MAX_TIMEOUT) {
+        Some(d) => (d, None),
+        None => (DEFAULT_TIMEOUT, Some(format!("timeout {t} is not a number of seconds; 60 is used"))),
+    }
 }
 
 /// An HTTP hook: the event's JSON is POSTed to `url`, and a 2xx answer's body is read like a
@@ -172,13 +209,23 @@ impl Matcher {
 
 /// A matcher pattern against the event's value: none, empty or `*` match everything;
 /// otherwise the exact value or an anchored regex.
-fn pattern_matches(pattern: Option<&str>, value: Option<&str>) -> bool {
+pub fn pattern_matches(pattern: Option<&str>, value: Option<&str>) -> bool {
     let Some(p) = pattern.filter(|p| !p.is_empty() && *p != "*") else { return true };
     let Some(v) = value else { return false };
     if p == v {
         return true;
     }
     regex::Regex::new(&format!("^(?:{p})$")).map(|r| r.is_match(v)).unwrap_or(false)
+}
+
+/// Why a matcher can't be read, if it can't.
+pub fn pattern_error(pattern: &str) -> Option<String> {
+    if pattern == "*" {
+        return None;
+    }
+    let e = regex::Regex::new(&format!("^(?:{pattern})$")).err()?;
+    let why = e.to_string().lines().last().unwrap_or_default().trim_start_matches("error: ").to_string();
+    Some(format!("the matcher {pattern:?} is not a valid pattern ({why})"))
 }
 
 /// Parsed `hooks` settings.
@@ -198,22 +245,54 @@ impl HooksConfig {
                 errors.push(format!("unknown hook event {name}"));
                 continue;
             };
-            for m in list.as_array().into_iter().flatten() {
-                let hooks: Vec<HookCommand> = m
-                    .get("hooks")
-                    .and_then(Value::as_array)
-                    .into_iter()
-                    .flatten()
+            // A hook written in another shape was dropped without a word, and what it guards ran.
+            let Some(list) = list.as_array() else {
+                errors.push(format!(
+                    "{name} must be a list: [{{\"matcher\": \"…\", \"hooks\": [{{…}}]}}]. Its hooks don't run"
+                ));
+                continue;
+            };
+            for m in list {
+                let Some(entries) = m.get("hooks").and_then(Value::as_array) else {
+                    errors.push(format!(
+                        "{name}: an entry has no \"hooks\" list, so nothing of it runs. Write \
+                         {{\"matcher\": \"…\", \"hooks\": [{{\"type\": \"command\", \"command\": \"…\"}}]}}"
+                    ));
+                    continue;
+                };
+                let pattern = match m.get("matcher") {
+                    None | Some(Value::Null) => None,
+                    Some(Value::String(p)) => Some(p.clone()),
+                    // `["Edit", "Write"]`
+                    Some(Value::Array(a)) if !a.is_empty() && a.iter().all(Value::is_string) => {
+                        Some(a.iter().filter_map(Value::as_str).collect::<Vec<_>>().join("|"))
+                    }
+                    Some(other) => {
+                        errors.push(format!("{name}: the matcher {other} is not a string, so its hook doesn't run"));
+                        continue;
+                    }
+                };
+                if let Some(e) = pattern.as_deref().and_then(pattern_error) {
+                    errors.push(format!("{name}: {e}, so its hook doesn't run"));
+                }
+                let hooks: Vec<HookCommand> = entries
+                    .iter()
                     .filter_map(|h| {
-                        let timeout = h
-                            .get("timeout")
-                            .and_then(Value::as_f64)
-                            .map(Duration::from_secs_f64)
-                            .unwrap_or(DEFAULT_TIMEOUT);
+                        let (timeout, wrong) = timeout_of(h);
+                        errors.extend(wrong.map(|w| format!("{name}: {w}")));
                         match h.get("type").and_then(Value::as_str).unwrap_or("command") {
                             "command" => {
-                                let command = h.get("command").and_then(Value::as_str)?.to_string();
-                                Some(HookCommand { command, timeout, http: None, callback: None })
+                                let Some(command) = h.get("command").and_then(Value::as_str) else {
+                                    errors.push(format!("{name}: a hook has no \"command\", so it doesn't run"));
+                                    return None;
+                                };
+                                Some(HookCommand {
+                                    command: command.to_string(),
+                                    timeout,
+                                    http: None,
+                                    callback: None,
+                                    plugin: None,
+                                })
                             }
                             "http" => {
                                 let Some(url) = h.get("url").and_then(Value::as_str) else {
@@ -240,6 +319,7 @@ impl HooksConfig {
                                     timeout,
                                     http: Some(http),
                                     callback: None,
+                                    plugin: None,
                                 })
                             }
                             other => {
@@ -252,7 +332,6 @@ impl HooksConfig {
                 if hooks.is_empty() {
                     continue;
                 }
-                let pattern = m.get("matcher").and_then(Value::as_str).map(str::to_string);
                 cfg.events.entry(event).or_default().push(Matcher { pattern, hooks });
             }
         }
@@ -265,6 +344,14 @@ impl HooksConfig {
 
     pub fn has(&self, event: HookEvent) -> bool {
         self.events.get(&event).map(|v| !v.is_empty()).unwrap_or(false)
+    }
+
+    /// Mark every hook as `plugin`'s.
+    pub fn of_plugin(mut self, plugin: &HookPlugin) -> Self {
+        for h in self.events.values_mut().flatten().flat_map(|m| m.hooks.iter_mut()) {
+            h.plugin = Some(plugin.clone());
+        }
+        self
     }
 
     /// Add `other`'s matchers after this config's own.
@@ -293,6 +380,9 @@ pub struct HookOutcome {
     pub ran: usize,
 }
 
+/// The keys that make a JSON object a hook's answer.
+const ANSWERS: [&str; 4] = ["decision", "hookSpecificOutput", "permissionDecision", "continue"];
+
 fn rank(decision: &str) -> u8 {
     match decision {
         "deny" => 3,
@@ -303,43 +393,66 @@ fn rank(decision: &str) -> u8 {
 }
 
 impl HookOutcome {
-    fn absorb(&mut self, event: HookEvent, code: Option<i32>, stdout: &str, stderr: &str, command: &str) {
+    fn absorb(&mut self, event: HookEvent, code: Option<i32>, stdout: &str, stderr: &str, hook: &HookCommand) {
         self.ran += 1;
+        let trimmed = stdout.trim();
         match code {
             Some(0) => {
-                let trimmed = stdout.trim();
                 match serde_json::from_str::<Value>(trimmed) {
-                    Ok(Value::Object(o)) => self.absorb_json(event, &Value::Object(o)),
+                    Ok(Value::Object(o)) => self.absorb_json(event, &Value::Object(o), hook),
                     // Meant as a decision and unreadable: said, or a hook that blocks calls would
                     // stop blocking them with nobody the wiser.
-                    Err(e) if trimmed.starts_with('{') && !event.stdout_is_context() => self.user_messages.push(
-                        format!("{} hook ignored: its output is not valid JSON ({e}): {command}", event.as_str()),
-                    ),
+                    Err(e) if trimmed.starts_with('{') && !event.stdout_is_context() => {
+                        self.user_messages.push(format!(
+                            "{} hook ignored: its output is not valid JSON ({e}): {}",
+                            event.as_str(),
+                            hook.label()
+                        ))
+                    }
                     _ if event.stdout_is_context() && !trimmed.is_empty() => {
                         self.additional_context.push(trimmed.to_string())
                     }
-                    _ => {}
+                    // A decision after a line of progress ("checking…") is a decision.
+                    _ => {
+                        let last = trimmed.lines().last().and_then(|l| serde_json::from_str::<Value>(l).ok());
+                        if let Some(v) = last.filter(|v| ANSWERS.iter().any(|k| v.get(k).is_some())) {
+                            self.absorb_json(event, &v, hook);
+                        }
+                    }
                 }
             }
             Some(2) => {
-                let msg = if stderr.trim().is_empty() {
-                    format!("blocked by hook: {command}")
-                } else {
-                    stderr.trim().to_string()
-                };
-                self.blocked = Some(match self.blocked.take() {
-                    Some(prev) => format!("{prev}\n{msg}"),
-                    None => msg,
+                let said = serde_json::from_str::<Value>(trimmed).ok();
+                let reason = said.as_ref().and_then(|v| v.get("reason")).and_then(Value::as_str).unwrap_or(trimmed);
+                self.block(match (stderr.trim(), reason) {
+                    ("", "") => format!("blocked by hook: {}", hook.label()),
+                    ("", r) => r.to_string(),
+                    (e, _) => e.to_string(),
                 });
             }
             other => {
-                let code = other.map(|c| c.to_string()).unwrap_or_else(|| "signal".into());
-                self.user_messages.push(format!("{} hook error (exit {code}): {}", event.as_str(), stderr.trim()));
+                let code = other.map(|c| format!("exit {c}")).unwrap_or_else(|| "stopped by a signal".into());
+                let said = if stderr.trim().is_empty() { "it said nothing" } else { stderr.trim() };
+                self.user_messages.push(format!("{} hook error ({code}) in {}: {said}", event.as_str(), hook.label()));
             }
         }
     }
 
-    fn absorb_json(&mut self, event: HookEvent, v: &Value) {
+    /// Keep the strictest of the hooks' decisions.
+    fn permit(&mut self, decision: &str, reason: &str) {
+        if self.permission.as_ref().is_none_or(|(p, _)| rank(decision) > rank(p)) {
+            self.permission = Some((decision.to_string(), reason.to_string()));
+        }
+    }
+
+    fn block(&mut self, reason: String) {
+        self.blocked = Some(match self.blocked.take() {
+            Some(prev) => format!("{prev}\n{reason}"),
+            None => reason,
+        });
+    }
+
+    fn absorb_json(&mut self, event: HookEvent, v: &Value, hook: &HookCommand) {
         if v.get("continue").and_then(Value::as_bool) == Some(false) {
             self.stop = Some(v.get("stopReason").and_then(Value::as_str).unwrap_or("stopped by hook").to_string());
         }
@@ -349,19 +462,29 @@ impl HookOutcome {
         if let Some(m) = v.get("systemMessage").and_then(Value::as_str) {
             self.user_messages.push(m.to_string());
         }
-        if v.get("decision").and_then(Value::as_str) == Some("block") {
-            let reason = v.get("reason").and_then(Value::as_str).unwrap_or("blocked by hook").to_string();
-            self.blocked = Some(match self.blocked.take() {
-                Some(prev) => format!("{prev}\n{reason}"),
-                None => reason,
-            });
+        let unknown = |key: &str, d: &str, known: &str| {
+            format!("{} hook {}: {key} {d:?} is unknown and was ignored; use {known}", event.as_str(), hook.label())
+        };
+        if let Some(d) = v.get("decision").and_then(Value::as_str) {
+            let reason = v.get("reason").and_then(Value::as_str);
+            match d.to_ascii_lowercase().as_str() {
+                "block" | "deny" => self.block(reason.unwrap_or("blocked by hook").to_string()),
+                "approve" | "allow" if event == HookEvent::PreToolUse => self.permit("allow", reason.unwrap_or("")),
+                "approve" | "allow" => {}
+                _ => self.user_messages.push(unknown("decision", d, "\"block\"")),
+            }
         }
-        let Some(hso) = v.get("hookSpecificOutput") else { return };
+        // `permissionDecision` at the top, where the older `decision` goes, is the same answer.
+        let top = v.get("permissionDecision").is_some().then_some(v);
+        let Some(hso) = v.get("hookSpecificOutput").or(top) else { return };
         if event == HookEvent::PreToolUse {
             if let Some(d) = hso.get("permissionDecision").and_then(Value::as_str) {
-                let reason = hso.get("permissionDecisionReason").and_then(Value::as_str).unwrap_or("").to_string();
-                if self.permission.as_ref().map(|(p, _)| rank(d) > rank(p)).unwrap_or(true) {
-                    self.permission = Some((d.to_string(), reason));
+                let reason = hso.get("permissionDecisionReason").and_then(Value::as_str).unwrap_or("");
+                match d.to_ascii_lowercase().as_str() {
+                    "deny" | "block" => self.permit("deny", reason),
+                    "allow" | "approve" => self.permit("allow", reason),
+                    "ask" => self.permit("ask", reason),
+                    _ => self.user_messages.push(unknown("permissionDecision", d, "\"allow\", \"deny\" or \"ask\"")),
                 }
             }
             if let Some(u) = hso.get("updatedInput").filter(|u| u.is_object()) {
@@ -438,8 +561,8 @@ impl HookRunner {
                 continue;
             };
             for m in list.as_array().into_iter().flatten() {
-                let timeout =
-                    m.get("timeout").and_then(Value::as_f64).map(Duration::from_secs_f64).unwrap_or(DEFAULT_TIMEOUT);
+                let (timeout, wrong) = timeout_of(m);
+                errors.extend(wrong.map(|w| format!("{name}: {w}")));
                 let hooks: Vec<HookCommand> = m
                     .get("hookCallbackIds")
                     .and_then(Value::as_array)
@@ -451,6 +574,7 @@ impl HookRunner {
                         timeout,
                         http: None,
                         callback: Some(id.to_string()),
+                        plugin: None,
                     })
                     .collect();
                 if !hooks.is_empty() {
@@ -546,7 +670,7 @@ impl HookRunner {
             }
         });
         for (cmd, (code, stdout, stderr)) in commands.iter().zip(futures::future::join_all(runs).await) {
-            out.absorb(event, code, &stdout, &stderr, &cmd.command);
+            out.absorb(event, code, &stdout, &stderr, cmd);
         }
         out
     }
@@ -629,7 +753,7 @@ async fn run_one(
     base: &HookBase,
     cancel: &CancellationToken,
 ) -> (Option<i32>, String, String) {
-    let not_started = |why: String| (Some(1), String::new(), format!("could not start hook `{}`: {why}", cmd.command));
+    let not_started = |why: String| (Some(1), String::new(), format!("could not start: {why}"));
     let shell = match shell {
         Ok(s) => s,
         Err(m) => return not_started(m.to_string()),
@@ -640,36 +764,80 @@ async fn run_one(
         Err(e) => return not_started(e.to_string()),
     };
     let mut std_cmd = std_cmd;
-    kodact_platform::process::no_window(&mut std_cmd);
+    kodact_platform::process::own_group(&mut std_cmd);
     let mut c = Command::from(std_cmd);
     c.current_dir(&base.cwd)
         .env("KODACT_PROJECT_DIR", &base.project_dir)
+        .env("CLAUDE_PROJECT_DIR", &base.project_dir)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .kill_on_drop(true);
+    // A plugin's scripts read their folder from the environment as well as from the command.
+    for (key, dir) in cmd.plugin.iter().flat_map(|p| [("PLUGIN_ROOT", &p.root), ("PLUGIN_DATA", &p.data)]) {
+        c.env(format!("KODACT_{key}"), dir).env(format!("CLAUDE_{key}"), dir);
+    }
     let mut child = match c.spawn() {
         Ok(ch) => ch,
-        Err(e) => return not_started(format!("could not start {}: {e}", shell.program.display())),
+        Err(e) => return not_started(format!("{}: {e}", shell.program.display())),
     };
+    // Stopped (its time is up, the turn was interrupted), a hook takes what it started with it.
+    let mut tree = StopTree(child.id().map(kodact_platform::process::ProcessTree::attach));
     if let Some(mut si) = child.stdin.take() {
         let data = stdin.as_bytes().to_vec();
         tokio::spawn(async move {
             let _ = si.write_all(&data).await;
         });
     }
-    let mut so = child.stdout.take().expect("piped");
-    let mut se = child.stderr.take().expect("piped");
-    let read = async {
-        let (mut a, mut b) = (Vec::new(), Vec::new());
-        let _ = tokio::join!(so.read_to_end(&mut a), se.read_to_end(&mut b));
+    let out = collect(child.stdout.take().expect("piped"));
+    let err = collect(child.stderr.take().expect("piped"));
+    let run = async {
         let status = child.wait().await.ok().and_then(|s| s.code());
-        (status, String::from_utf8_lossy(&a).into_owned(), String::from_utf8_lossy(&b).into_owned())
+        // The hook has ended. What it left running in the background may hold its output open for
+        // hours: only what is written by now is read.
+        let _ = tokio::time::timeout(LEFTOVER_OUTPUT, async {
+            let _ = tokio::join!(out.1, err.1);
+        })
+        .await;
+        let text = |b: &Collected| String::from_utf8_lossy(&b.lock().unwrap()).into_owned();
+        (status, text(&out.0), text(&err.0))
     };
     tokio::select! {
-        r = read => r,
-        _ = tokio::time::sleep(cmd.timeout) => (Some(124), String::new(), format!("hook timed out after {:?}: {}", cmd.timeout, cmd.command)),
+        r = run => {
+            tree.0 = None;
+            r
+        }
+        _ = tokio::time::sleep(cmd.timeout) => (Some(124), String::new(), format!("timed out after {:?} and was stopped", cmd.timeout)),
         _ = cancel.cancelled() => (Some(130), String::new(), "hook cancelled".into()),
+    }
+}
+
+/// How long a hook's output is still read once the hook itself has ended.
+const LEFTOVER_OUTPUT: Duration = Duration::from_millis(300);
+
+type Collected = std::sync::Arc<std::sync::Mutex<Vec<u8>>>;
+
+/// Read a pipe as it fills, so that what has come is there even if it never closes.
+fn collect(mut from: impl tokio::io::AsyncRead + Unpin + Send + 'static) -> (Collected, tokio::task::JoinHandle<()>) {
+    let buf = Collected::default();
+    let into = buf.clone();
+    let task = tokio::spawn(async move {
+        let mut chunk = [0u8; 8192];
+        while let Ok(n @ 1..) = from.read(&mut chunk).await {
+            into.lock().unwrap().extend_from_slice(&chunk[..n]);
+        }
+    });
+    (buf, task)
+}
+
+/// Stops the processes it holds when dropped.
+struct StopTree(Option<kodact_platform::process::ProcessTree>);
+
+impl Drop for StopTree {
+    fn drop(&mut self) {
+        if let Some(t) = &self.0 {
+            t.kill();
+        }
     }
 }
 

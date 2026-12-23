@@ -20,7 +20,7 @@ mod task;
 
 pub use commands::{load_commands, CommandDef};
 pub use definitions::{
-    builtin_agents, load_agents, parse_agent_markdown, parse_agents_json, tool_name, AgentDef, AgentSource,
+    builtin_agents, find_agent, load_agents, parse_agent_markdown, parse_agents_json, tool_name, AgentDef, AgentSource,
 };
 pub use plugins::{load_plugins, Plugin};
 pub use skills::{load_skills, SkillDef, SkillTool};

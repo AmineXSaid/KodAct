@@ -28,6 +28,7 @@ mod session;
 mod settings;
 mod switching;
 
+pub(crate) use hooks::matcher_problem;
 pub use immediate::{context_usage, execute_immediate, immediate};
 pub(crate) use looping::scheduled_prompt;
 pub use run::{count, execute, memory_target, plugin_cli_args, run_editor, run_kodact, thousands, Exec};

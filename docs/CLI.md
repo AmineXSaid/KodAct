@@ -234,17 +234,21 @@ the files as they are then). Other slash commands and `!shell` lines aren't scan
     Without a `prompt` it returns the page itself (cut when long, and saved in
     full to a file), for exact text such as code or flags. A failed fetch
     quotes the start of the error page; a URL without a scheme is taken as
-    https (http for localhost or a loopback address).
+    https (http for localhost or a loopback address). A page is read in the
+    encoding it names; one that JavaScript builds has no text, and the answer
+    says so.
   - `WebSearch` uses the provider's web-search server tool on the Messages API.
     On an OpenAI-compatible endpoint, which has none, KodAct runs the search
     itself and gives the model the results as a list (title, URL, snippet),
-    with no model call in between. It uses Tavily when `KODACT_TAVILY_API_KEY`
-    is set, else Brave with `KODACT_BRAVE_API_KEY`, else a SearXNG instance at
-    `webSearch.url`, else DuckDuckGo, which needs no key but may refuse
-    automated queries (the error then says what to set). The setting
-    `webSearch.provider` (`server`, `tavily`, `brave`, `searxng`,
-    `duckduckgo`, `off`) picks one on any endpoint. `allowed_domains` and
-    `blocked_domains` hold for every engine.
+    with no model call in between. It uses the SearXNG instance at
+    `webSearch.url` when that is set, else Tavily with
+    `KODACT_TAVILY_API_KEY`, else Brave with `KODACT_BRAVE_API_KEY`, else
+    DuckDuckGo, which needs no key but may refuse automated queries (the
+    error then says what to set). The setting `webSearch.provider`
+    (`tavily`, `brave`, `searxng`, `duckduckgo`, `off`, or `server` on the
+    Messages API) picks one; `webSearch.url` is then that engine's address.
+    `allowed_domains` and `blocked_domains` hold for every engine, written as
+    `docs.rs`, `https://docs.rs/`, `*.docs.rs` or `docs.rs/tokio` (one section).
   - Both need permission. Allow sites with rules like
     `WebFetch(domain:docs.rs)`.
 
@@ -524,7 +528,7 @@ description, source, model and tools for each.
 | --- | --- |
 | `kodact skill add <source> [--skill name]... [--all] [-s user\|project] [--yes] [--force]` | Installs skills. `<source>` is `owner/repo[/path][@ref]` (GitHub), a git URL, a GitHub link to a folder (`.../tree/<ref>/<path>`) or file, or a local folder. Every `SKILL.md` folder under it is offered; with several, name them with `--skill` or take `--all`. Shows each skill's files, the scripts among them and the tools it may use without asking, and asks first (`--yes` without a terminal). `user` installs to `<config>/skills`, `project` to `.kodact/skills` |
 | `kodact skill list` | Installed skills, by scope, with the repository and commit each came from (or "added by hand") |
-| `kodact skill update [name] [-s scope] [--yes] [--force]` | Fetches each installed skill's source again; when its commit moved, lists the files that changed, and those you changed yourself since the install, and asks before replacing it. With `--yes` a skill you changed is left as it was (exit code not 0); `--force` replaces it |
+| `kodact skill update [name] [-s scope] [--yes] [--force]` | Fetches each installed skill's source again; when its commit moved, lists the files that changed (and for a plugin the hooks and MCP servers it brings), and those you changed yourself since the install, and asks before replacing it. With `--yes` a skill you changed is left as it was (exit code not 0); `--force` replaces it |
 | `kodact skill remove <name> [-s scope] [--force]` | Removes a skill `skill add` installed; one added by hand needs `--force` |
 | `kodact plugin add <source> [--plugin name]... [--all] [-s user\|project] [--yes] [--force]` | Installs plugins from a marketplace (`.claude-plugin/marketplace.json` or `.kodact-plugin/marketplace.json`: pick with `--plugin`) or a plugin folder. Shows each plugin's commands, agents, skills, hooks (they run on their own) and MCP servers (what each runs), and asks first. An entry that describes its plugin itself (`strict: false`) gets only the skills, commands and agents it lists. Installs to `<config>/plugins/<name>` or `.kodact/plugins/<name>` and adds it to that scope's `pluginDirs` |
 | `kodact plugin list` / `update [name]` / `remove <name>` | As for skills; `remove` also takes it out of `pluginDirs` |
@@ -967,6 +971,20 @@ A skill of yours with the same name replaces one, and so does
 of it is denied, in every permission mode. A misspelled tool, or a list that leaves
 the agent none, is reported at start.
 
+**Hooks** (`hooks` in settings, `{"PreToolUse": [{"matcher": "Bash", "hooks":
+[{"type": "command", "command": "./guard.sh", "timeout": 60}]}]}`):
+- `matcher` is a pattern over tool names only (`Edit|Write`, `mcp__git__.*`). A
+  matcher that can't be read or names no tool, an entry in another shape and a
+  timeout that isn't one are reported at start, and by `/hooks add`.
+- A `PreToolUse` hook may change a call (`updatedInput`). The rules and the mode
+  then judge the changed call: a deny rule or Plan mode refuses it, and a hook that
+  gives no `permissionDecision` leaves it to be asked about.
+- A hook ends when its own command does; what it leaves in the background runs on.
+  At its timeout, or when you interrupt, it is stopped with all it started. It can
+  write to the terminal (`/dev/tty`), not read from it.
+- It finds the project in `KODACT_PROJECT_DIR`, and a plugin's hook its folders in
+  `KODACT_PLUGIN_ROOT` and `KODACT_PLUGIN_DATA` (each also as `CLAUDE_…`).
+
 **Skills** are folders `skills/<name>/SKILL.md`, with frontmatter `name` and
 `description`. The model sees only names and descriptions, and loads a body
 with the `Skill` tool when the task matches. You can load one with
@@ -984,7 +1002,10 @@ or a custom style from `output-styles/*.md`.
 **Plugins:** `--plugin-dir <dir>...` (or the `pluginDirs` setting) loads a
 plugin directory: `plugin.json` (or `.kodact-plugin/plugin.json`) plus any of
 `commands/`, `agents/`, `skills/`, `output-styles/`, `hooks/hooks.json` and
-`.mcp.json`.
+`.mcp.json`. The manifest may list more under each name (`commands`, `hooks`,
+`mcpServers`…): a folder, one file, or a list. Its agents are `plugin:agent`, or the
+name alone when no other agent has it. A part that can't be read is reported at start
+and by `kodact plugin add`.
 
 ## Verification loop
 

@@ -383,7 +383,7 @@ pub struct TaskTool {
 impl TaskTool {
     fn agent(&self, name: &str) -> Option<&AgentDef> {
         let n = if name.trim().is_empty() { "general-purpose" } else { name.trim() };
-        self.rt.agents.iter().find(|a| a.name == n || a.name.eq_ignore_ascii_case(n))
+        crate::definitions::find_agent(&self.rt.agents, n)
     }
 
     fn registry_for(&self, agent: &AgentDef) -> ToolRegistry {
@@ -484,7 +484,9 @@ impl Tool for TaskTool {
     }
 
     fn permission_subject(&self, input: &Value, _ctx: &ToolContext) -> Subject {
-        Subject::Name(input.get("subagent_type").and_then(Value::as_str).unwrap_or("general-purpose").to_string())
+        // By its full name, however the call says it.
+        let name = input.get("subagent_type").and_then(Value::as_str).unwrap_or("general-purpose");
+        Subject::Name(self.agent(name).map_or(name, |a| a.name.as_str()).to_string())
     }
 
     fn validate(&self, input: &Value, ctx: &ToolContext) -> Result<(), String> {

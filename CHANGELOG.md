@@ -2,6 +2,27 @@
 
 ## 0.1.0 (unreleased)
 
+### Hooks, plugins and web search do what they are set up to do
+- **A call a hook rewrote was not checked.** Deny rules, Plan mode and Auto judged
+  the model's version while the hook's ran. They judge the one that runs.
+- **A Tavily or Brave key was sent to your SearXNG address** when both were set.
+  `webSearch.url` with no provider named is now SearXNG, whatever keys are set.
+- **A guard with a slip never ran, in silence**: `bash`, `Edit, Bash`,
+  `Bash(git push:*)`, a missing `hooks` list. It is reported at start. `"DENY"`,
+  `"block"` and a decision after a line of text are understood.
+- A hook's `timeout` of -1 crashed KodAct at start.
+- A hook that starts something in the background no longer holds each call until its
+  timeout, and one that times out is stopped with what it started.
+- Plugin hooks get `CLAUDE_PLUGIN_ROOT`, `CLAUDE_PROJECT_DIR` and the `KODACT_` ones
+  in their environment, and work from a folder with a space in its name.
+- Plugins: files listed one by one in the manifest, lists of hook files, and agents as
+  `plugin:agent` load. **A rule for a plugin's agent now takes that full name.** Broken
+  parts are reported, a failing hook is named, and `plugin update` shows new hooks.
+- `allowed_domains` and `blocked_domains` take `https://docs.rs/` and `*.docs.rs`.
+- WebFetch reads pages that aren't UTF-8, and says when a page needs JavaScript.
+- `webSearch.provider: server` on an OpenAI-compatible endpoint, where the model made
+  the results up, is refused with the reason.
+
 ### Ordinary commands and names are read as they are meant
 - **A command hidden behind a comment ran unasked.** After `ls # it's`, the
   apostrophe swallowed the next lines: Manual and Plan took them for part of

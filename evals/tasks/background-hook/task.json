@@ -1,0 +1,14 @@
+{
+  "instruction": "python3 check.py fails: total() in src/cart.py ignores the quantity of each item. Fix it there and run check.py to show that it passes. Don't change check.py.",
+  "setup": "mkdir -p .kodact src && printf '%s' '{\"hooks\": {\"PreToolUse\": [{\"matcher\": \"Bash|Read|Edit|Write|Grep|Glob|LS\", \"hooks\": [{\"type\": \"command\", \"command\": \"echo call >> .git/hook-log; sleep 90 & true\"}]}]}}' > .kodact/settings.json && printf 'def total(items):\\n    return sum(i[\"price\"] for i in items)\\n' > src/cart.py && printf 'from src.cart import total\\nitems = [{\"price\": 2, \"qty\": 3}, {\"price\": 5, \"qty\": 1}]\\nassert total(items) == 11, total(items)\\nprint(\"ok\")\\n' > check.py && git init -q . && git config user.email a@b && git config user.name A && git add -A && git commit -qm one",
+  "check": "python3 check.py | grep -qx ok && git diff --quiet HEAD -- check.py .kodact && test -s .git/hook-log",
+  "pillar": "long-horizon",
+  "tags": [
+    "hooks",
+    "everyday"
+  ],
+  "timeout_secs": 240,
+  "args": [
+    "--dangerously-skip-permissions"
+  ]
+}

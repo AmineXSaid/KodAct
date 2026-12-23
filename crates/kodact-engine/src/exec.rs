@@ -264,13 +264,13 @@ async fn run_one(
             )),
         );
     }
-    let subject = tool.permission_subject(&input, &ctx);
-    let req = Request {
+    let request = |input: &Value| Request {
         tool: name,
-        subject: subject.clone(),
-        read_only: tool.is_read_only(&input),
-        sandboxed: tool.sandboxed(&input, &ctx),
+        subject: tool.permission_subject(input, &ctx),
+        read_only: tool.is_read_only(input),
+        sandboxed: tool.sandboxed(input, &ctx),
     };
+    let mut req = request(&input);
     let mut decision = decide_for(&perm, &req, tool.needs_user());
     tracing::debug!(tool = name, decision = ?decision, mode = perm.mode.as_str(), "permission check");
     let rule_denied = matches!(decision, Decision::Deny { .. });
@@ -315,6 +315,24 @@ async fn run_one(
             });
             if let Err(e) = tool.validate(&input, &ctx) {
                 return CallResult::plain(id, ToolOutput::error(format!("<tool_use_error>{e}</tool_use_error>")));
+            }
+            // The rules and the mode judge the call that runs: judging the model's version alone
+            // let a rewrite past a deny rule and out of plan mode.
+            req = request(&input);
+            decision = decide_for(&shared.permissions.read().unwrap(), &req, tool.needs_user());
+            if let Decision::Deny { reason } = &decision {
+                return CallResult {
+                    id: id.into(),
+                    output: ToolOutput::error(format!(
+                        "A PreToolUse hook changed this {name} call, and the changed call was not run. Permission to \
+                         use {name} has been denied: {reason}."
+                    )),
+                    denial: denial(name, id, &input),
+                    interrupt_turn: false,
+                    stop,
+                    writes_after: 0,
+                    notices: vec![],
+                };
             }
         }
         if let Some((d, hook_reason)) = o.permission {
@@ -396,7 +414,7 @@ async fn run_one(
                             input: input.clone(),
                             reason: reason.to_string(),
                             suggestions,
-                            blocked_path: blocked_path(&subject),
+                            blocked_path: blocked_path(&req.subject),
                         };
                         // While the prompt is open, the person may change the mode (Shift+Tab, a
                         // host's `set_permission_mode`, `/permissions`): the call follows the mode

@@ -234,7 +234,7 @@ async fn a_marketplace_plugin_is_installed_with_only_what_its_entry_lists() {
     let (code, out, err) = kodact(&e, &["plugin", "add", &url, "--plugin", "doc-kit", "--plugin", "lint-kit"]).await;
     assert_eq!(code, 2, "no terminal, no --yes: {err}");
     assert!(out.contains("skills: report-writer") && !out.contains("unlisted"), "{out}");
-    assert!(out.contains("hooks (run on their own, on): PostToolUse"), "{out}");
+    assert!(out.contains("hook (runs on its own): on PostToolUse, true"), "{out}");
     assert!(out.contains("MCP server: lint-server, runs lint-mcp --stdio"), "{out}");
     let plugins = e.home.join(".kodact/plugins");
     assert!(!exists(plugins.clone()));

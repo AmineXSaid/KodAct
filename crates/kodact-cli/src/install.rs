@@ -648,6 +648,12 @@ fn update_all(
         };
         fill(&staged).map_err(|e| Fail::config(format!("cannot copy {label}: {e}")))?;
         let changes = diff(&target, &staged);
+        // A hook or server the update brings runs on its own from the next session: it is shown.
+        let runs =
+            |dir: &Path| kodact_agents::plugins::load_plugin(dir).map(|p| runs_by_itself(&p)).unwrap_or_default();
+        let had = if kind == "plugin" { runs(&target) } else { vec![] };
+        let new: Vec<String> =
+            if kind == "plugin" { runs(&staged).into_iter().filter(|l| !had.contains(l)).collect() } else { vec![] };
         let _ = std::fs::remove_dir_all(&staged);
         if changes.is_empty() {
             outln!("{label} ({scope}) has no changes ({} -> {}).", short(&old), short(&co.commit));
@@ -655,6 +661,9 @@ fn update_all(
         }
         outln!("{label} ({scope}): {} -> {}", short(&old), short(&co.commit));
         outln!("  changed: {}", some(&changes, 20));
+        for line in &new {
+            outln!("  {} {line}", term::yellow("new:"));
+        }
         let r = review(&from);
         if !r.scripts.is_empty() {
             outln!("  {} {}", term::yellow("scripts:"), some(&r.scripts, 12));
@@ -890,16 +899,14 @@ fn print_plugin(staged: &Path) {
     for kind in COMPONENTS {
         let mut names = vec![];
         for d in p.component_dirs(kind) {
-            let Ok(rd) = std::fs::read_dir(&d) else { continue };
-            for e in rd.flatten() {
-                let n = e.file_name().to_string_lossy().into_owned();
-                if kind == "skills" {
-                    if e.path().join("SKILL.md").is_file() {
-                        names.push(n);
-                    }
-                } else if let Some(stem) = n.strip_suffix(".md") {
-                    names.push(stem.to_string());
-                }
+            let named = |p: &Path| p.file_stem().map(|n| n.to_string_lossy().into_owned());
+            if kind != "skills" {
+                names.extend(kodact_agents::Plugin::md_files(&d).iter().filter_map(|f| named(f)));
+            } else if d.join("SKILL.md").is_file() {
+                names.extend(named(&d));
+            } else {
+                let dirs = std::fs::read_dir(&d).into_iter().flatten().flatten().map(|e| e.path());
+                names.extend(dirs.filter(|d| d.join("SKILL.md").is_file()).filter_map(|d| named(&d)));
             }
         }
         if d_root_skill(staged, kind) {
@@ -910,10 +917,25 @@ fn print_plugin(staged: &Path) {
             outln!("  {kind}: {}", some(&names, 12));
         }
     }
-    if let Some(h) = p.hooks() {
-        let events: Vec<String> = h.as_object().map(|o| o.keys().cloned().collect()).unwrap_or_default();
-        if !events.is_empty() {
-            outln!("  {} {}", term::yellow("hooks (run on their own, on):"), events.join(", "));
+    for line in runs_by_itself(&p) {
+        outln!("  {line}");
+    }
+    for e in p.problems() {
+        outln!("  {} {e}", term::yellow("problem:"));
+    }
+}
+
+/// What a plugin runs without being asked: its hooks and MCP servers, a line for each.
+fn runs_by_itself(p: &kodact_agents::Plugin) -> Vec<String> {
+    let mut out = vec![];
+    let hooks = p.hooks().unwrap_or_default();
+    for (event, list) in hooks.as_object().into_iter().flatten() {
+        let hooks = list.as_array().into_iter().flatten().filter_map(|m| m.get("hooks")?.as_array()).flatten();
+        for h in hooks {
+            let run = h.get("command").or_else(|| h.get("url")).and_then(Value::as_str).unwrap_or("?");
+            let line = run.lines().next().unwrap_or_default().replace(&p.dir.display().to_string(), "<plugin>");
+            let more = if run.lines().count() > 1 { " …" } else { "" };
+            out.push(format!("{} on {event}, {line}{more}", term::yellow("hook (runs on its own):")));
         }
     }
     if let Some(m) = p.mcp_config().and_then(|t| serde_json::from_str::<Value>(&t).ok()) {
@@ -930,10 +952,11 @@ fn print_plugin(staged: &Path) {
                     }
                     None => format!("connects to {}", c.get("url").and_then(Value::as_str).unwrap_or("?")),
                 };
-                outln!("  {} {n}, {}", term::yellow("MCP server:"), how.trim_end());
+                out.push(format!("{} {n}, {}", term::yellow("MCP server:"), how.trim_end()));
             }
         }
     }
+    out
 }
 
 fn d_root_skill(dir: &Path, kind: &str) -> bool {

@@ -161,11 +161,20 @@ fn web_tools(
 ) -> Vec<Arc<dyn kodact_tools::Tool>> {
     let named = settings.str("/webSearch/provider").map(str::to_ascii_lowercase);
     let server = match named.as_deref() {
-        Some("server") => true,
+        Some("server") => provider.name() != "openai",
         Some(_) => false,
         None => provider.name() != "openai",
     };
     let searcher = match named.as_deref() {
+        Some("server") if provider.name() == "openai" => {
+            // The model answered such a "search" from memory, as if from the web.
+            warnings.push(
+                "WebSearch is off: webSearch.provider is server, but an OpenAI-compatible endpoint has no search of \
+                 its own; use tavily, brave, searxng or duckduckgo"
+                    .into(),
+            );
+            None
+        }
         Some("server") | Some("off") => None,
         _ if server => None,
         named => match kodact_tools::builtin::Searcher::choose(named, settings.str("/webSearch/url"), env_nonempty) {
@@ -1041,9 +1050,7 @@ pub fn build_session(
     };
     let main_agent = match &opts.agent {
         Some(name) => Some(
-            agents
-                .iter()
-                .find(|a| &a.name == name)
+            kodact_agents::find_agent(&agents, name)
                 .cloned()
                 .ok_or_else(|| CoreError::Config(format!("--agent: no agent named {name:?}")))?,
         ),
@@ -1468,14 +1475,19 @@ pub fn build_session(
     tool_ctx.env = Arc::new(env);
 
     // Hooks.
-    let mut hooks_value = settings.get("/hooks").cloned().unwrap_or_else(|| json!({}));
-    for p in &plugins {
-        if let Some(h) = p.hooks() {
-            kodact_config::deep_merge(&mut hooks_value, &h);
-        }
-    }
-    let (hooks_cfg, hook_errors) = HooksConfig::from_settings(Some(&hooks_value));
+    let (mut hooks_cfg, hook_errors) = HooksConfig::from_settings(settings.get("/hooks"));
     warnings.extend(hook_errors.into_iter().map(|e| format!("hooks: {e}")));
+    for (event, m) in hooks_cfg.events.iter().flat_map(|(e, l)| l.iter().map(move |m| (*e, m))) {
+        let problem = m.pattern.as_deref().and_then(|p| commands::matcher_problem(event, p, &known_tools));
+        warnings.extend(problem.map(|e| format!("hooks: {}: {e}", event.as_str())));
+    }
+    for p in &plugins {
+        let Some(h) = p.hooks() else { continue };
+        let (cfg, errors) = HooksConfig::from_settings(Some(&h));
+        warnings.extend(errors.into_iter().map(|e| format!("plugin {}: hooks: {e}", p.name)));
+        let plugin = kodact_hooks::HookPlugin { name: p.name.clone(), root: p.dir.clone(), data: p.data_dir() };
+        hooks_cfg.extend(cfg.of_plugin(&plugin));
+    }
     let mut hooks = HookRunner::new(
         hooks_cfg,
         HookBase {

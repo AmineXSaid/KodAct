@@ -42,6 +42,18 @@ pub fn isolate(cmd: &mut std::process::Command) {
     }
 }
 
+/// As [`isolate`], but on Unix the command keeps the terminal: a hook that rings the bell or
+/// shows a message through `/dev/tty` still can.
+pub fn own_group(cmd: &mut std::process::Command) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        cmd.process_group(0);
+    }
+    #[cfg(windows)]
+    isolate(cmd);
+}
+
 /// A started command and every process it starts.
 /// Unix: its process group. Windows: a job object the process is placed in
 /// right after it starts; children it creates join the job.
@@ -53,7 +65,7 @@ pub struct ProcessTree {
 }
 
 impl ProcessTree {
-    /// Call right after spawning `pid` with [`isolate`].
+    /// Call right after spawning `pid` with [`isolate`] or [`own_group`].
     pub fn attach(pid: u32) -> ProcessTree {
         #[cfg(windows)]
         {

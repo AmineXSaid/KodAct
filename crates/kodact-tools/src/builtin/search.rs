@@ -62,8 +62,8 @@ const MAX_HITS: usize = 10;
 
 impl Searcher {
     /// Pick the engine from `webSearch.provider` (`brave`, `tavily`, `searxng`, `duckduckgo`) or,
-    /// with none named, from the keys set: Tavily, then Brave, then SearXNG when `webSearch.url`
-    /// is set, else DuckDuckGo. `env` reads a variable (the process environment in use).
+    /// with none named, SearXNG when `webSearch.url` is set, else from the keys set: Tavily, then
+    /// Brave, else DuckDuckGo. `env` reads a variable (the process environment in use).
     pub fn choose(
         named: Option<&str>,
         url: Option<&str>,
@@ -89,13 +89,18 @@ impl Searcher {
                     "webSearch.provider {other:?} is unknown: use server, brave, tavily, searxng, duckduckgo or off"
                 ))
             }
+            // An address with no engine named is a SearXNG instance. The keys in the environment are
+            // for their own services: they were sent to that address.
+            None if url.is_some() => SearchEngine::Searxng,
             None => match (tavily(), brave()) {
                 (Some(key), _) => SearchEngine::Tavily { key },
                 (None, Some(key)) => SearchEngine::Brave { key },
-                _ if url.is_some() => SearchEngine::Searxng,
                 _ => SearchEngine::DuckDuckGo,
             },
         };
+        if let Some(u) = url.filter(|u| !u.starts_with("http://") && !u.starts_with("https://")) {
+            return Err(format!("webSearch.url {u:?} must start with http:// or https://"));
+        }
         Ok(Searcher { engine, url: url.map(str::to_string) })
     }
 
@@ -103,7 +108,8 @@ impl Searcher {
     pub async fn search(&self, query: &str, allowed: &[String], blocked: &[String]) -> Result<String, String> {
         let hits = self.hits(query, allowed, blocked).await?;
         if hits.is_empty() {
-            return Err(format!("no results from {}", self.engine.name()));
+            let only = if allowed.is_empty() { String::new() } else { format!(" on {}", allowed.join(", ")) };
+            return Err(format!("no results from {}{only}", self.engine.name()));
         }
         Ok(render(&hits))
     }
@@ -127,10 +133,12 @@ impl Searcher {
             SearchEngine::Tavily { key } => {
                 let mut body = json!({"query": query, "max_results": MAX_HITS});
                 if !allowed.is_empty() {
-                    body["include_domains"] = json!(allowed);
+                    body["include_domains"] = json!(allowed.iter().map(|d| split_site(d).0).collect::<Vec<_>>());
                 }
-                if !blocked.is_empty() {
-                    body["exclude_domains"] = json!(blocked);
+                // A site's section (`docs.rs/tokio`) is left out below, not the whole site.
+                let whole: Vec<&String> = blocked.iter().filter(|d| !d.contains('/')).collect();
+                if !whole.is_empty() {
+                    body["exclude_domains"] = json!(whole);
                 }
                 let v = json_of(client.post(&url).bearer_auth(key).json(&body).send().await.map_err(fail)?).await?;
                 list(&v, "/results", "title", "url", "content")
@@ -191,8 +199,12 @@ fn list(v: &Value, at: &str, title: &str, url: &str, snippet: &str) -> Vec<Hit> 
         .and_then(Value::as_array)
         .into_iter()
         .flatten()
-        .map(|r| Hit { title: s(r, title), url: s(r, url), snippet: crate::html::strip_tags(&s(r, snippet)) })
-        .filter(|h| !h.url.is_empty())
+        .map(|r| Hit {
+            title: crate::html::strip_tags(&s(r, title)),
+            url: s(r, url),
+            snippet: crate::html::strip_tags(&s(r, snippet)),
+        })
+        .filter(|h| h.url.starts_with("http://") || h.url.starts_with("https://"))
         .collect()
 }
 
@@ -223,8 +235,17 @@ fn parse_duckduckgo(page: &str) -> Vec<Hit> {
         .collect()
 }
 
-fn host(url: &str) -> String {
-    reqwest::Url::parse(url).ok().and_then(|u| u.host_str().map(str::to_ascii_lowercase)).unwrap_or_default()
+/// `docs.rs/tokio` as its host and path.
+fn split_site(site: &str) -> (&str, &str) {
+    site.split_once('/').unwrap_or((site, ""))
+}
+
+/// `url` is on `site`: its domain or one under it, and in its section when it names one.
+fn on(url: &str, site: &str) -> bool {
+    let Ok(u) = reqwest::Url::parse(url) else { return false };
+    let (domain, path) = split_site(site);
+    under(&u.host_str().unwrap_or_default().to_ascii_lowercase(), domain)
+        && u.path().trim_start_matches('/').starts_with(path)
 }
 
 /// `example.com` matches `example.com` and its subdomains.
@@ -238,9 +259,8 @@ fn filter(hits: Vec<Hit>, allowed: &[String], blocked: &[String]) -> Vec<Hit> {
     let mut seen = std::collections::HashSet::new();
     hits.into_iter()
         .filter(|h| {
-            let host = host(&h.url);
-            (allowed.is_empty() || allowed.iter().any(|d| under(&host, d)))
-                && !blocked.iter().any(|d| under(&host, d))
+            (allowed.is_empty() || allowed.iter().any(|d| on(&h.url, d)))
+                && !blocked.iter().any(|d| on(&h.url, d))
                 && seen.insert(h.url.clone())
         })
         .take(MAX_HITS)
@@ -274,6 +294,9 @@ mod tests {
         assert_eq!(Searcher::choose(None, None, brave).unwrap().engine, SearchEngine::Brave { key: "b".into() });
         let both = |k: &str| k.starts_with("KODACT_").then(|| k.to_string());
         assert_eq!(Searcher::choose(None, None, both).unwrap().engine.name(), "tavily");
+        // A key is never sent to the SearXNG instance the settings name.
+        assert_eq!(Searcher::choose(None, Some("http://s"), both).unwrap().engine, SearchEngine::Searxng);
+        assert!(Searcher::choose(None, Some("localhost:8080"), none).unwrap_err().contains("http://"));
         assert_eq!(Searcher::choose(Some("Brave"), None, both).unwrap().engine.name(), "brave");
         assert!(Searcher::choose(Some("tavily"), None, none).unwrap_err().contains("KODACT_TAVILY_API_KEY"));
         assert!(Searcher::choose(Some("searxng"), None, none).unwrap_err().contains("webSearch.url"));

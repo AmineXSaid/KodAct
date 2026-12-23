@@ -121,7 +121,17 @@ pub fn load_commands(
     let mut out: Vec<CommandDef> = vec![];
     for (dir, source, prefix, plugin_dir) in dirs {
         let mut files = vec![];
-        md_files(&dir, &mut files);
+        // A plugin's manifest may list one file.
+        let dir = match dir.parent() {
+            Some(parent) if dir.is_file() => {
+                files.push(dir.clone());
+                parent.to_path_buf()
+            }
+            _ => {
+                md_files(&dir, &mut files);
+                dir
+            }
+        };
         for f in files {
             let rel = f.strip_prefix(&dir).unwrap_or(&f).with_extension("");
             let local =

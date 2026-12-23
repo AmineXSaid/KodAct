@@ -139,7 +139,12 @@ pub fn coerce_to_schema(schema: &Value, input: &mut Value) {
                 "false" | "False" => Some(Value::Bool(false)),
                 _ => None,
             },
-            "array" => serde_json::from_str::<Value>(t).ok().filter(Value::is_array),
+            "array" => {
+                // `"docs.rs"` where a list of strings goes is a list of one.
+                let of_strings = props[k].pointer("/items/type").and_then(Value::as_str) == Some("string");
+                let one = || (of_strings && !t.is_empty() && !t.starts_with('[')).then(|| Value::from(vec![t]));
+                serde_json::from_str::<Value>(t).ok().filter(Value::is_array).or_else(one)
+            }
             "object" => serde_json::from_str::<Value>(t).ok().filter(Value::is_object),
             _ => None,
         };

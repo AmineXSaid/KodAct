@@ -4576,7 +4576,9 @@ impl Engine {
     /// stop with SIGINT and given a moment to finish the step it is on, and the person is told
     /// what was cut short and what may be left (the model can't be any more).
     pub async fn end_session(&self, reason: &str) {
-        let c = CancellationToken::new();
+        // A new token: an interrupt that ended the turn doesn't skip these hooks, one that comes while
+        // they run stops them.
+        let c = self.handle().new_token();
         let _ = tokio::time::timeout(
             Duration::from_secs(70),
             self.shared.hooks.run(HookEvent::SessionEnd, None, self.mode_str(), json!({"reason": reason}), &c),

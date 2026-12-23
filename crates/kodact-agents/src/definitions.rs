@@ -206,7 +206,18 @@ pub fn parse_agents_json(raw: &str) -> Result<Vec<AgentDef>, String> {
         .collect()
 }
 
-/// Built-ins, then user, project, plugin and flag agents; later definitions replace earlier ones by name.
+/// The agent called `name`, whatever its case. A plugin's `kit:reviewer` answers to `reviewer` when no
+/// other agent does.
+pub fn find_agent<'a>(agents: &'a [AgentDef], name: &str) -> Option<&'a AgentDef> {
+    let same = |a: &str| a.eq_ignore_ascii_case(name);
+    if let Some(a) = agents.iter().find(|a| a.name == name).or_else(|| agents.iter().find(|a| same(&a.name))) {
+        return Some(a);
+    }
+    let mut short = agents.iter().filter(|a| a.name.split_once(':').is_some_and(|(_, n)| same(n)));
+    short.next().filter(|_| short.next().is_none())
+}
+
+/// Built-ins, then user, project, plugin (named `<plugin>:<name>`) and flag agents; later definitions replace earlier ones by name.
 pub fn load_agents(
     project: &Path,
     plugins: &[crate::plugins::Plugin],
@@ -214,26 +225,28 @@ pub fn load_agents(
     warnings: &mut Vec<String>,
 ) -> Vec<AgentDef> {
     let mut out = builtin_agents();
-    let mut dirs: Vec<(AgentSource, std::path::PathBuf)> = kodact_config::resource_dirs("agents", project)
-        .into_iter()
-        .map(|(scope, d)| {
-            let source = match scope {
-                kodact_config::Scope::User => AgentSource::User,
-                kodact_config::Scope::Project => AgentSource::Project,
-            };
-            (source, d)
-        })
-        .collect();
-    dirs.extend(plugins.iter().flat_map(|p| p.component_dirs("agents")).map(|d| (AgentSource::Project, d)));
-    for (source, dir) in dirs {
-        let Ok(rd) = std::fs::read_dir(&dir) else { continue };
-        let mut files: Vec<_> =
-            rd.flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x == "md")).collect();
-        files.sort();
-        for f in files {
+    let mut dirs: Vec<(AgentSource, std::path::PathBuf, Option<&str>)> =
+        kodact_config::resource_dirs("agents", project)
+            .into_iter()
+            .map(|(scope, d)| {
+                let source = match scope {
+                    kodact_config::Scope::User => AgentSource::User,
+                    kodact_config::Scope::Project => AgentSource::Project,
+                };
+                (source, d, None)
+            })
+            .collect();
+    for p in plugins {
+        dirs.extend(p.component_dirs("agents").into_iter().map(|d| (AgentSource::Project, d, Some(p.name.as_str()))));
+    }
+    for (source, dir, plugin) in dirs {
+        for f in crate::plugins::Plugin::md_files(&dir) {
             match std::fs::read_to_string(&f).map_err(|e| e.to_string()).and_then(|t| parse_agent_markdown(&t, source))
             {
-                Ok(def) => {
+                Ok(mut def) => {
+                    if let Some(p) = plugin.filter(|_| !def.name.contains(':')) {
+                        def.name = format!("{p}:{}", def.name);
+                    }
                     out.retain(|d| d.name != def.name);
                     out.push(def);
                 }

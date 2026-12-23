@@ -130,6 +130,55 @@ fn listing(d: &Driver) -> String {
     s
 }
 
+/// Why a matcher that reads well never matches as meant: it names no tool, or misspells one. `tools`:
+/// the tools there are; an MCP server's come and go, so a matcher naming one is taken as it is.
+pub(crate) fn matcher_problem(event: HookEvent, pattern: &str, tools: &[String]) -> Option<String> {
+    use HookEvent::*;
+    if !matches!(event, PreToolUse | PostToolUse | PostToolUseFailure)
+        || pattern.contains("mcp")
+        || kodact_hooks::pattern_error(pattern).is_some()
+    {
+        return None;
+    }
+    // `Bash(git push:*)` is a permission rule's shape.
+    let is_rule = pattern.contains('(') && !pattern.starts_with('(');
+    let names = if is_rule { pattern.split('(').next().unwrap_or_default() } else { pattern };
+    let mut changed = false;
+    let fixed: Vec<&str> = names
+        .split(['|', ',', ' ', ';'])
+        .filter(|w| !w.is_empty())
+        .map(|w| {
+            let near = |t: &&String| {
+                t.eq_ignore_ascii_case(w) || (w.len() >= 3 && super::edit_distance(t, w) <= 1 + w.len() / 6)
+            };
+            let word = w.chars().all(char::is_alphanumeric) && !tools.iter().any(|t| t == w);
+            match tools.iter().find(near).filter(|_| word) {
+                Some(t) => {
+                    changed = true;
+                    t.as_str()
+                }
+                None => w,
+            }
+        })
+        .collect();
+    let matches = tools.iter().any(|t| kodact_hooks::pattern_matches(Some(pattern), Some(t)));
+    if matches && !changed {
+        return None;
+    }
+    let fixed = fixed.join("|");
+    let mut s = match matches {
+        true => format!("the matcher {pattern:?} names a tool that doesn't exist"),
+        false => format!("the matcher {pattern:?} matches no tool, so its hook never runs"),
+    };
+    if fixed != pattern && tools.iter().any(|t| kodact_hooks::pattern_matches(Some(&fixed), Some(t))) {
+        s.push_str(&format!(". Did you mean {fixed:?}?"));
+    }
+    if is_rule {
+        s.push_str(" A matcher names tools only: the hook itself reads the command, in tool_input.");
+    }
+    Some(s)
+}
+
 fn event_of(name: &str) -> Result<HookEvent, String> {
     HookEvent::parse(name).ok_or_else(|| {
         let all: Vec<&str> = HookEvent::ALL.iter().map(|e| e.as_str()).collect();
@@ -188,12 +237,16 @@ async fn add(d: &mut Driver, words: &[String]) -> Exec {
         Ok(e) => e,
         Err(e) => return err(e),
     };
+    let matcher = matcher.trim();
+    if let Some(e) = kodact_hooks::pattern_error(matcher) {
+        return err(format!("Not added: {e}."));
+    }
+    let doubt = matcher_problem(event, matcher, &d.engine.tools().names());
     let mut hook = json!({"type": "command", "command": command});
     if let Some(t) = timeout {
         hook["timeout"] = json!(t);
     }
     let mut entry = json!({"hooks": [hook]});
-    let matcher = matcher.trim();
     if !matcher.is_empty() && matcher != "*" {
         entry["matcher"] = json!(matcher);
     }
@@ -204,7 +257,8 @@ async fn add(d: &mut Driver, words: &[String]) -> Exec {
         Err(e) => return err(format!("Could not add the hook: {e}")),
     };
     let what = if matcher.is_empty() || matcher == "*" { String::new() } else { format!(" for {matcher}") };
-    saved(d, format!("Added a {} hook{what}: {command}. {note}", event.as_str())).await
+    let doubt = doubt.map(|e| format!(" But {e}")).unwrap_or_default();
+    saved(d, format!("Added a {} hook{what}: {command}.{doubt} {note}", event.as_str())).await
 }
 
 async fn remove(d: &mut Driver, words: &[String]) -> Exec {

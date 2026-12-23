@@ -213,19 +213,21 @@ pub fn load_skills(project: &Path, plugins: &[crate::plugins::Plugin], warnings:
 /// The skills in one `skills/` folder: each direct subfolder holding a `SKILL.md`.
 pub fn load_dir(root: &Path, source: &str, warnings: &mut Vec<String>) -> Vec<SkillDef> {
     let Ok(rd) = std::fs::read_dir(root) else { return vec![] };
+    // A plugin's manifest may list one skill's own folder.
+    if root.join("SKILL.md").is_file() {
+        return load_one(root, source, warnings).into_iter().collect();
+    }
     let mut subdirs: Vec<PathBuf> = rd.flatten().map(|e| e.path()).filter(|p| p.join("SKILL.md").is_file()).collect();
     subdirs.sort();
-    let mut out = vec![];
-    for d in subdirs {
-        match std::fs::read_to_string(d.join("SKILL.md"))
-            .map_err(|e| e.to_string())
-            .and_then(|t| parse_skill(&d, &t, source))
-        {
-            Ok(s) => out.push(s),
-            Err(e) => warnings.push(format!("skill {}: {e}", d.display())),
-        }
-    }
-    out
+    subdirs.iter().filter_map(|d| load_one(d, source, warnings)).collect()
+}
+
+fn load_one(dir: &Path, source: &str, warnings: &mut Vec<String>) -> Option<SkillDef> {
+    std::fs::read_to_string(dir.join("SKILL.md"))
+        .map_err(|e| e.to_string())
+        .and_then(|t| parse_skill(dir, &t, source))
+        .map_err(|e| warnings.push(format!("skill {}: {e}", dir.display())))
+        .ok()
 }
 
 /// Skills from folders added with `--add-dir` (their `.claude/skills` and

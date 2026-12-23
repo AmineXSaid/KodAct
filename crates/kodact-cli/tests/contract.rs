@@ -714,6 +714,15 @@ async fn web_search_works_on_an_openai_compatible_endpoint() {
         "{result}"
     );
     assert!(!result.contains("elsewhere.example"), "allowed_domains filters the results: {result}");
+    // The provider's own search is a Messages API tool: here the model made the results up.
+    std::fs::write(e.cwd.join(".kodact/settings.json"), r#"{"webSearch": {"provider": "server"}}"#).unwrap();
+    let done = serde_json::json!({"choices": [{"index": 0, "delta": {"content": "ok"}, "finish_reason": "stop"}]});
+    let (url, bodies) = chat_script(vec![vec![done]]);
+    let mut c = kodact(&e, &["-p", "hi", "--model", "some-model"]);
+    c.env("KODACT_OPENAI_BASE_URL", &url).env("KODACT_OPENAI_API_KEY", "sk-x").env("KODACT_MAX_RETRIES", "0");
+    let (_, _, err) = tokio::task::spawn_blocking(move || run(c)).await.unwrap();
+    assert!(err.contains("WebSearch is off: webSearch.provider is server"), "{err}");
+    assert!(!bodies.try_iter().any(|b| b["tools"].to_string().contains("\"WebSearch\"")));
 }
 
 /// `kodact doctor --json`, which the IDE's doctor reads: version, entrypoint,

@@ -65,11 +65,7 @@ pub fn load_styles(project: &Path, plugins: &[crate::plugins::Plugin], warnings:
         p.component_dirs("output-styles").into_iter().map(|d| (d, p.name.clone(), Some(p.name.clone())))
     }));
     for (dir, source, plugin) in dirs {
-        let Ok(rd) = std::fs::read_dir(&dir) else { continue };
-        let mut files: Vec<_> =
-            rd.flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x == "md")).collect();
-        files.sort();
-        for f in files {
+        for f in crate::plugins::Plugin::md_files(&dir) {
             let Ok(text) = std::fs::read_to_string(&f) else {
                 warnings.push(format!("output style {}: unreadable", f.display()));
                 continue;

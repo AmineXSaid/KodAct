@@ -469,6 +469,9 @@ async fn run_print(cli_prompt: Option<String>, o: Opts) -> Result<i32, Fail> {
             flag.store(exit::INTERRUPTED, std::sync::atomic::Ordering::SeqCst);
             handle.handle().interrupt();
             if tokio::signal::ctrl_c().await.is_ok() {
+                // Time for a running hook to be stopped: it has its own process group.
+                handle.handle().interrupt();
+                tokio::time::sleep(Duration::from_millis(100)).await;
                 std::process::exit(exit::INTERRUPTED);
             }
         }

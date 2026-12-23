@@ -152,7 +152,7 @@ impl WebFetch {
             }
             body.extend_from_slice(&chunk);
         }
-        let text = String::from_utf8_lossy(&body);
+        let text = decode(&body, &ctype);
         let textual = ctype.is_empty()
             || ctype.starts_with("text/")
             || ctype.contains("json")
@@ -162,13 +162,43 @@ impl WebFetch {
             return Err(format!("{url} is {ctype}, not text; WebFetch reads text and HTML pages only."));
         }
         let md = if ctype.contains("html") || (ctype.is_empty() && text.trim_start().starts_with('<')) {
-            crate::html::to_markdown(&text, Some(&final_url))
+            let md = crate::html::to_markdown(&text, Some(&final_url));
+            if md.trim().is_empty() && text.to_ascii_lowercase().contains("<script") {
+                return Err(format!(
+                    "{url} has no text of its own: its page is built by JavaScript, which WebFetch doesn't run. \
+                     Fetching it again won't help: look for the same content elsewhere (the site's API, a raw or \
+                     printable version, the project's repository)."
+                ));
+            }
+            md
         } else {
-            text.into_owned()
+            text
         };
         self.cache.lock().unwrap().insert(url.to_string(), (Instant::now(), md.clone()));
         Ok(md)
     }
+}
+
+/// A page's text, in the encoding it says it has (the header, a byte order mark, or `<meta charset>`).
+/// One that says none and isn't UTF-8 is read as Windows-1252, as browsers do.
+fn decode(body: &[u8], ctype: &str) -> String {
+    let label = |s: &str| {
+        let at = s.find("charset=")? + "charset=".len();
+        let name: String = s[at..]
+            .trim_start_matches(['"', '\'', ' '])
+            .chars()
+            .take_while(|c| c.is_ascii_alphanumeric() || "-_:.".contains(*c))
+            .collect();
+        encoding_rs::Encoding::for_label(name.as_bytes())
+    };
+    let head = || String::from_utf8_lossy(&body[..body.len().min(2048)]).to_ascii_lowercase();
+    let said = label(ctype).or_else(|| label(&head()));
+    let encoding = match said {
+        Some(e) => e,
+        None if std::str::from_utf8(body).is_ok() => encoding_rs::UTF_8,
+        None => encoding_rs::WINDOWS_1252,
+    };
+    encoding.decode(body).0.into_owned()
 }
 
 /// Why a request got no answer, said in words that point at the cause (the proxy, the name, the
@@ -392,7 +422,9 @@ impl Tool for WebSearch {
             input
                 .get(k)
                 .and_then(Value::as_array)
-                .map(|a| a.iter().filter_map(Value::as_str).map(str::to_string).collect())
+                .map(|a| {
+                    a.iter().filter_map(Value::as_str).flat_map(|s| s.split([',', ' '])).filter_map(site).collect()
+                })
                 .unwrap_or_default()
         };
         let query = str_arg(&input, "query").trim().to_string();
@@ -404,6 +436,21 @@ impl Tool for WebSearch {
                 .with_structured(json!({"query": query})),
             Err(e) => ToolOutput::error(format!("Web search failed: {e}")),
         }
+    }
+}
+
+/// A site as models write one (`https://docs.rs/`, `*.docs.rs`, `docs.rs/tokio`) as search engines take
+/// it: `docs.rs`, `docs.rs/tokio`. `https://docs.rs` found nothing, and blocked nothing.
+fn site(raw: &str) -> Option<String> {
+    let s = raw.trim();
+    let s = s.split_once("://").map_or(s, |(_, rest)| rest);
+    let s = s.trim_start_matches("*.").trim_start_matches('.').trim_end_matches("/*").trim_end_matches('/');
+    let (host, path) = s.split_once('/').map_or((s, ""), |(h, p)| (h, p));
+    let host = host.split(':').next().unwrap_or_default().to_ascii_lowercase();
+    match (host.is_empty(), path) {
+        (true, _) => None,
+        (_, "") => Some(host),
+        (_, p) => Some(format!("{host}/{p}")),
     }
 }
 
