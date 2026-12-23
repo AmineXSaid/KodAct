@@ -8,7 +8,6 @@ edition = "2021"
 license = "MIT"
 rust-version = "1.87"
 repository = "https://github.com/AmineXSaid/KodAct"
-homepage = "https://github.com/AmineXSaid/KodAct"
 readme = "README.md"
 keywords = ["agent", "llm", "cli", "coding-assistant", "terminal"]
 categories = ["command-line-utilities", "development-tools"]
