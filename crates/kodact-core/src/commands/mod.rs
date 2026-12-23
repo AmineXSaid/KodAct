@@ -531,7 +531,11 @@ pub fn parse<'a>(text: &'a str, cat: &'a Catalog) -> Invocation<'a> {
         _ => {}
     }
     if own_skill.is_none() {
-        if let Some(def) = cat.commands.iter().find(|c| c.name == name) {
+        // Yours before a bundled skill, in any case: `/REVIEW` is your `review.md`, as `/review` is.
+        let same_letters = |c: &&CommandDef| c.name.to_lowercase() == name.to_lowercase();
+        if let Some(def) =
+            cat.commands.iter().find(|c| c.name == name).or_else(|| cat.commands.iter().find(same_letters))
+        {
             return Invocation::Custom { def, args };
         }
     }

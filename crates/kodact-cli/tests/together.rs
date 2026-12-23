@@ -330,3 +330,72 @@ async fn a_folder_in_brackets_is_found_by_its_name() {
     let sent = api.requests().last().unwrap().to_string();
     assert_eq!(sent.matches("/app/[slug]/page.tsx").count(), 2, "{sent}");
 }
+
+/// In a subfolder, the repository's `.claude/commands` were found and its `.kodact/commands` not;
+/// `/REVIEW` ran the bundled skill instead of the project's `review.md`; `(@f)` and `@f#L2`
+/// attached nothing.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_subfolder_has_the_repositorys_commands_and_mentions_take_lines() {
+    let e = env();
+    let sub = e.cwd.join("packages/web");
+    std::fs::create_dir_all(&sub).unwrap();
+    for (f, text) in [
+        (".git/HEAD", "ref: refs/heads/main\n"),
+        (".kodact/commands/hi.md", "FROMROOT"),
+        (".kodact/commands/review.md", "OWNREVIEW"),
+        (".kodact/skills/sk/SKILL.md", "---\nname: sk\ndescription: d\n---\nROOTSKILL"),
+        (".kodact/agents/ag.md", "---\nname: ag\ndescription: ROOTAGENT\n---\nx"),
+        ("packages/web/f.txt", "one\ntwo\nthree\n"),
+    ] {
+        std::fs::create_dir_all(e.cwd.join(f).parent().unwrap()).unwrap();
+        std::fs::write(e.cwd.join(f), text).unwrap();
+    }
+    for (prompt, has, not) in [
+        ("/hi", "FROMROOT", "one"),
+        ("/REVIEW", "OWNREVIEW", "one"),
+        ("/sk", "ROOTSKILL", "one"),
+        ("look", "ROOTAGENT", "one\\n"),
+        ("see (@f.txt)", "one\\ntwo", "\\ttwo"),
+        ("see @f.txt#L2", "\\ttwo", "three"),
+        ("see @gone.txt", "there is no such file", "one\\n"),
+    ] {
+        let api = MockApi::start(vec![MockTurn::text("ok")]).await;
+        let mut c = start(&e, &api, &["-p", prompt]);
+        c.current_dir(&sub);
+        let (code, _, err) = end(c).await;
+        assert_eq!(code, 0, "{prompt}: {err}");
+        let sent = api.requests()[0].to_string();
+        assert!(sent.contains(has), "{prompt}: {sent}");
+        let messages = api.requests()[0]["messages"].to_string();
+        assert!(!messages.contains(not), "{prompt}: {messages}");
+    }
+}
+
+/// `tools: Bash(ls:*)` left an agent with no tool at all, and a misspelled tool said nothing.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_agent_gets_the_part_of_a_tool_its_file_names() {
+    let e = env();
+    let dir = e.cwd.join(".kodact/agents");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("b.md"), "---\nname: b\ndescription: d\ntools: Bash(ls:*), Raed\n---\nAGENT").unwrap();
+    std::fs::write(dir.join("none.md"), "---\nname: none\ndescription: d\ntools: Zzzzzzzz\n---\nx").unwrap();
+    let calls = |c: &str| MockTurn::tool("Bash", json!({"command": c}));
+    for args in [
+        &["-p", "go", "--dangerously-skip-permissions"][..],
+        &["-p", "go", "--dangerously-skip-permissions", "--agent", "b"],
+    ] {
+        let main = args.contains(&"--agent");
+        let mut turns = vec![calls("ls"), calls("touch made"), MockTurn::text("report")];
+        if !main {
+            turns.insert(0, MockTurn::tool("Task", json!({"description": "d", "prompt": "p", "subagent_type": "b"})));
+            turns.push(MockTurn::text("ok"));
+        }
+        let api = MockApi::start(turns).await;
+        let (_, _, err) = end(start(&e, &api, args)).await;
+        assert!(err.contains("agent b names the tool Raed") && err.contains("mean Read?"), "{err}");
+        assert!(err.contains("agent none has no tools: there is no Zzzzzzzz"), "{err}");
+        let sent = api.requests()[if main { 2 } else { 3 }].to_string();
+        assert!(sent.contains("gives it only Bash(ls:*)"), "{sent}");
+        assert!(!e.cwd.join("made").exists());
+    }
+}

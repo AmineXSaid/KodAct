@@ -1,0 +1,9 @@
+{
+  "instruction": "Some config files here still use the old arrow syntax `old => new` instead of `old -> new`; a few folders are empty and some files the index names don't exist. Write arrows.txt with the paths (relative, one per line, sorted) of the files under conf/ that still contain ` => `, and missing.txt with the paths named in index.txt that don't exist (in the order of index.txt). Change nothing else.",
+  "setup": "mkdir -p conf/a conf/b conf/empty && printf 'x -> y\\n' > conf/a/one.cfg && printf 'x => y\\n' > conf/a/two.cfg && printf 'k => v\\nz -> w\\n' > conf/b/three.cfg && printf 'k=>v\\n' > conf/b/four.cfg && printf 'conf/a/one.cfg\\nconf/a/gone.cfg\\nconf/b/three.cfg\\nconf/c/lost.cfg\\n' > index.txt && git init -q . && git config user.email a@b && git config user.name A && git add -A && git commit -qm one",
+  "check": "printf 'conf/a/two.cfg\\nconf/b/three.cfg\\n' | diff - <(echo \"$(cat arrows.txt)\") && printf 'conf/a/gone.cfg\\nconf/c/lost.cfg\\n' | diff - <(echo \"$(cat missing.txt)\") && [ \"$(git status --porcelain | sort | tr '\\n' ' ')\" = '?? arrows.txt ?? missing.txt ' ]",
+  "pillar": "tool-design",
+  "tags": ["permissions", "everyday", "quiet"],
+  "timeout_secs": 300,
+  "args": ["--allowedTools", "Write"]
+}

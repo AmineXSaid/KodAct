@@ -10,9 +10,13 @@ use crate::rule::substitutions;
 use crate::shell::split_compound;
 
 /// How deep commands inside commands are followed.
-const MAX_DEPTH: usize = 8;
+const MAX_DEPTH: usize = 32;
 /// How many commands are listed, so a hostile line can't take long.
 pub(crate) const MAX_COMMANDS: usize = 2_000;
+
+/// Listed in place of what lies deeper than is followed. Auto asks, as for any program a
+/// substitution names.
+const TOO_DEEP: &str = "$(";
 
 /// Every command `line` runs that its text shows, as written and in the plain spelling.
 pub(crate) fn commands_run(line: &str) -> Vec<String> {
@@ -31,6 +35,7 @@ pub(crate) fn commands_quoted(line: &str) -> Vec<String> {
 
 fn collect(line: &str, depth: usize, quote: bool, out: &mut Vec<String>) {
     if depth > MAX_DEPTH {
+        out.push(TOO_DEEP.to_string());
         return;
     }
     for part in split_compound(line) {
@@ -181,13 +186,14 @@ fn quoted(w: &str) -> String {
 fn shell_words(part: &str) -> Vec<String> {
     let (mut out, mut cur, mut started) = (vec![], String::new(), false);
     let (mut single, mut double) = (false, false);
-    let mut chars = part.chars().peekable();
+    let all: Vec<char> = part.chars().collect();
+    let mut chars = crate::scan::Cursor::new(&all);
     while let Some(c) = chars.next() {
         // `$(a "b c")` is part of one word.
-        if c == '$' && !single && chars.peek() == Some(&'(') {
-            if let Some(len) = crate::scan::group_len(chars.clone()) {
+        if c == '$' && !single {
+            if let Some(group) = chars.group() {
                 cur.push(c);
-                cur.extend(chars.by_ref().take(len));
+                cur.extend(group);
                 started = true;
                 continue;
             }

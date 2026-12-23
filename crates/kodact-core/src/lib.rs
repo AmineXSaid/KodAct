@@ -1339,6 +1339,18 @@ pub fn build_session(
             tools.retain(|n| names.iter().any(|x| x == n));
         }
     }
+    // An agent whose file misspells its tools ran without them.
+    for a in agents.iter().filter(|a| a.source != kodact_agents::AgentSource::Builtin) {
+        let list = a.tools.as_deref().unwrap_or_default();
+        let known = |t: &str| known_tools.iter().any(|k| k == t) || t.starts_with("mcp__");
+        let unknown: Vec<&str> = list.iter().map(|t| kodact_agents::tool_name(t)).filter(|t| !known(t)).collect();
+        let near = unknown.iter().find_map(|t| {
+            let near = known_tools.iter().find(|k| commands::edit_distance(k, t) <= 2)?;
+            Some(format!("agent {} names the tool {t}, which doesn't exist. Did you mean {near}?", a.name))
+        });
+        let none = || format!("agent {} has no tools: there is no {}.", a.name, unknown.join(" or "));
+        warnings.extend(near.or_else(|| (!list.is_empty() && unknown.len() == list.len()).then(none)));
+    }
     // MCP tools join after `--tools` (which names built-ins) and before `--disallowedTools`.
     if let Some(m) = &opts.mcp {
         for t in m.tools() {
@@ -1476,8 +1488,9 @@ pub fn build_session(
     hooks.disabled = opts.bare || settings.bool("/disableAllHooks") == Some(true);
     hooks.shell = Some(shell.clone());
     if let Some(agent) = &main_agent {
-        if let Some(allowed) = &agent.tools {
-            tools.retain(|n| allowed.iter().any(|a| a == n));
+        tools.retain(|n| agent.has_tool(n));
+        if !agent.limits().is_empty() {
+            permissions.limits.push(agent.limits());
         }
     }
 
@@ -1601,7 +1614,7 @@ pub fn build_session(
     });
     if tools.get("Task").is_none()
         && opts.tools.as_ref().map(|t| t.iter().any(|x| x.contains("Task") || x == "default")).unwrap_or(true)
-        && main_agent.as_ref().and_then(|a| a.tools.as_ref()).map(|t| t.iter().any(|x| x == "Task")).unwrap_or(true)
+        && main_agent.as_ref().is_none_or(|a| a.has_tool("Task"))
         && !removed.iter().any(|r| r == "Task")
     {
         tools.register(Arc::new(kodact_agents::TaskTool { rt: agent_rt.clone() }));

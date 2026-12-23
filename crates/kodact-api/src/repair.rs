@@ -4,7 +4,9 @@
 //! a call cut off by `max_tokens` is incomplete, and running a repaired half of it
 //! would be wrong. The repairs are the mistakes open-weight models make in long
 //! arguments: a missing comma between fields, raw newlines or tabs inside a string,
-//! a missing closing quote or brace, and stray closers after a complete object.
+//! a missing closing quote or brace, stray closers after a complete object, a comma after the
+//! last field, Python's `True`, `False` and `None`, a code fence around the object, and the
+//! object encoded twice (as a string).
 
 use serde_json::{Map, Value};
 
@@ -13,11 +15,13 @@ const MAX_FIXES: usize = 8;
 
 /// The repaired arguments, when a small fix turns `raw` into a JSON object.
 pub fn repair_json(raw: &str) -> Option<Map<String, Value>> {
-    let mut s = escape_controls_in_strings(raw.trim());
-    let mut closed = false;
+    let mut s = escape_controls_in_strings(unfenced(raw.trim()));
+    let (mut closed, mut loosened) = (false, false);
     for _ in 0..MAX_FIXES {
         let err = match serde_json::from_str::<Value>(&s) {
             Ok(Value::Object(m)) => return Some(m),
+            // Encoded twice. Not repaired further: what is in it must be an object as it stands.
+            Ok(Value::String(inner)) => return serde_json::from_str(&inner).ok(),
             Ok(_) => return None,
             Err(e) => e,
         };
@@ -33,11 +37,53 @@ pub fn repair_json(raw: &str) -> Option<Map<String, Value>> {
         } else if msg.starts_with("expected `,` or `}`") || msg.starts_with("expected `,` or `]`") {
             let at = byte_offset(&s, err.line(), err.column())?;
             s = insert_comma(&s, at)?;
+        } else if !loosened {
+            s = as_json(&s);
+            loosened = true;
         } else {
             return None;
         }
     }
     None
+}
+
+/// The text inside a Markdown code fence that holds all of `s`, or `s`.
+fn unfenced(s: &str) -> &str {
+    let inside = s.strip_prefix("```").and_then(|r| r.strip_suffix("```")).and_then(|r| r.split_once('\n'));
+    match inside {
+        Some((language, body)) if !language.contains('{') => body.trim(),
+        _ => s,
+    }
+}
+
+/// Outside strings: a comma before a closing bracket left out, Python's constants as JSON's.
+fn as_json(s: &str) -> String {
+    let (mut out, mut in_string, mut escaped) = (String::with_capacity(s.len()), false, false);
+    let mut rest = s;
+    while let Some(c) = rest.chars().next() {
+        if in_string {
+            in_string = escaped || c != '"';
+            escaped = !escaped && c == '\\';
+        } else if c == '"' {
+            in_string = true;
+        } else if c == ',' && rest[1..].trim_start().starts_with(['}', ']']) {
+            rest = &rest[1..];
+            continue;
+        } else if c.is_ascii_alphabetic() {
+            let end = rest.find(|c: char| !c.is_ascii_alphanumeric() && c != '_').unwrap_or(rest.len());
+            out.push_str(match &rest[..end] {
+                "True" => "true",
+                "False" => "false",
+                "None" => "null",
+                word => word,
+            });
+            rest = &rest[end..];
+            continue;
+        }
+        out.push(c);
+        rest = &rest[c.len_utf8()..];
+    }
+    out
 }
 
 /// Raw control characters inside strings, escaped as JSON requires.
@@ -177,6 +223,26 @@ mod tests {
     fn stray_closers_after_the_object() {
         assert_eq!(fixed(r#"{"command": "ls"}}"#), Some(json!({"command": "ls"})));
         assert_eq!(fixed(r#"{"command": "ls"} ]"#), Some(json!({"command": "ls"})));
+    }
+
+    #[test]
+    fn slips_of_python_and_markdown() {
+        let ls = Some(json!({"command": "ls, }", "background": false}));
+        for raw in [
+            r#"{"command": "ls, }", "background": false,}"#,
+            r#"{"command": "ls, }", "background": False}"#,
+            "```json\n{\"command\": \"ls, }\", \"background\": false}\n```",
+            r#""{\"command\": \"ls, }\", \"background\": false}""#,
+        ] {
+            assert_eq!(fixed(raw), ls, "{raw}");
+        }
+        assert_eq!(
+            fixed(r#"{"a": [1, None, True, ], "b": "None, \" True, ]", }"#),
+            Some(json!({"a": [1, null, true], "b": "None, \" True, ]"}))
+        );
+        for raw in ["{'command': 'ls'}", r#"{"a": Falsey}"#, r#""ls""#, "```\nls\n```", r#"{"a": 1,"#] {
+            assert_eq!(fixed(raw), None, "{raw}");
+        }
     }
 
     #[test]

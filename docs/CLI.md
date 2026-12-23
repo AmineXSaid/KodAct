@@ -131,11 +131,12 @@ turns, so a command typed during a turn runs after it. In the terminal UI,
 even mid-turn.
 
 **`@` mentions** (every mode: TUI, REPL, `-p`, stream-json). A prompt that
-names `@path` (at the start or after a space; `@"name with spaces.md"`
+names `@path` (at the start, or after a space or `(`; `@"name with spaces.md"`
 quoted; `~/` for the home directory, other paths from the working directory)
 gets that file's contents attached, so the model needn't Read it. Your text
 is kept as typed (history, `/rewind` and hooks see it so); the contents
 follow in a separate system-reminder block, one `<file path="...">` each.
+`@path#L3-5`, `@path#L3` and `@path:3` attach those lines, numbered.
 A directory gets a listing (at most 200 entries, `.gitignore` respected).
 Images, PDFs and binary files aren't inlined: a note tells the model to use
 Read. Limits: 50,000 characters per file (the middle is cut), 10 files and
@@ -143,7 +144,8 @@ Read. Limits: 50,000 characters per file (the middle is cut), 10 files and
 is a read: it follows Read's permission rules without prompting, so a file
 outside the working directories or matched by an ask or deny rule isn't
 attached (the note says why). Attached files count as read, so the model can
-Edit them at once. `@name` with no such file, and emails, are left alone. In
+Edit them at once. A file name that isn't there (`@gone.txt`) gets a note saying
+so; emails and other names (`@types/node`, `@alice`) are left alone. In
 stream-json only a message that is a single text block is scanned. A
 `/loop` prompt and each scheduled run of it are scanned too (each run reads
 the files as they are then). Other slash commands and `!shell` lines aren't scanned (custom commands attach the
@@ -775,7 +777,7 @@ the context window to compact in time, and prices to show costs.
 | Config (settings, `KODACT.md`, agents, commands) | `$XDG_CONFIG_HOME/kodact`, else `~/.config/kodact` (Linux), `~/Library/Application Support/kodact` (macOS), `%APPDATA%\kodact` (Windows) | `KODACT_HOME` |
 | State (sessions, file history, debug logs, feedback bundles, prompt history) | `$XDG_STATE_HOME/kodact`, else the platform state or local-data directory. Kept to its owner (mode 0700 on Unix). If it can't be written, the session starts unsaved and says so | `KODACT_HOME/state` |
 | Cache | `$XDG_CACHE_HOME/kodact`, else the platform cache directory | `KODACT_HOME/cache` |
-| Project | `.kodact/` in the project, plus `KODACT.md` files from the root down to the cwd (a directory's `AGENTS.md` when it has no `KODACT.md`). Agents (and later commands, skills and output styles) are also read from the vendor-neutral `.agents/<kind>/`, below `.kodact/<kind>/` in precedence | — |
+| Project | `.kodact/` in the project, plus `KODACT.md` files from the root down to the cwd (a directory's `AGENTS.md` when it has no `KODACT.md`). Agents, commands, skills and output styles are read from `.claude/<kind>/`, then the vendor-neutral `.agents/<kind>/`, then `.kodact/<kind>/`, each from the repository's root down to the cwd: the later one wins. Settings are the cwd's own | — |
 
 **Environment variables:**
 
@@ -958,6 +960,12 @@ the session's model stays); both end with the turn. In the body:
 
 A skill of yours with the same name replaces one, and so does
 `KODACT_PROMPTS_DIR/skills/<name>.md`.
+
+**Agents** are files `agents/<name>.md` (`name`, `description`, `tools`, `model`,
+`effort`, then the agent's prompt). `tools` names its tools; without it, it has all.
+`Bash(git log:*)` or `Edit(docs/**)` gives it that much of the tool: any other call
+of it is denied, in every permission mode. A misspelled tool, or a list that leaves
+the agent none, is reported at start.
 
 **Skills** are folders `skills/<name>/SKILL.md`, with frontmatter `name` and
 `description`. The model sees only names and descriptions, and loads a body
@@ -1154,10 +1162,12 @@ treated like `settings.json`: a repository can ship one.
 
 **What runs unasked because it only reads** (Manual, and Plan):
 - a command whose program and arguments are both known to read. `sort f`,
-  `git branch -a` and `sed -n 5p f` run; `sort -o out f`, `git branch -D x`,
+  `git branch -a`, `git for-each-ref`, `git stash list` and `sed -n 5p f` run; `sort -o out f`, `git branch -D x`,
   `sed -n 'w out' f`, `env cmd` and `cat <(cmd)` are asked about (denied in
   Plan). An argument the shell computes (`{-o,out}`, `${x:-…}`) counts as
-  unknown;
+  unknown. Throwing output away or joining streams changes nothing
+  (`ls 2>/dev/null`, `git log 2>&1 | head`), nor does a `>` in quotes
+  (`grep 'a > b' f`); a redirect to a file is asked about;
 - in Plan, `curl` and `wget` too, with options known to fetch and print. One
   that writes a file, sends data or a local file, or holds a `$(…)`, is denied.
 

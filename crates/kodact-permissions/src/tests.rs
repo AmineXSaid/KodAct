@@ -856,3 +856,115 @@ fn a_rule_for_a_folder_in_brackets_covers_it() {
     assert_eq!(literal_glob("app/[[...all]]/{x}.{ts,tsx}").unwrap(), "app/[[][[]...all[]][]]/[{]x[}].{ts,tsx}");
     assert_eq!(literal_glob("src/**/*.{ts,tsx}"), None);
 }
+
+/// `ls 2>/dev/null` and `grep 'a > b' f` were asked about in Manual and refused in Plan, and Auto
+/// refused `ls /usr 2>/dev/null` where it runs `ls /usr`.
+#[test]
+fn a_redirect_into_nothing_and_a_quoted_one_leave_a_read_a_read() {
+    use crate::command_is_read_only as reads;
+    for c in [
+        "ls 2>/dev/null",
+        "ls 2>&1 | head -3",
+        "git log -1 > /dev/null 2>&1",
+        "cat a &>/dev/null",
+        "cat a >>/dev/null",
+        "ls >&2",
+        "ls 2>&-",
+        "grep -n 'a > b' f",
+        "echo \"a -> b\" 2>/dev/null",
+        "echo a \\> b",
+        "ls a2 2> /dev/null || echo none # it's > fine",
+    ] {
+        assert!(reads(c), "{c}");
+    }
+    for c in [
+        "ls > x",
+        "ls >x 2>/dev/null",
+        "ls 2>/dev/null >x",
+        "ls &>x",
+        "ls >&x",
+        "ls >| /dev/null",
+        "ls > /dev/nullx",
+        "ls > /dev/null/../x",
+        "ls > '/dev/null'x",
+        "ls 2>&1x",
+        "cat <>x",
+        "ls > >(tee x)",
+        "ls > /dev/null; touch x",
+        "echo 'a' > x 'b'",
+        "echo \"$(touch x)\" 2>/dev/null",
+        "cat <<EOF\nit's\nEOF\ncat > x",
+        "sort -o x a 2>/dev/null",
+        "uniq a b 2>/dev/null",
+        "ls 'a > /dev/null",
+    ] {
+        assert!(!reads(c), "{c}");
+    }
+}
+
+/// An apostrophe in a comment opened a quote, and the lines after it were taken for its text:
+/// Manual ran them unasked, and a deny rule did not see them.
+#[test]
+fn a_comment_hides_no_command() {
+    for c in ["ls # it's\nrm x", "ls;# it's\nrm x", "# don't\nrm x", "(ls # it's\n)\nrm x", "(ls # it's\nrm x)"] {
+        assert!(!crate::command_is_read_only(c), "{c}");
+        let e = engine(PermissionMode::BypassPermissions, &[], &[], &["Bash(rm:*)"]);
+        assert_eq!(e.decide(&bash(c)).behavior(), Behavior::Deny, "{c}");
+        let e = engine(PermissionMode::Default, &["Bash(ls:*)"], &[], &[]);
+        assert_ne!(e.decide(&bash(c)).behavior(), Behavior::Allow, "{c}");
+    }
+    // Only a `#` that starts a word starts a comment.
+    for (c, parts) in [
+        ("echo a#b; ls", vec!["echo a#b", "ls"]),
+        ("echo '# a'; ls", vec!["echo '# a'", "ls"]),
+        ("echo $# ${#x}; ls", vec!["echo $# ${#x}", "ls"]),
+        ("echo a\\ #b; ls", vec!["echo a\\ #b", "ls"]),
+        ("ls # a; b\npwd", vec!["ls", "pwd"]),
+        ("echo $(ls # ) it's\npwd) x; ls", vec!["echo $(ls # ) it's\npwd) x", "ls"]),
+    ] {
+        assert_eq!(crate::split_compound(c), parts, "{c}");
+    }
+}
+
+/// `tools: Bash(ls:*)` in an agent's file is that much of Bash, in every mode.
+#[test]
+fn an_agent_with_part_of_a_tool_has_no_more_of_it() {
+    let rules = |l: &[&str]| l.iter().map(|r| Rule::parse(r).unwrap()).collect::<Vec<_>>();
+    let mut e = engine(PermissionMode::BypassPermissions, &["Bash"], &[], &[]);
+    e.limits.push(rules(&["Bash(ls:*)", "Bash(git log:*)", "Edit(src/**)"]));
+    let decided = |c: &str| e.decide(&bash(c)).behavior();
+    assert_eq!(decided("ls -la && git log -1"), Behavior::Allow);
+    for c in ["touch x", "ls; touch x", "ls $(touch x)", "git push"] {
+        assert_eq!(decided(c), Behavior::Deny, "{c}");
+    }
+    assert_eq!(e.decide(&edit("src/a.rs")).behavior(), Behavior::Allow);
+    assert_eq!(e.decide(&edit("b.rs")).behavior(), Behavior::Deny);
+}
+
+/// The time grew with the square of the command: a file of 20,000 lines written through a heredoc
+/// took 22 s to judge.
+#[test]
+fn a_long_command_is_judged_in_no_time() {
+    let started = std::time::Instant::now();
+    for line in ["it's a line / with $(sub) \"x\n", "a $( that never closes\n", "echo $(echo a)\n"] {
+        let c = format!("cat > big.txt <<'EOF'\n{}EOF", line.repeat(6_000));
+        let e = engine(PermissionMode::Auto, &[], &[], &[]);
+        assert_eq!(e.decide(&bash(&c)).behavior(), Behavior::Allow, "{line}");
+    }
+    assert!(started.elapsed().as_secs() < 10, "{:?}", started.elapsed());
+}
+
+/// Commands nested more than eight deep were not looked at: Auto ran them, and thousands of them
+/// overflowed the stack.
+#[test]
+fn a_deeply_nested_command_is_seen_or_asked_about() {
+    let nested = |n: usize, inner: &str| format!("{}{inner}{}", "echo $(".repeat(n), ")".repeat(n));
+    let auto = |c: &str| engine(PermissionMode::Auto, &[], &[], &[]).decide(&bash(c)).behavior();
+    assert_eq!(auto(&nested(12, "ls")), Behavior::Allow);
+    assert_ne!(auto(&nested(12, "rm x")), Behavior::Allow);
+    let deny = engine(PermissionMode::BypassPermissions, &[], &[], &["Bash(rm:*)"]);
+    assert_eq!(deny.decide(&bash(&nested(12, "rm x"))).behavior(), Behavior::Deny);
+    for n in [60, 3_000] {
+        assert_ne!(auto(&nested(n, "ls")), Behavior::Allow, "{n}");
+    }
+}

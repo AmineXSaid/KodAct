@@ -1,3 +1,5 @@
+use crate::scan::{starts_comment, Cursor};
+
 /// Split a shell command line into its simple commands at `&&`, `||`, `;`,
 /// `|`, `&` and newlines, ignoring separators inside quotes. Subshell and
 /// substitution syntax (`$(...)`, backticks) is kept inside its command so a
@@ -7,8 +9,8 @@ pub fn split_compound(cmd: &str) -> Vec<String> {
 }
 
 /// Whether the text left (`rest`) ends each heredoc in turn with its delimiter's line.
-fn all_end(rest: &std::iter::Peekable<std::str::Chars>, heredocs: &[(String, bool, Option<usize>)]) -> bool {
-    let text: String = rest.clone().collect();
+fn all_end(rest: &[char], heredocs: &[(String, bool, Option<usize>)]) -> bool {
+    let text: String = rest.iter().collect();
     let mut lines = text.split('\n');
     heredocs.iter().all(|(delim, dash, _)| lines.any(|l| (if *dash { l.trim_start_matches('\t') } else { l }) == delim))
 }
@@ -34,7 +36,8 @@ pub enum Separator {
 pub fn split_with_separators(cmd: &str) -> Vec<(String, Separator)> {
     let mut out: Vec<(String, Separator)> = vec![];
     let mut cur = String::new();
-    let mut chars = cmd.chars().peekable();
+    let all: Vec<char> = cmd.chars().collect();
+    let mut chars = Cursor::new(&all);
     let (mut single, mut double, mut paren, mut tick) = (false, false, 0i32, false);
     // Heredocs opened on this line, `(delimiter, <<- strips tabs, index of the command in out)`:
     // their bodies, up to the delimiter's line, belong to that command. Split by lines, a
@@ -52,7 +55,7 @@ pub fn split_with_separators(cmd: &str) -> Vec<(String, Separator)> {
             if dash {
                 cur.push(chars.next().unwrap_or('-'));
             }
-            while let Some(&n) = chars.peek().filter(|n| **n == ' ' || **n == '\t') {
+            while let Some(&n) = chars.peek().filter(|&&n| n == ' ' || n == '\t') {
                 cur.push(n);
                 chars.next();
             }
@@ -72,16 +75,28 @@ pub fn split_with_separators(cmd: &str) -> Vec<(String, Separator)> {
             continue;
         }
         // A substitution is one unit, whatever is in it: a message's text in a heredoc holds quotes.
-        if c == '$' && !single && !tick && paren == 0 && chars.peek() == Some(&'(') {
-            if let Some(len) = crate::scan::group_len(chars.clone()) {
+        if c == '$' && !single && !tick && paren == 0 {
+            if let Some(group) = chars.group() {
                 cur.push(c);
-                cur.extend(chars.by_ref().take(len));
+                cur.extend(group);
                 continue;
             }
         }
+        // A comment runs nothing, and an apostrophe in it opens no quote: `ls # it's` hid the
+        // commands on the lines after it.
+        let word_starts = starts_comment(cur.chars().next_back()) && !cur.ends_with("\\ ");
+        if c == '#' && !single && !double && !tick && word_starts {
+            let comment: String = std::iter::once(c)
+                .chain(std::iter::from_fn(|| chars.peek().is_some_and(|n| *n != '\n').then(|| chars.next()).flatten()))
+                .collect();
+            if paren > 0 {
+                cur.push_str(&comment);
+            }
+            continue;
+        }
         // A heredoc whose end line never comes is not taken for one: the lines after it stay
         // commands (as a caller that has already cut the bodies out passes them).
-        if !quoted && c == '\n' && !heredocs.is_empty() && !all_end(&chars, &heredocs) {
+        if !quoted && c == '\n' && !heredocs.is_empty() && !all_end(chars.rest(), &heredocs) {
             heredocs.clear();
         }
         if !quoted && c == '\n' && !heredocs.is_empty() {
@@ -161,6 +176,67 @@ pub fn split_with_separators(cmd: &str) -> Vec<(String, Separator)> {
         out.push((cur.trim().to_string(), Separator::End));
     }
     out
+}
+
+/// The command without the redirects that write no file: into the null device (`2>/dev/null`,
+/// `&>/dev/null`) and onto a stream already open (`2>&1`). `None` when another redirect is left. A
+/// `>` in quotes is text: `grep 'a > b' f`.
+pub fn without_quiet_redirects(part: &str) -> Option<String> {
+    if part.contains("<<") {
+        return (!part.contains('>')).then(|| part.to_string()); // A heredoc's text has quotes of its own.
+    }
+    let c: Vec<char> = part.chars().collect();
+    let ends = |i: usize| c.get(i).is_none_or(|x| x.is_whitespace());
+    let (mut out, mut i, mut single, mut double) = (String::new(), 0, false, false);
+    while i < c.len() {
+        match c[i] {
+            '\\' if !single => {
+                out.push(c[i]);
+                i += 1;
+            }
+            '\'' if !double => single = !single,
+            '"' if !single => double = !double,
+            '>' if !single && !double => {
+                if out.ends_with('<') {
+                    return None;
+                }
+                // `2>` and `&>`: which stream.
+                let word = out.trim_end_matches(|x: char| x.is_ascii_digit() || x == '&').len();
+                if out[..word].chars().next_back().is_none_or(char::is_whitespace) || out.ends_with('&') {
+                    out.truncate(word);
+                }
+                i += 1;
+                if c.get(i) == Some(&'>') {
+                    i += 1;
+                }
+                if c.get(i) == Some(&'&') {
+                    let from = i + 1;
+                    i = from;
+                    while c.get(i).is_some_and(char::is_ascii_digit) {
+                        i += 1;
+                    }
+                    i += usize::from(i == from && c.get(i) == Some(&'-'));
+                    if i == from || !ends(i) {
+                        return None;
+                    }
+                } else {
+                    while matches!(c.get(i), Some(' ' | '\t')) {
+                        i += 1;
+                    }
+                    let null: Vec<char> = "/dev/null".chars().collect();
+                    if !c[i.min(c.len())..].starts_with(&null) || !ends(i + null.len()) {
+                        return None;
+                    }
+                    i += null.len();
+                }
+                continue;
+            }
+            _ => {}
+        }
+        out.extend(c.get(i));
+        i += 1;
+    }
+    (!single && !double).then_some(out)
 }
 
 /// The files a simple command's redirects write (`> f`, `>>f`, `2> f`, `&> f`, `>| f`), quotes

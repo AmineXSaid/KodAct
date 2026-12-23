@@ -335,6 +335,7 @@ async fn a_child_saves_what_does_not_fit_in_the_sessions_spill_directory() {
             seed: None,
             checkpoint_turn: None,
             dir: None,
+            limits: vec![],
         })
         .unwrap();
     assert!(s.rt.spill_dir.is_some());

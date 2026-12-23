@@ -677,9 +677,11 @@ pub fn leaves_files_alone(command: &str) -> bool {
     let parts = kodact_permissions::split_compound(command);
     !parts.is_empty()
         && parts.iter().all(|p| {
-            if p.contains('>') || p.contains("$(") || p.contains('`') {
+            if p.contains("$(") || p.contains('`') {
                 return false;
             }
+            let Some(p) = kodact_permissions::without_quiet_redirects(p) else { return false };
+            let p = p.as_str();
             let all = words(p);
             let w = skip_wrappers(&all);
             w.first().is_some_and(|f| PROCESS_TOOLS.contains(&program(f)))

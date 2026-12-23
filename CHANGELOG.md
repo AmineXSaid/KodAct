@@ -10,6 +10,27 @@
   more after a short pause, and a quoted search that finds nothing is asked
   again without its quotes and operators, saying so above the results.
 
+### Ordinary commands and names are read as they are meant
+- **A command hidden behind a comment ran unasked.** After `ls # it's`, the
+  apostrophe swallowed the next lines: Manual and Plan took them for part of
+  `ls`, and deny rules did not see them. Also, commands nested more than eight
+  `$(…)` deep were not judged in Auto, and thousands of them crashed KodAct.
+- **Manual asked before `ls 2>/dev/null`, `git log 2>&1` and `grep 'a > b' f`,
+  and Plan and `-p` refused them.** Auto refused `ls /usr 2>/dev/null`. They run.
+- `git for-each-ref`, `rev-list`, `ls-tree`, `merge-base`, `cat-file`, `grep`,
+  `stash list`, `worktree list` and `reflog` count as reads too.
+- **An agent with `tools: Bash(ls:*)` had no tools.** It has that much of Bash,
+  and **no more in any mode**. Misspelled tools are reported.
+- **In a subfolder, the repository's `.kodact/commands`, `skills`, `agents` and
+  `output-styles` were not found**; now they are, as its `.claude/` ones were.
+- `(@a.rs)`, `@a.rs#L3-5` and `@a.rs:7` attach the file or those lines; a file
+  that isn't there is said to the model.
+- A trailing comma, Python's `False`, a code fence, or arguments encoded twice no
+  longer cost the model a turn.
+- A file of thousands of lines written through a heredoc is judged at once (22 s
+  for 20,000 lines).
+- `/REVIEW` runs your own `review.md`, not the bundled skill.
+
 ### Slashes, brackets and misspellings
 - **Auto refused ordinary commands because of a `/`**: `awk '{print $1 / $3}'`,
   `python3 -c 'print(4 / 2)'`, `sed 's/ / /g'`, `tr '/' '_'`, `$((4 / 2))`, a

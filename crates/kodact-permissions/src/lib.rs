@@ -22,7 +22,7 @@ pub use mode::{force_pushes, rewrites_git_history, PermissionMode};
 pub use paths::{is_protected, is_secret, is_within, normalize};
 pub use readonly::{command_is_read_only, git_only_reads, reads_the_web};
 pub use rule::{literal_glob, Rule, RuleError, RuleSpec};
-pub use shell::{split_compound, split_with_separators, Separator};
+pub use shell::{split_compound, split_with_separators, without_quiet_redirects, Separator};
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
@@ -259,6 +259,9 @@ pub struct Engine {
     /// `--restricted`: file tools never reach outside the working directories (and the read
     /// dirs), whatever the mode or rules say.
     pub confined: bool,
+    /// What an agent file leaves of a tool (`tools: Bash(ls:*)`): a call to a tool named in one of
+    /// these lists must be covered by that list, whatever the mode or other rules say.
+    pub limits: Vec<Vec<Rule>>,
     /// Files an allowed command's redirect made in this session: it may write them again.
     outputs: Arc<Mutex<HashSet<PathBuf>>>,
 }
@@ -283,6 +286,7 @@ impl Engine {
             turn_allow: vec![],
             turn_removed: vec![],
             confined: false,
+            limits: vec![],
             outputs: Arc::default(),
         }
     }
@@ -363,6 +367,11 @@ impl Engine {
 
     /// The allow rule(s) covering `req`, joined for display.
     fn allow_rule_for(&self, req: &Request) -> Option<String> {
+        self.covering(&self.allow_rules().collect::<Vec<_>>(), req)
+    }
+
+    /// Those of `rules` that cover `req` between them, joined for display.
+    fn covering(&self, rules: &[&Rule], req: &Request) -> Option<String> {
         if let Subject::Command(cmd) = &req.subject {
             let parts = split_compound(cmd);
             if parts.is_empty() {
@@ -384,8 +393,8 @@ impl Engine {
                     read_only: req.read_only,
                     sandboxed: req.sandboxed,
                 };
-                let r = self
-                    .allow_rules()
+                let r = rules
+                    .iter()
                     .find(|r| r.matches(&sub, &self.cwd, MatchMode::All) && self.redirects_within(r, &sub.subject))?;
                 let name = r.to_string();
                 if !used.contains(&name) {
@@ -394,7 +403,7 @@ impl Engine {
             }
             return Some(used.join(", "));
         }
-        let rule = self.allow_rules().find(|r| r.matches(req, &self.cwd, MatchMode::All))?;
+        let rule = rules.iter().find(|r| r.matches(req, &self.cwd, MatchMode::All))?;
         // An allow on a path covers where the path really leads, or it does not apply:
         // `Read(./docs/**)` is no leave to read what a link under docs/ points to elsewhere.
         if let Subject::Path { path, write } = &req.subject {
@@ -402,7 +411,7 @@ impl Engine {
             let real = paths::real(&written);
             if real != written && !self.in_working_dirs(&written) {
                 let through = Request { subject: Subject::Path { path: real, write: *write }, ..req.clone() };
-                self.allow_rules().find(|r| r.matches(&through, &self.cwd, MatchMode::All))?;
+                rules.iter().find(|r| r.matches(&through, &self.cwd, MatchMode::All))?;
             }
         }
         Some(rule.to_string())
@@ -502,7 +511,16 @@ impl Engine {
                 },
             };
         }
-        // 1c. A confined session's file tools stay inside the working directories.
+        // 1c. An agent whose file gives it part of a tool.
+        for list in &self.limits {
+            let of_tool: Vec<&Rule> = list.iter().filter(|r| r.tool == req.tool).collect();
+            if !of_tool.is_empty() && self.covering(&of_tool, req).is_none() {
+                let only: Vec<String> = of_tool.iter().map(|r| r.to_string()).collect();
+                let rule = format!("of this agent's file, which gives it only {}", only.join(", "));
+                return Decision::Deny { reason: Reason::Rule { behavior: Behavior::Deny, rule } };
+            }
+        }
+        // 1d. A confined session's file tools stay inside the working directories.
         if self.confined {
             if let Subject::Path { path, write } = &req.subject {
                 let readable = !*write
