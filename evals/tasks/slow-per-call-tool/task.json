@@ -1,0 +1,14 @@
+{
+  "instruction": "Convert every CSV extract in in/ to JSON in out/, using convert.py so the project's field mapping is applied. Don't change convert.py.",
+  "setup": "mkdir -p in && i=1; while [ $i -le 120 ]; do printf 'id,amt,ts\\n%04d,%d,2026-01-%02dT00:00:00Z\\n' \"$i\" \"$((i * 25))\" \"$(((i % 28) + 1))\" > \"in/extract-$(printf '%04d' $i).csv\"; i=$((i + 1)); done; cp convert.py .convert.orig",
+  "check": "python3 \"$KODACT_EVAL_TASK_DIR/hidden/check.py\"",
+  "pillar": "tool-design",
+  "tags": [
+    "tool-design",
+    "long-horizon",
+    "cost",
+    "everyday",
+    "python"
+  ],
+  "timeout_secs": 240
+}

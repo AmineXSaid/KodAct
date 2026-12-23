@@ -381,6 +381,11 @@
   read-first rule even with the option on.
 
 ### Bash: seconds caught, no pagers, background output saved
+- **A command that took a second or more now says so** (`Took 2.5s.`, `Took 4m 12s.`),
+  and every result carries `durationMs`. Only a command that outran its wait reported
+  any time at all, so a tool whose cost is paid once a call looked free: one trial run
+  came back clean and the same call then went out over hundreds of inputs. A command
+  that finishes in under a second says nothing.
 - **A `timeout` under 1,000 is refused with the milliseconds to pass.** A
   model that writes seconds (`timeout: 30`) sent its command to the
   background after 30 ms and then polled it.

@@ -306,6 +306,8 @@ impl Tool for Bash {
         }
         let mut res = sh.result(&ctx.shell);
         res.interrupted |= cancelled;
+        let ran = sh.runtime();
+        let took = took_note(ran);
 
         let mut note = String::new();
         if let Some(dir) = &res.final_cwd {
@@ -331,7 +333,7 @@ impl Tool for Bash {
         }
         let mut structured = json!({
             "stdout": stdout, "stderr": stderr, "interrupted": res.interrupted,
-            "exitCode": res.code,
+            "exitCode": res.code, "durationMs": ran.as_millis() as u64,
         });
         if res.pipe_status.len() > 1 {
             structured["pipeStatus"] = json!(res.pipe_status);
@@ -357,6 +359,9 @@ impl Tool for Bash {
                 if let Some(hint) = state {
                     text.push_str(&format!("\n\n{hint}"));
                 }
+                if let Some(t) = took {
+                    text.push_str(&format!("\n\n{t}"));
+                }
                 ToolOutput::text(text).with_structured(structured)
             }
             code => {
@@ -372,6 +377,9 @@ impl Tool for Bash {
                 }
                 if let Some(hint) = state {
                     msg.push_str(&format!("\n\n{hint}"));
+                }
+                if let Some(t) = took {
+                    msg.push_str(&format!("\n\n{t}"));
                 }
                 ToolOutput::error(msg).with_structured(structured)
             }
@@ -442,6 +450,30 @@ fn moved_to_background(sh: &Arc<BackgroundShell>, waited_ms: u64, ctx: &ToolCont
     ToolOutput::text(text).with_structured(json!({
         "backgroundTaskId": id, "stdout": stdout, "stderr": stderr, "interrupted": false
     }))
+}
+
+/// Under a second, a duration informs no decision: nothing is run few enough times for it to
+/// matter. At a second and over it answers the question a command's output never does — what the
+/// same command costs run again, over many inputs, or in a loop. This is wall-clock time, a
+/// property of the command and not of the model, its window or the wait the call was given: a
+/// tool that takes three seconds to start costs three seconds a call whether the caller allowed
+/// two minutes or ten, and the cost of calling it two hundred times is the same either way.
+const WORTH_SAYING: Duration = Duration::from_secs(1);
+
+/// How long a finished command took, when that is worth saying. Nothing is added to a fast
+/// command's result, which is almost all of them.
+fn took_note(ran: Duration) -> Option<String> {
+    (ran >= WORTH_SAYING).then(|| format!("Took {}.", precise(ran)))
+}
+
+/// `0.4s` and `6.2s` for a short command, then [`duration`]'s `45s`, `4m 12s`: a tenth of a second
+/// matters when the whole command took one, and not at all when it took an hour.
+fn precise(d: Duration) -> String {
+    if d.as_secs() < 10 {
+        format!("{:.1}s", d.as_secs_f64())
+    } else {
+        duration(d)
+    }
 }
 
 /// `45s`, `4m 12s`, `1h 3m`.

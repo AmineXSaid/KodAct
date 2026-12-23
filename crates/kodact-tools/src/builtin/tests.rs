@@ -212,6 +212,43 @@ async fn bash_timeout_moves_the_command_to_the_background() {
 }
 
 #[tokio::test]
+async fn a_slow_command_reports_how_long_it_took_and_a_fast_one_says_nothing() {
+    let d = tempfile::tempdir().unwrap();
+    let c = ctx(d.path());
+    // A second and a quarter: what this costs run over many inputs, or in a loop, is a fact the
+    // output alone never carries. The default wait is two minutes and the longest is ten, and the
+    // note does not depend on either: the cost of calling a slow tool 200 times is the same under
+    // both.
+    for budget in [2_000u64, 600_000] {
+        let out = Bash::default().call(json!({"command": "sleep 1.25; echo done", "timeout": budget}), &c).await;
+        let t = out.text_content();
+        assert!(!out.is_error, "{t}");
+        assert!(t.contains("done"), "{t}");
+        assert!(t.contains("Took ") && t.trim_end().ends_with("s."), "the duration is stated: {t}");
+        assert!(out.structured.as_ref().unwrap()["durationMs"].as_u64().unwrap() >= 1250, "{out:?}");
+    }
+
+    // A command that finishes in no time is not commented on, whatever it was allowed.
+    let out = Bash::default().call(json!({"command": "echo done", "timeout": 2000}), &c).await;
+    let t = out.text_content();
+    assert_eq!(t, "done", "a fast command's result is left alone: {t}");
+    assert!(out.structured.as_ref().unwrap()["durationMs"].is_u64(), "{out:?}");
+
+    // A failing command is timed too: the exit code and the cost are separate facts.
+    let out = Bash::default().call(json!({"command": "sleep 1.25; exit 3", "timeout": 5000}), &c).await;
+    let t = out.text_content();
+    assert!(out.is_error && t.starts_with("Exit code 3") && t.contains("Took "), "{t}");
+}
+
+#[tokio::test]
+async fn the_duration_a_command_reports_is_read_at_the_scale_it_ran() {
+    use crate::builtin::bash::duration;
+    assert_eq!(duration(Duration::from_secs(45)), "45s");
+    assert_eq!(duration(Duration::from_secs(252)), "4m 12s");
+    assert_eq!(duration(Duration::from_secs(3780)), "1h 3m");
+}
+
+#[tokio::test]
 async fn a_moved_command_can_be_stopped_with_its_children() {
     let d = tempfile::tempdir().unwrap();
     let c = ctx(d.path());

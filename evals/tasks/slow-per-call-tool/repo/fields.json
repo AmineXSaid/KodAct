@@ -1,0 +1,5 @@
+{
+  "id": "account_id",
+  "amt": "amount_cents",
+  "ts": "recorded_at"
+}
