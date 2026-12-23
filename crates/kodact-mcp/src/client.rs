@@ -44,11 +44,7 @@ impl std::fmt::Debug for SdkSlot {
 impl ConnectOptions {
     pub fn new(cwd: &Path) -> Self {
         let ms = |k: &str, d: u64| {
-            std::env::var(k)
-                .ok()
-                .and_then(|v| v.parse::<u64>().ok())
-                .map(Duration::from_millis)
-                .unwrap_or(Duration::from_millis(d))
+            kodact_api::numbers::from_env(k, 1).map(Duration::from_millis).unwrap_or(Duration::from_millis(d))
         };
         ConnectOptions {
             cwd: cwd.to_path_buf(),

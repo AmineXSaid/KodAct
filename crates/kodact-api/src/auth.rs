@@ -29,6 +29,10 @@ pub enum KeyFrom {
     GeminiKey,
     /// A key helper command: `apiKeyHelper`, `openai.apiKeyHelper` or `gemini.apiKeyHelper`.
     Helper(&'static str),
+    /// The variable a named endpoint's `apiKeyEnv` gives.
+    Variable(&'static str),
+    /// A named endpoint without a key: its place in the settings (`endpoints.work`).
+    NoneFor(&'static str),
 }
 
 /// The endpoint a request went to and where its settings came from.
@@ -59,13 +63,25 @@ impl Origin {
             KeyFrom::AuthToken => "KODACT_AUTH_TOKEN",
             KeyFrom::OpenAiKey => "KODACT_OPENAI_API_KEY",
             KeyFrom::GeminiKey => "KODACT_GEMINI_API_KEY",
-            KeyFrom::Helper(s) => s,
+            KeyFrom::Helper(s) | KeyFrom::Variable(s) => s,
+            KeyFrom::NoneFor(_) => "none",
         }
     }
 
     /// For a 401 or 403: which key was refused, and what to change.
     pub fn auth_hint(&self) -> String {
         let what = match (self.backend, self.key_from) {
+            (_, KeyFrom::Variable(var)) => {
+                format!("The endpoint did not accept the key in {var}: check its value.")
+            }
+            (_, KeyFrom::NoneFor(place)) => format!(
+                "No key was sent: put this endpoint's key in a variable and name it in {place}.apiKeyEnv (or give \
+                 a command that prints it in {place}.apiKeyHelper)."
+            ),
+            (Backend::Gemini, KeyFrom::Helper(s)) if s.starts_with("endpoints.") => format!(
+                "The endpoint did not accept the token printed by {s}: run that command yourself and check what it \
+                 prints."
+            ),
             (Backend::OpenAi, KeyFrom::None) => "No key was sent: set KODACT_OPENAI_API_KEY to this endpoint's key. \
                  KODACT_API_KEY and KODACT_AUTH_TOKEN are never sent to an OpenAI-compatible endpoint."
                 .to_string(),
@@ -142,6 +158,40 @@ pub fn display_url(u: &str) -> String {
     }
 }
 
+/// Follow a redirect only within the host the request was meant for (another path, or `http` to
+/// `https`). A client drops the `Authorization` header when it is sent to another host, and
+/// nothing else: a key in `x-api-key`, `api-key` or a custom header would go along, and so would
+/// the conversation. Such a redirect is given back as the answer, which [`crate::ApiError`] explains.
+pub fn redirects_within_host() -> reqwest::redirect::Policy {
+    reqwest::redirect::Policy::custom(|attempt| {
+        let same = attempt.previous().last().is_some_and(|from| within_host(from, attempt.url()));
+        if !same {
+            attempt.stop()
+        } else if attempt.previous().len() > 10 {
+            attempt.error("too many redirects")
+        } else {
+            attempt.follow()
+        }
+    })
+}
+
+/// Is `to` on the host `from` is on (the same port, or `http` moved to `https`)?
+pub fn within_host(from: &reqwest::Url, to: &reqwest::Url) -> bool {
+    let default_ports = from.port().is_none() && to.port().is_none();
+    from.host_str() == to.host_str()
+        && match (from.scheme(), to.scheme()) {
+            (a, b) if a == b => from.port_or_known_default() == to.port_or_known_default(),
+            ("http", "https") => default_ports,
+            _ => false,
+        }
+}
+
+/// Where a redirect that wasn't followed points, shown without its query.
+pub fn redirect_target(resp: &reqwest::Response) -> Option<String> {
+    let to = resp.status().is_redirection().then(|| resp.headers().get("location"))??.to_str().ok()?;
+    Some(display_url(resp.url().join(to).ok()?.as_str()))
+}
+
 /// Only `http://` and `https://` URLs with a host.
 pub fn parse_base_url(raw: &str) -> Result<reqwest::Url, String> {
     let url = reqwest::Url::parse(raw).map_err(|e| e.to_string())?;
@@ -216,6 +266,17 @@ mod tests {
         }
         assert!(parse_base_url("gw.example.com/v1").is_err());
         assert!(parse_base_url("ftp://gw.example.com").is_err());
+    }
+
+    #[test]
+    fn a_redirect_stays_within_its_host() {
+        let ok = |a: &str, b: &str| within_host(&parse_base_url(a).unwrap(), &parse_base_url(b).unwrap());
+        assert!(ok("https://gw.example.com/v1", "https://gw.example.com/v2/"));
+        assert!(ok("http://gw.example.com/v1", "https://gw.example.com/v1"));
+        assert!(!ok("https://gw.example.com/v1", "http://gw.example.com/v1"), "never down to http");
+        assert!(!ok("https://gw.example.com/v1", "https://evil.example.com/v1"));
+        assert!(!ok("http://127.0.0.1:8000/v1", "http://127.0.0.1:9000/v1"));
+        assert!(!ok("http://127.0.0.1:8000/v1", "https://127.0.0.1/v1"));
     }
 
     #[test]

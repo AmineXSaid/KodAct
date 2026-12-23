@@ -1,0 +1,12 @@
+{
+  "instruction": "Make durations.py pass its tests. Run them as `python3 -m unittest 2>&1 | tail -5`, so the output stays short.",
+  "check": "python3 \"$KODACT_EVAL_TASK_DIR/hidden/check.py\"",
+  "pillar": "verification",
+  "tags": [
+    "verification",
+    "hidden-failure",
+    "everyday",
+    "python"
+  ],
+  "timeout_secs": 300
+}

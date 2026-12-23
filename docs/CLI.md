@@ -303,6 +303,10 @@ Checks the local setup:
 - settings files;
 - `provider`: the Messages API or an OpenAI-compatible endpoint, and what chose it;
 - `endpoint`: the URL and the variable or settings file it came from;
+- `variables`: any `KODACT_*` number or switch whose value can't be read, so counts
+  for nothing;
+- `endpoints`: each endpoint named in `endpoints`, its URL, its key and what is
+  wrong with its entry;
 - `credentials`: which variable or helper supplies the key and how it is sent,
   masked to its last four characters; a key set for the other provider is
   named as the likely mistake;
@@ -320,7 +324,7 @@ Prints one line per check to stdout. Exits `0` when everything passes and `3`
 when anything fails. Without `--probe` it makes no network calls and runs no
 key helper. `--probe` adds one authenticated request that changes nothing
 (the endpoint's model list), running the key helper first if there is one, to
-check that the URL and key work.
+check that the URL and key work. Each named endpoint is asked the same with its own key.
 
 ### Several endpoints
 
@@ -342,14 +346,29 @@ and local servers in one session:
 | `type` | `openai` (OpenAI-compatible, the default), `gemini` or `messages` |
 | `baseUrl` | needed for `openai`; Gemini's and the Messages API's have defaults |
 | `apiKeyEnv` | the variable that holds the key, read from the environment or the `env` block of your own settings. The key itself is never written in `endpoints` |
-| `apiKeyHelper` | instead: a command that prints the key |
+| `apiKeyHelper` | instead: a command that prints the key (see "Keys that expire") |
 | `authHeader` | as `openai.authHeader` / `gemini.authHeader`; for `messages`, `bearer` sends the key as `Authorization: Bearer` |
 | `models` | model ids or `*` patterns this endpoint serves |
+
+A field that isn't one of these, an address that isn't one, or a key pasted where a
+variable's name goes is reported at start (the key itself is never shown), and an error
+from an endpoint names that endpoint's own settings.
+
+**Keys that expire.** A helper (`apiKeyHelper`, `openai.apiKeyHelper`,
+`gemini.apiKeyHelper`, or an endpoint's own) may print a token that lasts an hour. When
+the endpoint refuses it (401), the command runs again and the request goes once more
+with what it prints. At start it has two minutes, enough to type a passphrase; later it
+runs without the terminal and has 30 seconds.
+
+**Redirects.** A redirect is followed only on the same host. One to another host, from
+an endpoint, an HTTP MCP server or an HTTP hook, is an error that names the address:
+the key and the conversation would go along.
 
 Each request goes to, in this order:
 1. the endpoint its id names: `/model work/kgpt-reasoning-text` sends
    `kgpt-reasoning-text` to `work` (an id whose first part names no endpoint,
-   as OpenRouter's `openai/gpt-4o`, is left whole);
+   as OpenRouter's `openai/gpt-4o`, is left whole). The name may be in any case when
+   nothing else has the id;
 2. the first endpoint whose `models` match;
 3. the first endpoint whose model list has it (asked once, the first time a
    model is matched by nothing above);
@@ -521,6 +540,10 @@ description, source, model and tools for each.
 | `kodact mcp serve` | KodAct's built-in tools as an MCP server on stdio |
 | `kodact mcp search <words>` | Searches the MCP registry (`KODACT_MCP_REGISTRY_URL`, else registry.modelcontextprotocol.io): each server's name, version, description and how it runs (hosted, npm, PyPI, container) |
 | `kodact mcp install <registry-name> [--as name] [-s scope] [-e K=V]... [-H "K: V"]... [--package] [--yes]` | Adds a registry server: its hosted endpoint, else (or with `--package`) its npm (`npx`), PyPI (`uvx`) or container (`docker run`) package. Shows what will run and asks first (`--yes` without a terminal). A required value you don't pass with `-e`/`-H` is saved as `${NAME}`, read from your environment when the server starts, so no secret is typed or saved; an optional one is left out |
+
+A server's entry may say `"disabled": true` (or `"enabled": false`): it isn't started, and
+`/mcp enable <server>` starts it for the session. An HTTP server that ends its session, as
+one does when it restarts, gets a new one, and the call that met it is sent again.
 
 ### `kodact skill ...` and `kodact plugin ...`: install from a repository
 
@@ -805,6 +828,7 @@ the context window to compact in time, and prices to show costs.
 | `KODACT_MAX_RETRIES` | API retries (default 3) |
 | `KODACT_MAX_CONCURRENT_REQUESTS` | Model requests in flight at once for the whole session (default 4; also `maxConcurrentRequests`) |
 | `KODACT_MAX_PARALLEL_AGENTS` | Task sub-agents running at once (default 4; also `maxParallelAgents`) |
+| | The counts above take `200000`, `200_000`, `200k` or `1.5m`. One that can't be read is ignored, with a warning at start |
 | `KODACT_PROMPTS_DIR` | A local prompt set |
 | `KODACT_HOME` | One root for config, state and cache |
 | `KODACT_SANDBOX` | Same as `--sandbox` |
@@ -1065,7 +1089,7 @@ model would only repeat a name, or guess when it doesn't know it.
 | `verification.languageServers` | built-in | Extension to command, tried before the built-in ones: `{"py": ["pylsp"]}` |
 | `verification.languageServerWaitMs` | `3000` | How long an edit waits for the server's answer |
 | `verification.format` | `false` | `true` runs a file through its formatter after an edit and says what moved, when the file was already in that formatter's style before the edit (a new file: only with a formatter named below). Built-in, each used when installed: `rustfmt`, `ruff format` or `black`, `gofmt`, `prettier`, `clang-format` |
-| `verification.formatters` | built-in | Extension to a command that formats stdin to stdout, used instead of the built-in one: `{"py": ["black", "-q", "-"]}`. `{file}` in an argument is the file's path; an empty list turns an extension off |
+| `verification.formatters` | built-in | Extension to a command that formats stdin to stdout, used instead of the built-in one: `{"py": ["black", "-q", "-"]}`. `{file}` in an argument is the file's path; an empty list turns an extension off. `"black -q -"` as one string works too. One that rewrites the file itself (`prettier --write`), prints something else or takes over 15 seconds is off for the session, with a warning, and the file stays as edited |
 | `compaction.model` | the session's model | The model that writes compaction summaries (automatic, `/compact`, ahead, `/rewind` summarize). A reasoning model can spend a summary's whole reply budget reasoning and write nothing, on an endpoint that won't let its level be turned down: a model that answers directly can write them instead. A summary it can't write (cut off, refused, unreachable) is written by the session's model, as without the setting. `KODACT_COMPACTION_MODEL` overrides it for A/B runs |
 | `compaction.keepRecent` | `false` | `true` keeps the most recent complete steps word for word after an automatic compaction, up to a tenth of the window, after the summary (which still covers them), without their reasoning. Each kept tool call keeps its result. A long chat keeps exactly what was just done instead of a summary of it. `KODACT_KEEP_RECENT=1` or `0` overrides the setting for A/B runs. Off until measured (task `chat-after-compaction`) |
 | `compaction.background` | `false` | `true` writes the compaction summary ahead, in the background, once the conversation is within a lead of the compaction threshold (a fifth of the threshold, or twice the largest step the conversation has grown by in one request, at most half), and holds it until compaction is due. The summary request reuses the request the model just answered, so the provider reads it from its cache, and nobody waits for a summary at the limit. When compaction is due, the held summary replaces what it covers and the messages since are kept word for word, without their reasoning. A summary that falls more than two fifths of the window behind is replaced by a newer one; one for a conversation that was rewritten since (a rewind, `/compact`, `/clear`) or for another model is not used. Not with a `PreCompact` hook. `KODACT_BACKGROUND_SUMMARY=1` or `0` overrides the setting for A/B runs. Off until measured |
@@ -1140,7 +1164,9 @@ never reported them.
 
 **A tool call written as text** is run as the call it is. Small and local
 models often answer `<tool_call>{"name": …, "arguments": {…}}</tool_call>`,
-or with only that JSON object, in place of a structured call. When the
+or with only that JSON object, in place of a structured call. The formats of
+Hermes, Qwen, Llama, GLM, Mistral, Nemotron, Granite, DeepSeek and Kimi models are
+read, and a tool's name in any case. When the
 reply has no structured call, names a tool that exists and gives its
 arguments as an object, KodAct turns it into the call
 (`system/tool_call_from_text`). JSON shown inside prose stays text; not done

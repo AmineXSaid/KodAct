@@ -15,6 +15,7 @@ pub mod limit;
 pub mod messages;
 pub mod mock;
 pub mod models;
+pub mod numbers;
 pub mod openai;
 pub mod pdf_text;
 pub mod repair;
@@ -224,6 +225,10 @@ impl ApiError {
                 "The account's credit or spending limit is used up: waiting a moment won't lift it. Check the \
                  plan and billing of the endpoint, or switch model or endpoint."
                     .into()
+            }
+            ApiError::Http { kind, .. } if kind == "redirect" => {
+                let set = origin.map_or("the base URL", |o| o.url_var());
+                format!("If that is the endpoint you mean, set {set} to its address.")
             }
             // Gemini refuses a bad key with a 400 (API_KEY_INVALID), named by its kind.
             e @ ApiError::Http { .. } if e.is_auth_failure() => match origin {

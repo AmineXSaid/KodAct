@@ -319,7 +319,7 @@ fn limit_map() -> &'static std::sync::RwLock<LimitMap> {
 
 /// The context window assumed for any model without a known one (`KODACT_CONTEXT_WINDOW`).
 fn default_window() -> Option<u64> {
-    std::env::var("KODACT_CONTEXT_WINDOW").ok().and_then(|v| v.trim().replace('_', "").parse().ok())
+    crate::numbers::from_env("KODACT_CONTEXT_WINDOW", 1)
 }
 
 fn effort_map() -> &'static std::sync::RwLock<std::collections::HashMap<String, &'static [&'static str]>> {

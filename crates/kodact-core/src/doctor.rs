@@ -231,6 +231,11 @@ pub async fn probe(cwd: &Path) -> Check {
     let settings = kodact_config::load_settings(&kodact_config::SettingsOptions::new(cwd));
     let provider = match crate::make_provider(&settings, &[]) {
         Ok(p) => p,
+        Err(_) if !crate::endpoints::configured(&settings, &mut vec![]).is_empty() => {
+            let detail =
+                "not run for an endpoint of the session's own: none is set, and the named ones serve it".into();
+            return Check { note: true, ok: true, name: "probe", detail };
+        }
         Err(e) => return Check { note: false, ok: false, name: "probe", detail: format!("not run: {e}") },
     };
     let url = provider.base_url().unwrap_or_else(|| "the endpoint".into());
@@ -309,7 +314,20 @@ pub fn checks(cwd: &Path) -> Vec<Check> {
             slips.iter().map(|s| format!("; {s}")).collect::<String>()
         ),
     });
-    out.extend(endpoint_checks(&settings, &|k| std::env::var(k).ok()));
+    for note in kodact_api::numbers::unread_variables(&|k| std::env::var(k).ok()) {
+        out.push(Check { note: false, ok: false, name: "variables", detail: note });
+    }
+    let named = crate::endpoints::checks(&settings);
+    let mut own = endpoint_checks(&settings, &|k| std::env::var(k).ok());
+    // The named endpoints alone are enough: a session needs no key of its own then.
+    if named.iter().any(|c| c.ok) {
+        for c in own.iter_mut().filter(|c| c.name == "credentials" && !c.ok) {
+            (c.ok, c.note) = (true, true);
+            c.detail.push_str("; the endpoints named in your settings serve the session");
+        }
+    }
+    out.extend(own);
+    out.extend(named);
     let git = which("git");
     out.push(Check {
         note: false,

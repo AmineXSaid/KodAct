@@ -960,11 +960,51 @@ pub(crate) fn hides_result_with(
     runs_built: &dyn Fn(&str) -> bool,
 ) -> bool {
     use kodact_permissions::Separator as S;
+    let Placed { parts, found, errexit, pipefail } = place_check(command, configured, changed, runs_built);
+    let Some((mut j, inner_hides)) = found else { return true };
+    if inner_hides {
+        return true;
+    }
+    let last = parts.len() - 1;
+    // The check's own pipeline: only its last command's status counts, unless pipefail.
+    if parts[j].1 == S::Pipe {
+        if !pipefail {
+            return true;
+        }
+        while j < last && parts[j].1 == S::Pipe {
+            j += 1;
+        }
+    }
+    match parts[j].1 {
+        S::End | S::Pipe => false,
+        S::Background => true,
+        S::Or => j < last,
+        // With `set -e` a failing command ends the script there.
+        S::Seq => j < last && !errexit,
+        // `check && a && b`: a failure skips the rest of the list. Anything after the list, or
+        // an `||` in it, replaces the status.
+        S::And => parts[j + 1..].iter().enumerate().any(|(k, (_, sep))| match sep {
+            S::Or | S::Background => true,
+            S::Seq => j + 1 + k < last,
+            _ => false,
+        }),
+    }
+}
+
+/// A check command taken apart, and where in it the check runs.
+struct Placed {
+    parts: Vec<(String, kodact_permissions::Separator)>,
+    /// The last part that is a check, and whether a shell it starts hides the result itself.
+    found: Option<(usize, bool)>,
+    errexit: bool,
+    pipefail: bool,
+}
+
+fn place_check(command: &str, configured: &[String], changed: &[PathBuf], runs_built: &dyn Fn(&str) -> bool) -> Placed {
     let stripped = strip_heredoc_bodies(command);
     let parts = kodact_permissions::split_with_separators(&stripped);
     let bodies = heredoc_bodies(command);
     let (mut errexit, mut pipefail) = (false, false);
-    // The last part that is a check, and whether a shell it starts hides the result itself.
     let mut found: Option<(usize, bool)> = None;
     for (i, (part, _)) in parts.iter().enumerate() {
         let all = words(part);
@@ -999,34 +1039,90 @@ pub(crate) fn hides_result_with(
             found = Some((i, false));
         }
     }
-    let Some((mut j, inner_hides)) = found else { return true };
-    if inner_hides {
-        return true;
-    }
-    let last = parts.len() - 1;
-    // The check's own pipeline: only its last command's status counts, unless pipefail.
-    if parts[j].1 == S::Pipe {
-        if !pipefail {
-            return true;
+    Placed { parts, found, errexit, pipefail }
+}
+
+/// What a check whose exit code the command hides ([`hides_result`]) can still be seen to have
+/// done: `Some(true)` it passed, `Some(false)` it failed, `None` nothing here says.
+///
+/// In this order: how the check's own command in the last pipeline ended (`pipe_status`, which
+/// bash reports), the code the command prints itself (`; echo exit=$?`), and a test runner's own
+/// failure summary in the output (which can only show a failure: a pass isn't read from words).
+pub(crate) fn hidden_outcome(
+    command: &str,
+    configured: &[String],
+    changed: &[PathBuf],
+    runs_built: &dyn Fn(&str) -> bool,
+    pipe_status: &[i64],
+    output: &str,
+) -> Option<bool> {
+    use kodact_permissions::Separator as S;
+    let Placed { parts, found, .. } = place_check(command, configured, changed, runs_built);
+    if let Some((j, false)) = found {
+        let start = parts[..parts.len() - 1].iter().rposition(|(_, s)| *s != S::Pipe).map_or(0, |i| i + 1);
+        if j >= start && parts.len() - start == pipe_status.len() {
+            match pipe_status[j - start] {
+                0 => return Some(true),
+                // SIGPIPE: `| head` closed the pipe on a check that was still printing.
+                141 => {}
+                _ => return Some(false),
+            }
         }
-        while j < last && parts[j].1 == S::Pipe {
-            j += 1;
+        if let (S::Seq, Some((next, _))) = (parts[j].1, parts.get(j + 1)) {
+            if let Some(code) = echoed_status(next, output) {
+                return Some(code == 0);
+            }
         }
     }
-    match parts[j].1 {
-        S::End | S::Pipe => false,
-        S::Background => true,
-        S::Or => j < last,
-        // With `set -e` a failing command ends the script there.
-        S::Seq => j < last && !errexit,
-        // `check && a && b`: a failure skips the rest of the list. Anything after the list, or
-        // an `||` in it, replaces the status.
-        S::And => parts[j + 1..].iter().enumerate().any(|(k, (_, sep))| match sep {
-            S::Or | S::Background => true,
-            S::Seq => j + 1 + k < last,
-            _ => false,
-        }),
+    output.lines().any(is_failure_summary).then_some(false)
+}
+
+/// The exit code `echo exit=$?` printed, read from the output by the rest of the echo's words.
+fn echoed_status(echo: &str, output: &str) -> Option<i64> {
+    let said = echo.trim().strip_prefix("echo ")?;
+    let said: String = said.chars().filter(|c| !matches!(c, '"' | '\'')).collect();
+    let said = said.split_whitespace().collect::<Vec<_>>().join(" ").replace("${?}", "$?");
+    let (before, after) = said.split_once("$?")?;
+    if after.contains('$') || before.contains('$') {
+        return None;
     }
+    output.lines().rev().find_map(|l| l.trim().strip_prefix(before)?.strip_suffix(after)?.trim().parse().ok())
+}
+
+/// Is this line a test runner's or build tool's own statement that it failed? Each is a line a
+/// passing run doesn't print.
+fn is_failure_summary(line: &str) -> bool {
+    let l = line.trim();
+    // `N <word>` with N above 0, where `before` ends with the number.
+    let counted = |word: &str| {
+        l.match_indices(word).any(|(i, _)| {
+            let digits: String = l[..i].trim_end().chars().rev().take_while(char::is_ascii_digit).collect();
+            l[..i].ends_with(' ') && digits.chars().any(|c| c != '0')
+        })
+    };
+    // pytest `== 1 failed, 2 passed in 0.1s ==` or, with -q, the same without the rule.
+    let pytest = l.trim_matches('=').trim().rsplit_once(" in ").is_some_and(|(_, t)| {
+        t.starts_with(|c: char| c.is_ascii_digit()) && t.split_whitespace().next().is_some_and(|t| t.ends_with('s'))
+    });
+    // unittest
+    l.starts_with("FAILED (")
+        || (pytest && (counted("failed") || counted("error")))
+        // cargo test, and rustc by cargo
+        || l.starts_with("test result: FAILED")
+        || l.starts_with("error: could not compile")
+        // jest, vitest, mocha
+        || ((l.starts_with("Tests:") || l.starts_with("Tests ") || l.starts_with("Test Suites:")) && counted("failed"))
+        || (l.ends_with(" failing") && counted("failing"))
+        // go test
+        || l == "FAIL"
+        || l.starts_with("FAIL\t")
+        || l.starts_with("--- FAIL: ")
+        // node --test
+        || ["# fail ", "ℹ fail "].iter().any(|p| l.strip_prefix(p).is_some_and(|n| n.trim() != "0"))
+        // rspec, make, tsc
+        || (l.contains(" examples, ") && (counted("failure") || counted("failures")))
+        || (l.starts_with("make") && l.contains("]: *** [") || l.starts_with("make: *** "))
+        || l.contains(": error TS")
 }
 
 fn part_is_check(part: &str, configured: &[String], changed: &[PathBuf]) -> bool {

@@ -1072,6 +1072,8 @@ pub struct Engine {
     size_told: HashMap<String, u32>,
     /// The session's language servers, started on first use ([`EngineConfig::language_servers`]).
     lsp: Option<Arc<crate::lsp::Manager>>,
+    /// Extensions whose formatter was found unusable: not tried again this session.
+    format_off: std::collections::HashSet<String>,
     /// This turn's raised output cap, after a `max_tokens` stop.
     output_cap: Option<u32>,
     /// The reasoning of the last summary attempt that reached the output cap before it wrote a
@@ -1339,6 +1341,7 @@ impl Engine {
             reattach_context: false,
             carried_requests: vec![],
             lsp: None,
+            format_off: Default::default(),
             time_up: Default::default(),
             reminders: vec![],
             start_source: "startup".into(),
@@ -1994,7 +1997,7 @@ impl Engine {
             return None;
         }
         // KODACT_MAX_RETRIES, the person's own cap on retries, holds here too (0: none).
-        if let Some(max) = std::env::var("KODACT_MAX_RETRIES").ok().and_then(|v| v.trim().parse::<u32>().ok()) {
+        if let Some(max) = kodact_api::numbers::from_env("KODACT_MAX_RETRIES", 0).and_then(|n| u32::try_from(n).ok()) {
             if retries >= max {
                 return None;
             }
@@ -2087,9 +2090,8 @@ impl Engine {
     }
 
     fn api_retry_cap(&self) -> u32 {
-        std::env::var("KODACT_MAX_RETRIES")
-            .ok()
-            .and_then(|v| v.trim().parse::<u32>().ok())
+        kodact_api::numbers::from_env("KODACT_MAX_RETRIES", 0)
+            .and_then(|n| u32::try_from(n).ok())
             .unwrap_or(if self.cfg.time_limit.is_some() { API_RETRY_MAX_ATTEMPTS } else { API_RETRY_ATTEMPTS })
     }
 
@@ -3307,8 +3309,13 @@ impl Engine {
                 && msg.stop_reason != Some(StopReason::MaxTokens)
                 && msg.stop_reason != Some(StopReason::Refusal)
             {
-                let promoted =
-                    crate::textcall::promote(&mut msg.content, &|name| self.shared.tools.get(name).is_some());
+                // Such a model often writes the name in lower case, which nothing else here reads.
+                let tools = &self.shared.tools;
+                let known = |name: &str| match tools.get(name) {
+                    Some(_) => Some(name.to_string()),
+                    None => tools.names().into_iter().find(|n| n.eq_ignore_ascii_case(name)),
+                };
+                let promoted = crate::textcall::promote(&mut msg.content, &known);
                 if !promoted.is_empty() {
                     msg.stop_reason = Some(StopReason::ToolUse);
                     self.system_event("tool_call_from_text", json!({"tools": promoted}));
@@ -4349,8 +4356,14 @@ impl Engine {
                 let passed = sh.status() == kodact_tools::shells::ShellStatus::Completed(Some(0));
                 self.verify.write_mark = writes_after;
                 let changed = self.shared.history.writes_since(0);
-                self.verify.last_hidden = passed && self.hides_result(&command, &self.check_commands(), &changed);
-                self.verify.last_check = Some((command, !passed));
+                let checks = self.check_commands();
+                let hidden = passed && self.hides_result(&command, &checks, &changed);
+                let res = sh.result(&self.shared.tool_ctx.shell);
+                let status: Vec<i64> = res.pipe_status.iter().copied().map(i64::from).collect();
+                let output = format!("{}\n{}", res.stdout, res.stderr);
+                let seen = hidden.then(|| self.hidden_outcome(&command, &checks, &changed, &status, &output)).flatten();
+                self.verify.last_hidden = hidden && seen.is_none();
+                self.verify.last_check = Some((command, !passed || seen == Some(false)));
                 refresh = true;
             }
         }
@@ -4533,15 +4546,28 @@ impl Engine {
             let original = st.and_then(|s| s.get("originalFile")).and_then(Value::as_str).map(str::to_string);
             let mut formatted = String::new();
             if let Some(cfg) = &self.cfg.formatters {
-                let done = crate::format::format(cfg, &root, &path, original.as_deref(), created).await;
-                if let Some(f) = done.filter(|f| std::fs::write(&path, &f.text).is_ok()) {
-                    // Still the model's own change: no new read is asked for before the next edit.
-                    self.shared.tool_ctx.files.record_write(&path);
-                    self.system_event("formatted", json!({"file": shown, "formatter": f.formatter, "lines": f.lines}));
-                    formatted = f.note(&shown);
+                use crate::format::Done;
+                match crate::format::format(cfg, &root, &path, original.as_deref(), created, &self.format_off).await {
+                    Some(Done::Formatted(f)) if std::fs::write(&path, &f.text).is_ok() => {
+                        // Still the model's own change: no new read is asked for before the next edit.
+                        self.shared.tool_ctx.files.record_write(&path);
+                        self.system_event(
+                            "formatted",
+                            json!({"file": shown, "formatter": f.formatter, "lines": f.lines}),
+                        );
+                        formatted = f.note(&shown);
+                    }
+                    Some(Done::Unusable { ext, note }) => {
+                        // The file may have been put back: still as the model wrote it.
+                        self.shared.tool_ctx.files.record_write(&path);
+                        self.format_off.insert(ext);
+                        self.notice(NoticeLevel::Warning, note);
+                    }
+                    _ => {}
                 }
             }
-            let parse = if self.cfg.edit_diagnostics { crate::diagnose::check(&path).await } else { None };
+            let parse =
+                if self.cfg.edit_diagnostics { crate::diagnose::check(&path, original.as_deref()).await } else { None };
             let found = match (parse, &servers) {
                 (Some(d), _) => {
                     self.system_event("diagnostics", json!({"file": shown, "parser": d.parser}));

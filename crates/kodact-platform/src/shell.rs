@@ -400,6 +400,9 @@ impl fmt::Display for ShellMissing {
 
 impl std::error::Error for ShellMissing {}
 
+/// Before the pipeline's statuses in the file [`Shell::script`] writes.
+const PIPE_MARK: &str = "\u{1e}pipe ";
+
 impl Shell {
     pub fn is_posix(&self) -> bool {
         self.kind != ShellKind::PowerShell
@@ -448,6 +451,15 @@ impl Shell {
             ),
             _ => {
                 let file = if self.os == Os::Windows { file.replace('\\', "/") } else { file };
+                // Bash also says how each command of the last pipeline ended: `$?` is only the
+                // last one's, so `pytest | tail` ends 0 whatever pytest did.
+                if self.kind == ShellKind::Bash {
+                    return format!(
+                        "{command}\n__forge_ec=$? __forge_ps=\"${{PIPESTATUS[*]}}\"\n\
+                         {{ pwd -P; echo \"{PIPE_MARK}$__forge_ps\"; }} > '{}' 2>/dev/null\nexit $__forge_ec",
+                        file.replace('\'', "'\\''")
+                    );
+                }
                 format!(
                     "{command}\n__forge_ec=$?\npwd -P > '{}' 2>/dev/null\nexit $__forge_ec",
                     file.replace('\'', "'\\''")
@@ -456,9 +468,17 @@ impl Shell {
         }
     }
 
+    /// How each command of the last pipeline ended, from what [`Shell::script`] wrote: empty when
+    /// the shell doesn't say, or when the script left before its end (`exit 1`).
+    pub fn parse_pipe_status(written: &str) -> Vec<i32> {
+        let Some((_, list)) = written.rsplit_once(PIPE_MARK) else { return vec![] };
+        list.split_whitespace().map_while(|n| n.parse().ok()).collect()
+    }
+
     /// The directory a command finished in, from what [`Shell::script`] wrote.
     pub fn parse_cwd(&self, written: &str) -> Option<PathBuf> {
         let s = written.trim_start_matches('\u{feff}').trim();
+        let s = s.rsplit_once(PIPE_MARK).map_or(s, |(dir, _)| dir.trim_end_matches('\n'));
         if s.is_empty() {
             return None;
         }
@@ -647,8 +667,13 @@ mod tests {
             os: Os::Windows,
         };
         let s = gb.script("echo hi", Some(Path::new(r"C:\Users\me\AppData\Local\Temp\kodact-cwd-1")));
-        assert!(s.contains("pwd -P > 'C:/Users/me/AppData/Local/Temp/kodact-cwd-1'"), "{s}");
+        assert!(s.contains("> 'C:/Users/me/AppData/Local/Temp/kodact-cwd-1'"), "{s}");
         assert_eq!(gb.parse_cwd("/c/Users/me/proj\n"), Some(PathBuf::from(r"C:\Users\me\proj")));
+        // Bash adds how each command of the last pipeline ended, after the directory.
+        let written = format!("/c/Users/me/proj\n{PIPE_MARK}1 0\n");
+        assert_eq!(gb.parse_cwd(&written), Some(PathBuf::from(r"C:\Users\me\proj")));
+        assert_eq!(Shell::parse_pipe_status(&written), [1, 0]);
+        assert!(Shell::parse_pipe_status("/c/Users/me/proj\n").is_empty());
         assert_eq!(gb.parse_cwd("/usr/bin"), None);
         let ps = Shell { kind: ShellKind::PowerShell, ..gb.clone() };
         let s = ps.script("Get-ChildItem", Some(Path::new(r"C:\T\it's")));

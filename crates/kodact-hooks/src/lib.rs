@@ -719,7 +719,17 @@ async fn run_http(
     body: &str,
     cancel: &CancellationToken,
 ) -> (Option<i32>, String, String) {
-    let client = match reqwest::Client::builder().timeout(timeout).build() {
+    // A redirect to another host isn't followed: the hook's headers (often a key) and the event
+    // would go there.
+    let within_host = reqwest::redirect::Policy::custom(|a| {
+        let at =
+            |u: &reqwest::Url| (u.host_str().map(str::to_string), u.port_or_known_default(), u.scheme() == "https");
+        match a.previous().last().map(at) {
+            Some(from) if from == at(a.url()) && a.previous().len() <= 10 => a.follow(),
+            _ => a.stop(),
+        }
+    });
+    let client = match reqwest::Client::builder().timeout(timeout).redirect(within_host).build() {
         Ok(c) => c,
         Err(e) => return (Some(1), String::new(), format!("http hook {}: {e}", hook.url)),
     };

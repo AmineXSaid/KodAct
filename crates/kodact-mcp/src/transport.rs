@@ -307,7 +307,12 @@ impl Transport for StdioTransport {
 // ---------------------------------------------------------------- HTTP
 
 fn http_client() -> reqwest::Client {
-    reqwest::Client::builder().connect_timeout(Duration::from_secs(30)).build().unwrap_or_default()
+    // Never without the redirect rule: a server's `headers` hold its key.
+    reqwest::Client::builder()
+        .connect_timeout(Duration::from_secs(30))
+        .redirect(kodact_api::auth::redirects_within_host())
+        .build()
+        .expect("an HTTP client with these options builds")
 }
 
 fn header_map(headers: &std::collections::BTreeMap<String, String>) -> reqwest::header::HeaderMap {
@@ -322,6 +327,9 @@ fn header_map(headers: &std::collections::BTreeMap<String, String>) -> reqwest::
     h
 }
 
+/// In the error for a message whose session the server no longer knows.
+const SESSION_ENDED: &str = " (the server ended the session)";
+
 /// Streamable HTTP: every message is a POST; the answer is JSON or an SSE stream.
 pub struct HttpTransport {
     client: reqwest::Client,
@@ -329,6 +337,10 @@ pub struct HttpTransport {
     headers: reqwest::header::HeaderMap,
     session_id: Mutex<Option<String>>,
     protocol_version: Mutex<Option<String>>,
+    /// The `initialize` parameters, to open a new session when the server ended this one.
+    init: Mutex<Option<Value>>,
+    /// One new session at a time.
+    renewing: tokio::sync::Mutex<()>,
     dispatch: Arc<Dispatch>,
     /// The server's name, for the sign-in hint.
     name: String,
@@ -368,6 +380,8 @@ impl HttpTransport {
             headers: header_map(headers),
             session_id: Mutex::new(None),
             protocol_version: Mutex::new(None),
+            init: Mutex::new(None),
+            renewing: tokio::sync::Mutex::new(()),
             dispatch: Arc::new(Dispatch::new(roots)),
             name: String::new(),
             oauth: None,
@@ -394,7 +408,53 @@ impl HttpTransport {
         rb
     }
 
+    /// Send a message; when the server says the session is gone (it restarted, or let an idle one
+    /// go), open a new one and send it once more. The server refused the message without running
+    /// it, so nothing runs twice.
     async fn send(&self, body: &Value) -> Result<reqwest::Response, McpError> {
+        let session = self.session_id.lock().unwrap().clone();
+        let r = self.send_once(body).await;
+        match (&session, &r) {
+            (Some(old), Err(McpError::Transport(why))) if why.contains(SESSION_ENDED) => {
+                self.renew_session(old).await?;
+                self.send_once(body).await
+            }
+            _ => r,
+        }
+    }
+
+    /// A new session in place of `old`: `initialize` and its notification, as at the start.
+    async fn renew_session(&self, old: &str) -> Result<(), McpError> {
+        let _one = self.renewing.lock().await;
+        if self.session_id.lock().unwrap().as_deref().is_some_and(|now| now != old) {
+            return Ok(());
+        }
+        let Some(params) = self.init.lock().unwrap().clone() else {
+            return Err(McpError::Transport(format!("the server ended the session{SESSION_ENDED}")));
+        };
+        *self.session_id.lock().unwrap() = None;
+        let (id, mut rx) = self.dispatch.register();
+        let opened = async {
+            let resp = self.send_once(&request_body(id, "initialize", params)).await?;
+            match self.drain(resp, &mut rx).await {
+                Some(r) => r.map(|_| ()),
+                None => Err(McpError::Transport("the server sent no response to a new session".into())),
+            }
+        }
+        .await;
+        self.dispatch.forget(id);
+        if opened.is_err() {
+            // The next message tries again.
+            self.session_id.lock().unwrap().get_or_insert_with(|| old.to_string());
+        }
+        opened?;
+        self.send_once(&notification_body("notifications/initialized", Value::Null)).await?;
+        // A server that restarted may offer other tools.
+        self.dispatch.tools_changed.store(true, Ordering::SeqCst);
+        Ok(())
+    }
+
+    async fn send_once(&self, body: &Value) -> Result<reqwest::Response, McpError> {
         let expired = self.token.lock().unwrap().as_ref().is_some_and(crate::oauth::Saved::expired);
         if expired {
             self.refresh_token().await;
@@ -409,8 +469,15 @@ impl HttpTransport {
             *self.session_id.lock().unwrap() = Some(s.to_string());
         }
         let status = resp.status();
+        if let Some(to) = kodact_api::auth::redirect_target(&resp) {
+            return Err(McpError::Transport(format!(
+                "it redirects to {to}. KodAct doesn't follow a redirect to another host: the server's `headers` \
+                 would go with it. If that is the server you mean, set its `url` to that"
+            )));
+        }
         if !status.is_success() {
             let text = resp.text().await.unwrap_or_default();
+            let session = self.session_id.lock().unwrap().is_some();
             let hint = match status.as_u16() {
                 401 if self.oauth.is_some() => {
                     return Err(McpError::Transport(format!(
@@ -419,7 +486,9 @@ impl HttpTransport {
                     )));
                 }
                 401 | 403 => " (check the server's credentials: `headers` in its config)",
-                404 if self.session_id.lock().unwrap().is_some() => " (the server ended the session)",
+                404 if session => SESSION_ENDED,
+                // Servers made from the SDK's examples answer 400 to a session id they don't know.
+                400 if session && text.to_ascii_lowercase().contains("session") => SESSION_ENDED,
                 _ => "",
             };
             return Err(McpError::Transport(format!(
@@ -474,6 +543,9 @@ impl HttpTransport {
 #[async_trait::async_trait]
 impl Transport for HttpTransport {
     async fn request(&self, method: &str, params: Value, timeout: Duration) -> Reply {
+        if method == "initialize" {
+            *self.init.lock().unwrap() = Some(params.clone());
+        }
         let (id, mut rx) = self.dispatch.register();
         let body = request_body(id, method, params);
         let work = async {
@@ -568,6 +640,13 @@ impl SseTransport {
         .await
         .map_err(|_| McpError::Timeout(timeout))?
         .ok_or_else(|| McpError::Transport("the event stream sent no `endpoint` event".into()))?;
+        // The protocol asks for this check: the messages, and the key in `headers`, go there.
+        if !reqwest::Url::parse(&endpoint).is_ok_and(|to| kodact_api::auth::within_host(&base, &to)) {
+            return Err(McpError::Transport(format!(
+                "the server asks for messages to go to another host ({}), which isn't followed",
+                kodact_api::auth::display_url(&endpoint)
+            )));
+        }
         let dispatch = Arc::new(Dispatch::new(roots));
         let (d, c, h, ep) = (dispatch.clone(), client.clone(), headers.clone(), endpoint.clone());
         let reader = tokio::spawn(async move {

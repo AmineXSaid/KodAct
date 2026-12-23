@@ -757,6 +757,17 @@ impl Driver {
         self.scheduler.as_ref().and_then(|s| s.lock().unwrap().next_wait()).map(|w| w.min(MAX_WAIT))
     }
 
+    /// The scheduled task that runs next: its prompt's first line and when, for a run that waits
+    /// for it with nobody watching.
+    pub fn next_scheduled(&self) -> Option<String> {
+        let scheduler = self.scheduler.as_ref()?.lock().unwrap();
+        let task = scheduler.tasks.iter().min_by_key(|t| t.due)?;
+        let line = task.prompt.trim().lines().next().unwrap_or_default();
+        let shown: String = line.chars().take(60).collect();
+        let cut = if shown.len() < line.len() { "…" } else { "" };
+        Some(format!("\"{shown}{cut}\" at {}", task.due.format("%Y-%m-%d %H:%M")))
+    }
+
     /// Is a scheduled task due now?
     pub fn task_due(&self) -> bool {
         self.scheduler.as_ref().and_then(|s| s.lock().unwrap().next_wait()) == Some(Duration::ZERO)

@@ -147,14 +147,30 @@ pub fn expand_vars(s: &str, env: &dyn Fn(&str) -> Option<String>) -> Result<Stri
 
 fn string_map(v: Option<&Value>) -> BTreeMap<String, String> {
     v.and_then(Value::as_object)
-        .map(|m| m.iter().filter_map(|(k, v)| v.as_str().map(|s| (k.clone(), s.to_string()))).collect())
+        .map(|m| {
+            m.iter()
+                // `"PORT": 8080` is the text 8080.
+                .filter_map(|(k, v)| match v {
+                    Value::String(s) => Some((k.clone(), s.clone())),
+                    Value::Number(_) | Value::Bool(_) => Some((k.clone(), v.to_string())),
+                    _ => None,
+                })
+                .collect()
+        })
         .unwrap_or_default()
+}
+
+/// Is this server turned off where it is declared (`"disabled": true`, `"enabled": false`)?
+fn turned_off(entry: Option<&Value>) -> bool {
+    let is = |key: &str, off: bool| entry.and_then(|e| e.get(key)).and_then(Value::as_bool) == Some(off);
+    is("disabled", true) || is("enabled", false)
 }
 
 /// Parse one server entry.
 pub fn parse_server(v: &Value) -> Result<ServerConfig, String> {
     let kind = v.get("type").and_then(Value::as_str);
-    let url = v.get("url").and_then(Value::as_str);
+    // `serverUrl` and `httpUrl` are what some other clients call it.
+    let url = ["url", "serverUrl", "httpUrl"].iter().find_map(|k| v.get(*k)).and_then(Value::as_str);
     if kind == Some("sdk") {
         let name = v.get("name").and_then(Value::as_str).ok_or("\"name\" is required")?;
         return Ok(ServerConfig::Sdk { name: name.into() });
@@ -166,12 +182,23 @@ pub fn parse_server(v: &Value) -> Result<ServerConfig, String> {
         (Some("sse"), Some(u)) => Ok(ServerConfig::Sse { url: u.into(), headers: string_map(v.get("headers")) }),
         (Some("http") | Some("sse"), None) => Err("\"url\" is required".into()),
         (Some("stdio") | None, None) => {
-            let command = v.get("command").and_then(Value::as_str).ok_or("\"command\" is required")?;
-            let args = v
-                .get("args")
-                .and_then(Value::as_array)
-                .map(|a| a.iter().filter_map(Value::as_str).map(str::to_string).collect())
-                .unwrap_or_default();
+            let command = match v.get("command") {
+                Some(Value::String(s)) => s.as_str(),
+                Some(_) => return Err("\"command\" is the program alone; its arguments go in \"args\", a list".into()),
+                None => return Err("\"command\" (or \"url\") is required".into()),
+            };
+            let args = match v.get("args") {
+                None | Some(Value::Null) => vec![],
+                Some(Value::Array(a)) => a
+                    .iter()
+                    .filter_map(|x| match x {
+                        Value::String(s) => Some(s.clone()),
+                        Value::Number(_) | Value::Bool(_) => Some(x.to_string()),
+                        _ => None,
+                    })
+                    .collect(),
+                Some(_) => return Err("\"args\" takes a list, as [\"-y\", \"some-server\"]".into()),
+            };
             Ok(ServerConfig::Stdio { command: command.into(), args, env: string_map(v.get("env")) })
         }
         (Some(other), _) => Err(format!("unknown transport type {other:?} (expected stdio, http, sse or sdk)")),
@@ -299,7 +326,13 @@ pub fn resolve(settings: &LoadedSettings, project: &Path, flag_configs: &[String
                     r.warnings.extend(errs.into_iter().map(|e| format!(".mcp.json: {e}")));
                     for (name, config) in servers {
                         let server = NamedServer { name: name.clone(), scope: Scope::Project, config };
-                        match project_server_approved(settings, &name) {
+                        let off = turned_off(v.get("mcpServers").unwrap_or(&v).get(&name));
+                        match project_server_approved(settings, &name).filter(|yes| !(*yes && off)) {
+                            None if off => r.skipped.push(Skipped {
+                                config: project_trusted(settings, &name).then_some(server),
+                                name,
+                                reason: DISABLED.into(),
+                            }),
                             Some(true) => put(server, &mut by_name, &mut r.skipped),
                             Some(false) => {
                                 let config = project_trusted(settings, &name).then_some(server);
@@ -317,7 +350,7 @@ pub fn resolve(settings: &LoadedSettings, project: &Path, flag_configs: &[String
             r.warnings.extend(errs.into_iter().map(|e| format!("settings: {e}")));
             for (name, config) in servers {
                 let server = NamedServer { name: name.clone(), scope: Scope::Settings, config };
-                if disabled_in(settings, &name).is_empty() {
+                if disabled_in(settings, &name).is_empty() && !turned_off(v.get(&name)) {
                     put(server, &mut by_name, &mut r.skipped);
                 } else {
                     // Off (`/mcp disable`); kept with its config so `/mcp enable` can start it.
@@ -345,7 +378,13 @@ pub fn resolve(settings: &LoadedSettings, project: &Path, flag_configs: &[String
                 let (servers, errs) = parse_servers(&v);
                 r.warnings.extend(errs.into_iter().map(|e| format!("--mcp-config: {e}")));
                 for (name, config) in servers {
-                    put(NamedServer { name, scope: Scope::Flag, config }, &mut by_name, &mut r.skipped);
+                    let off = turned_off(v.get("mcpServers").unwrap_or(&v).get(&name));
+                    let server = NamedServer { name: name.clone(), scope: Scope::Flag, config };
+                    put(server, &mut by_name, &mut r.skipped);
+                    if off {
+                        let server = by_name.pop();
+                        r.skipped.push(Skipped { name, reason: DISABLED.into(), config: server });
+                    }
                 }
             }
             Err(e) => r.warnings.push(format!("--mcp-config {raw}: {e}")),

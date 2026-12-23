@@ -209,7 +209,7 @@ These rows go past the reference CLI. Each names its pillar from `docs/GOALS.md`
 | Item | Status | Test | Notes |
 | --- | --- | --- | --- |
 | stdio client (server requests `ping`, `roots/list`; `list_changed`; stderr in errors) | done | `client::stdio_server_tools_resources_and_server_requests`, `client::failures_are_reported_not_fatal`, `transport::dispatch_routes_responses_requests_and_notifications` | |
-| Streamable HTTP client (JSON and SSE answers, `Mcp-Session-Id`, protocol header, DELETE on close) | done | `client::streamable_http_json_sse_and_sessions` | |
+| Streamable HTTP client (JSON and SSE answers, `Mcp-Session-Id`, protocol header, DELETE on close, a new session when the server ends one) | done | `client::streamable_http_json_sse_and_sessions`, `surroundings::an_mcp_server_that_restarts_is_used_again` | |
 | SSE client (2024-11-05 transport) | done | `client::sse_server_tools_and_server_requests` | Answers to server requests go back as POSTs |
 | Tools (`mcp__<server>__<tool>`), resources (`ListMcpResourcesTool`, `ReadMcpResourceTool`) | done | `client::stdio_server_tools_resources_and_server_requests`, `tools::converts_every_content_type`, `tools::names_are_clean_and_short` | |
 | Prompts as slash commands | done | `core::commands::tests::parses_commands_skills_paths_and_unknowns` (routing), `mcp::an_mcp_prompt_runs_as_a_slash_command` (end to end) | `/mcp__<server>__<prompt> args`; arguments fill the declared ones in order, the last taking the rest. Listed in `slash_commands`; the server's refusal is the command's error and nothing reaches the model |

@@ -118,6 +118,17 @@ pub trait Tool: Send + Sync {
     async fn call(&self, input: Value, ctx: &ToolContext) -> ToolOutput;
 }
 
+/// Where the schema lists the task statuses, another word for one of them ([`task_status`]) is
+/// turned into it.
+fn settle_status(schema: Option<&Value>, v: &mut Value) {
+    let Some(allowed) = schema.and_then(|s| s.get("enum")).and_then(Value::as_array) else { return };
+    let takes = |s: &str| allowed.iter().any(|a| a == s);
+    let Some(said) = v.as_str().filter(|s| takes("in_progress") && !takes(s)) else { return };
+    if let Some(status) = task_status(said).filter(|s| takes(s)) {
+        *v = Value::from(status);
+    }
+}
+
 /// Values a model sent as strings that the schema types otherwise: `"offset": "3"`,
 /// `"replace_all": "true"`, a list sent as its JSON text. Each is turned into the type when the
 /// string parses as it, before the call is checked; refusing it cost a turn to resend the same
@@ -152,6 +163,28 @@ pub fn coerce_to_schema(schema: &Value, input: &mut Value) {
             *v = n;
         }
     }
+    // The fields that take a task's status, here or in each item of a list.
+    for (k, v) in obj.iter_mut() {
+        settle_status(props.get(k), v);
+        let items = props.get(k).and_then(|p| p.pointer("/items/properties")).and_then(Value::as_object);
+        if let (Some(items), Value::Array(list)) = (items, v) {
+            for item in list.iter_mut().filter_map(Value::as_object_mut) {
+                item.iter_mut().for_each(|(k, v)| settle_status(items.get(k), v));
+            }
+        }
+    }
+}
+
+/// A task's status as the tools take it, from the words models also write: `done` is `completed`,
+/// `in-progress` is `in_progress`, `todo` is `pending`, in any case. `None` for anything else.
+pub fn task_status(said: &str) -> Option<&'static str> {
+    Some(match said.trim().to_ascii_lowercase().replace(['-', ' '], "_").as_str() {
+        "pending" | "todo" | "to_do" | "not_started" | "open" => "pending",
+        "in_progress" | "inprogress" | "doing" | "active" | "started" => "in_progress",
+        "completed" | "complete" | "done" | "finished" => "completed",
+        "deleted" => "deleted",
+        _ => return None,
+    })
 }
 
 /// Minimal schema check: object input, required keys present, primitive types right.

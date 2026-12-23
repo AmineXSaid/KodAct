@@ -895,6 +895,7 @@ impl Drop for Guard {
 
 fn setup(full: bool) -> std::io::Result<Guard> {
     crossterm::terminal::enable_raw_mode()?;
+    kodact_core::terminal_taken();
     let guard = Guard;
     let mut out = std::io::stdout();
     crossterm::execute!(out, EnableBracketedPaste)?;

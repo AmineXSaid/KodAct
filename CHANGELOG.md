@@ -2,6 +2,32 @@
 
 ## 0.1.0 (unreleased)
 
+### What a session leans on: formatters, checks, keys, endpoints, servers
+- **A formatter set up to rewrite files (`prettier --write`, `gofmt -w`) replaced the
+  file with its status line, or emptied it** (`verification.format`). The file is kept as
+  edited, that formatter is off for the session, and the warning says how to set it.
+- **A redirect to another host took your key along** when it was sent in `x-api-key`,
+  `api-key` or a custom header. Endpoints, HTTP MCP servers and HTTP hooks now follow
+  redirects on their own host only.
+- **A failed check behind a pipe counted for nothing**: `pytest | tail -20`,
+  `npm test || true`, `cargo test; echo $?`. The check's own result is read, and the
+  model is told before it ends.
+- **A key from `apiKeyHelper` that expired ended the session.** The helper is asked
+  again and the request sent once more. A helper that hangs is stopped.
+- **An HTTP MCP server that restarted was lost until `/mcp reconnect`.** KodAct opens a
+  new session and sends the call again.
+- "Does not parse" is no longer said of fish and zsh scripts, JSON lines, templates and
+  Flow files, or blamed on an edit when the file was broken before it.
+- Tool calls written as text are read in the formats of Qwen, Llama, GLM, Mistral,
+  Nemotron, Granite, DeepSeek and Kimi models.
+- Mistakes in `endpoints` are reported, errors name the endpoint's own settings, and
+  `kodact doctor` lists each one (`--probe` asks each).
+- MCP servers with `"disabled": true` or `"enabled": false` stay off, and numbers in
+  their `env` are passed. Numbers and switches in `KODACT_*` variables that can't be
+  read are reported; `128k` is read.
+- `-p` says which scheduled task it is waiting for. Task statuses such as `done` and
+  `in-progress` are taken.
+
 ### Hooks, plugins and web search do what they are set up to do
 - **A call a hook rewrote was not checked.** Deny rules, Plan mode and Auto judged
   the model's version while the hook's ran. They judge the one that runs.

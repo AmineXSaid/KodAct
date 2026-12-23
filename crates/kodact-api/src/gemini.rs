@@ -495,6 +495,9 @@ fn error_parts(e: &Value) -> (String, String, Option<Duration>) {
 }
 
 async fn http_error(resp: reqwest::Response) -> ApiError {
+    if let Some(e) = crate::messages::redirect_error(&resp) {
+        return e;
+    }
     let status = resp.status().as_u16();
     let url = crate::auth::display_url(resp.url().as_str());
     let retry_after = resp
@@ -862,6 +865,7 @@ impl GeminiProvider {
     pub fn new(config: GeminiConfig) -> Result<Self, ApiError> {
         let http = reqwest::Client::builder()
             .connect_timeout(Duration::from_secs(30))
+            .redirect(crate::auth::redirects_within_host())
             .read_timeout(crate::messages::client_read_timeout(config.timeout))
             .build()
             .map_err(|e| ApiError::network(e.to_string()))?;

@@ -7,7 +7,9 @@
 //! `PostToolUse` hooks do that.
 //!
 //! Nothing is added to a result when the file parses, when its language has no parser here, or
-//! when the parser is missing or slow: a strong model on a healthy file never sees this.
+//! when the parser is missing or slow: a strong model on a healthy file never sees this. A file
+//! is parsed as what it is, not only by its extension: a script by its `#!` line, and a template
+//! (`{{ name }}`, `{% if %}`), a list of JSON lines, Flow or JSX in `.js` not at all.
 
 use std::path::Path;
 use std::process::Stdio;
@@ -27,11 +29,20 @@ const PYTHON: &str = "import ast,sys\np=sys.argv[1]\ntry:\n ast.parse(open(p,'rb
 pub(crate) struct Diagnostic {
     pub parser: &'static str,
     pub message: String,
+    /// It didn't parse before the change either.
+    pub already: bool,
 }
 
 impl Diagnostic {
     /// The text added to the edit's result.
     pub fn text(&self, file: &str) -> String {
+        if self.already {
+            return format!(
+                "\n\n<system-reminder>\n{file} does not parse ({}), and it didn't before this change either:\n{}\n\
+                 </system-reminder>",
+                self.parser, self.message
+            );
+        }
         format!(
             "\n\n<system-reminder>\nAfter this change, {file} does not parse ({}):\n{}\nFix it before going \
              on, unless a later edit you already planned completes it.\n</system-reminder>",
@@ -40,27 +51,70 @@ impl Diagnostic {
     }
 }
 
-/// The parsers tried for a file, by extension: each a program and the arguments before the path.
-fn parsers(path: &Path) -> &'static [(&'static str, &'static [&'static str])] {
+type Parsers = &'static [(&'static str, &'static [&'static str])];
+
+const SH: Parsers = &[("sh", &["-n"])];
+const BASH: Parsers = &[("bash", &["-n"])];
+
+/// The parsers tried for a file, by extension and, for scripts, their `#!` line: each a program
+/// and the arguments before the path.
+fn parsers(path: &Path, text: &str) -> Parsers {
     let ext = path.extension().and_then(|e| e.to_str()).unwrap_or_default().to_ascii_lowercase();
+    // `#!/usr/bin/env -S bash -e` runs bash: the first word that isn't env, a flag or a variable.
+    let runs = text.lines().next().and_then(|l| l.strip_prefix("#!")).and_then(|l| {
+        l.split_whitespace()
+            .map(|w| w.rsplit('/').next().unwrap_or(w))
+            .find(|w| *w != "env" && !w.starts_with('-') && !w.contains('='))
+    });
     match ext.as_str() {
+        "py" if runs.is_some_and(|r| r.starts_with("python2")) => &[],
         "py" => &[("python3", &["-c", PYTHON]), ("python", &["-c", PYTHON])],
+        "js" | "mjs" | "cjs" if text.contains("@flow") => &[],
         "js" | "mjs" | "cjs" => &[("node", &["--check"])],
-        "sh" => &[("sh", &["-n"])],
-        "bash" => &[("bash", &["-n"])],
+        "sh" | "bash" => match runs {
+            Some("sh" | "dash" | "ash") => SH,
+            Some("bash") => BASH,
+            Some("zsh") => &[("zsh", &["-n"])],
+            Some("ksh") => &[("ksh", &["-n"])],
+            // fish, or a program that isn't a shell.
+            Some(_) => &[],
+            // Sourced or run by name: bash takes what sh does and more.
+            None if ext == "sh" => &[("bash", &["-n"]), ("sh", &["-n"])],
+            None => BASH,
+        },
         "rb" => &[("ruby", &["-c"])],
         "php" => &[("php", &["-l"])],
         _ => &[],
     }
 }
 
+/// A template of the language, not the language: `{{ name }}`, `{{- if .x }}`, `{% for %}`. Asked
+/// only of a file that doesn't parse. An f-string's `{{x}}` and JSX's `style={{a: 1}}` aren't one.
+fn is_template(text: &str) -> bool {
+    text.lines().any(|l| {
+        let opens = |s: &str| {
+            let word = s.trim_start_matches(['-', '~', ' ']);
+            (s.starts_with([' ', '-', '~', '.', '#']) || s.starts_with("cookiecutter"))
+                && word.starts_with(|c: char| c.is_alphabetic() || matches!(c, '.' | '$' | '#' | '"' | '_'))
+        };
+        (l.contains("{%") && l.contains("%}"))
+            || l.match_indices("{{").any(|(i, _)| opens(&l[i + 2..]) && l[i..].contains("}}"))
+    })
+}
+
 /// JSON is parsed here. Files written with comments (JSONC: editor and compiler settings) are
-/// not strict JSON on purpose and are left alone.
+/// not strict JSON on purpose and are left alone, and so are an empty file and JSON lines.
 fn check_json(text: &str) -> Option<String> {
-    if text.contains("//") || text.contains("/*") {
+    if text.contains("//") || text.contains("/*") || text.trim().is_empty() {
         return None;
     }
-    serde_json::from_str::<serde_json::Value>(text).err().map(|e| e.to_string())
+    let error = serde_json::from_str::<serde_json::Value>(text).err()?;
+    let value = |l: &str| serde_json::from_str::<serde_json::Value>(l).is_ok_and(|v| v.is_object() || v.is_array());
+    let mut lines = text.lines().filter(|l| !l.trim().is_empty()).peekable();
+    if lines.clone().count() > 1 && lines.peek().is_some() && lines.all(value) {
+        return None;
+    }
+    Some(error.to_string())
 }
 
 fn clip(output: &str) -> String {
@@ -76,13 +130,33 @@ fn clip(output: &str) -> String {
 }
 
 /// Does `path`, as it is on disk now, parse? `None` when it does, or when nothing here can tell.
-pub(crate) async fn check(path: &Path) -> Option<Diagnostic> {
-    let is_json = path.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("json"));
-    if is_json {
-        let text = tokio::fs::read_to_string(path).await.ok()?;
-        return check_json(&text).map(|message| Diagnostic { parser: "JSON", message });
+/// `before` is the file's text before the change, to say whether the change is what broke it.
+pub(crate) async fn check(path: &Path, before: Option<&str>) -> Option<Diagnostic> {
+    let text = String::from_utf8_lossy(&tokio::fs::read(path).await.ok()?).into_owned();
+    let (parser, message) = parse(path, &text).await?;
+    if is_template(&text) {
+        return None;
     }
-    for (program, args) in parsers(path) {
+    let already = match before.filter(|b| !b.trim().is_empty()) {
+        Some(before) => did_not_parse(path, before).await,
+        None => false,
+    };
+    Some(Diagnostic { parser, message, already })
+}
+
+/// Did `text`, the file's earlier contents, fail to parse too? Checked in a copy elsewhere.
+async fn did_not_parse(path: &Path, text: &str) -> bool {
+    let (Ok(dir), Some(name)) = (tempfile::tempdir(), path.file_name()) else { return false };
+    let copy = dir.path().join(name);
+    std::fs::write(&copy, text).is_ok() && parse(&copy, text).await.is_some()
+}
+
+/// The parser that refuses `path` (holding `text`), and what it says.
+async fn parse(path: &Path, text: &str) -> Option<(&'static str, String)> {
+    if path.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("json")) {
+        return check_json(text).map(|message| ("JSON", message));
+    }
+    for (program, args) in parsers(path, text) {
         let mut cmd = tokio::process::Command::new(program);
         cmd.args(*args).arg(path).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
         cmd.kill_on_drop(true);
@@ -98,8 +172,12 @@ pub(crate) async fn check(path: &Path) -> Option<Diagnostic> {
         // Killed, or the program itself failed to start properly: not a verdict on the file.
         out.status.code()?;
         let said = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+        // JSX in a .js file: the project's build reads it, node doesn't.
+        if *program == "node" && said.contains("Unexpected token '<'") {
+            return None;
+        }
         let message = clip(&said);
-        return (!message.is_empty()).then_some(Diagnostic { parser: program, message });
+        return (!message.is_empty()).then_some((*program, message));
     }
     None
 }
@@ -117,11 +195,11 @@ mod tests {
 
     #[test]
     fn only_known_languages_have_a_parser() {
-        assert!(!parsers(Path::new("a.py")).is_empty());
-        assert!(!parsers(Path::new("a.MJS")).is_empty());
-        assert!(parsers(Path::new("a.rs")).is_empty(), "a build, not a parser: left to the checks");
-        assert!(parsers(Path::new("a.ts")).is_empty());
-        assert!(parsers(Path::new("Makefile")).is_empty());
+        assert!(!parsers(Path::new("a.py"), "").is_empty());
+        assert!(!parsers(Path::new("a.MJS"), "").is_empty());
+        assert!(parsers(Path::new("a.rs"), "").is_empty(), "a build, not a parser: left to the checks");
+        assert!(parsers(Path::new("a.ts"), "").is_empty());
+        assert!(parsers(Path::new("Makefile"), "").is_empty());
     }
 
     #[test]
@@ -136,17 +214,17 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let bad = dir.path().join("bad.json");
         std::fs::write(&bad, "{\"a\": }").unwrap();
-        let d = check(&bad).await.unwrap();
+        let d = check(&bad, None).await.unwrap();
         assert_eq!(d.parser, "JSON");
         assert!(d.text("bad.json").contains("bad.json does not parse (JSON)"));
         let good = dir.path().join("good.json");
         std::fs::write(&good, "{\"a\": 1}").unwrap();
-        assert_eq!(check(&good).await, None);
+        assert_eq!(check(&good, None).await, None);
         // No parser for the language, or a file that isn't there: nothing is said.
         let rust = dir.path().join("a.rs");
         std::fs::write(&rust, "fn main( {").unwrap();
-        assert_eq!(check(&rust).await, None);
-        assert_eq!(check(&dir.path().join("missing.json")).await, None);
+        assert_eq!(check(&rust, None).await, None);
+        assert_eq!(check(&dir.path().join("missing.json"), None).await, None);
     }
 
     /// With the language's own parser, when this machine has it.
@@ -157,18 +235,56 @@ mod tests {
         if has("python3") || has("python") {
             let f = dir.path().join("m.py");
             std::fs::write(&f, "def f(:\n    pass\n").unwrap();
-            let d = check(&f).await.unwrap();
+            let d = check(&f, None).await.unwrap();
             assert!(d.message.contains(":1:") && d.message.contains("SyntaxError"), "{}", d.message);
             std::fs::write(&f, "def f():\n    pass\n").unwrap();
-            assert_eq!(check(&f).await, None);
+            assert_eq!(check(&f, None).await, None);
             assert!(!dir.path().join("__pycache__").exists(), "the check leaves no file behind");
         }
         if has("sh") {
             let f = dir.path().join("s.sh");
             std::fs::write(&f, "if true; then\necho x\n").unwrap();
-            assert!(check(&f).await.is_some());
+            assert!(check(&f, None).await.is_some());
             std::fs::write(&f, "if true; then\necho x\nfi\n").unwrap();
-            assert_eq!(check(&f).await, None);
+            assert_eq!(check(&f, None).await, None);
         }
+    }
+
+    #[test]
+    fn a_script_is_parsed_by_what_its_first_line_runs() {
+        let by = |name: &str, text: &str| parsers(Path::new(name), text).first().map(|p| p.0);
+        assert_eq!(by("a.sh", "#!/bin/bash\n"), Some("bash"));
+        assert_eq!(by("a.sh", "#!/usr/bin/env -S FOO=1 bash -e\n"), Some("bash"));
+        assert_eq!(by("a.sh", "#!/bin/sh -e\n"), Some("sh"));
+        assert_eq!(by("a.sh", "#!/usr/bin/env zsh\n"), Some("zsh"));
+        assert_eq!(by("a.sh", "#!/usr/bin/env fish\n"), None);
+        assert_eq!(by("a.sh", "arr=(1 2)\n"), Some("bash"));
+        assert_eq!(by("a.py", "#!/usr/bin/python2.7\nprint 1\n"), None);
+        assert_eq!(by("a.js", "/* @flow */\n"), None);
+    }
+
+    #[test]
+    fn templates_and_json_lines_are_not_broken_files() {
+        for t in ["image: {{ .Values.image }}", "{{- if x }}", "{% if a %}b{% endif %}", "x={{cookiecutter.name}}"] {
+            assert!(is_template(t), "{t}");
+        }
+        for t in ["f\"{{x}}\"", "<a style={{color: 1}}>", "{\"a\": {\"b\": {}}}", "a = {{1, 2}: 3}"] {
+            assert!(!is_template(t), "{t}");
+        }
+        assert!(check_json("{\"a\":1}\n{\"a\":2}\n").is_none());
+        assert!(check_json("").is_none());
+        assert!(check_json("{\"a\": 1,\n\"b\": }\n").is_some());
+        assert!(check_json("1\n2\n").is_some(), "numbers on lines aren't records");
+    }
+
+    #[tokio::test]
+    async fn a_file_broken_before_the_change_is_not_blamed_on_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let f = dir.path().join("a.json");
+        std::fs::write(&f, "{\"a\": , \"b\": 1}").unwrap();
+        let d = check(&f, Some("{\"a\": }")).await.unwrap();
+        assert!(d.already && !d.text("a.json").contains("After this change"), "{}", d.text("a.json"));
+        let d = check(&f, Some("{\"a\": 1}")).await.unwrap();
+        assert!(!d.already && d.text("a.json").contains("After this change, a.json does not parse"));
     }
 }

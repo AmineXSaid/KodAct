@@ -119,7 +119,15 @@ impl RoutedProvider {
     }
 
     fn pick_or_default(&self, model: &str) -> (usize, String) {
-        self.pick(model).unwrap_or_else(|| (self.default, model.to_string()))
+        self.pick(model).or_else(|| self.pick_any_case(model)).unwrap_or_else(|| (self.default, model.to_string()))
+    }
+
+    /// `lab/x` for an endpoint called `Lab`. Asked last: `openai/gpt-4o` that a router lists is that
+    /// router's, whatever another endpoint is called.
+    fn pick_any_case(&self, model: &str) -> Option<(usize, String)> {
+        let (prefix, rest) = model.split_once('/').filter(|(_, rest)| !rest.is_empty())?;
+        let i = self.routes.iter().position(|r| r.name.eq_ignore_ascii_case(prefix))?;
+        Some((i, rest.to_string()))
     }
 
     /// As [`Self::pick`], asking the endpoints that weren't asked yet for their lists when
@@ -298,6 +306,9 @@ mod tests {
         );
         send(&p, "openai/gpt-4o").await;
         assert_eq!(sent(&router), ["openai/gpt-4o"]);
+        // An endpoint's name in another case is that endpoint, unless a list has the whole id.
+        send(&p, "OR/x").await;
+        assert_eq!(sent(&router), ["openai/gpt-4o", "x"]);
     }
 
     /// `/model` lists every endpoint's models; an id already listed is given with its endpoint.

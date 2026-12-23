@@ -126,16 +126,28 @@ impl Engine {
                 // A 0 from `pytest | tail` or `make test; echo done` is the last command's, not
                 // the check's: it ran, and nothing is claimed (or saved as passing) from it.
                 let hidden = !r.output.is_error && self.hides_result(command, &vc.commands, &changed);
-                if !r.output.is_error && !hidden {
+                // Unless something else tells what the check did: its place in the pipeline, the
+                // code the command prints, the runner's own summary.
+                let status: Vec<i64> = shell
+                    .and_then(|s| s.get("pipeStatus"))
+                    .and_then(Value::as_array)
+                    .map(|a| a.iter().filter_map(Value::as_i64).collect())
+                    .unwrap_or_default();
+                let seen = hidden
+                    .then(|| self.hidden_outcome(command, &vc.commands, &changed, &status, &r.output.text_content()))
+                    .flatten();
+                let failed = r.output.is_error || seen == Some(false);
+                let hidden = hidden && seen.is_none();
+                if !failed && !hidden {
                     self.save_passing(command).await;
                 }
                 self.verify.write_mark = r.writes_after;
                 self.verify.shell_may_have_changed = false;
-                self.verify.last_check = Some((command.to_string(), r.output.is_error));
+                self.verify.last_check = Some((command.to_string(), failed));
                 self.verify.last_hidden = hidden;
                 // A passing build is remembered until its program runs; any other passing check
                 // (tests, a run of the program) stands on its own.
-                if !r.output.is_error {
+                if !failed {
                     // `gcc -o app app.c && ./app` builds and runs it in one go.
                     self.verify.built = crate::verify::built_artifact(command)
                         .filter(|a| !crate::verify::runs_artifact(command, a))
@@ -180,6 +192,20 @@ impl Engine {
     /// a run of a program the turn built counting as a check where it stands in the command?
     pub(super) fn hides_result(&self, command: &str, configured: &[String], changed: &[std::path::PathBuf]) -> bool {
         crate::verify::hides_result_with(command, configured, changed, &|text: &str| self.runs_counted(text, changed))
+    }
+
+    /// What a check whose exit code is hidden did, when something else shows it
+    /// ([`crate::verify::hidden_outcome`]).
+    pub(super) fn hidden_outcome(
+        &self,
+        command: &str,
+        configured: &[String],
+        changed: &[std::path::PathBuf],
+        pipe_status: &[i64],
+        output: &str,
+    ) -> Option<bool> {
+        let built = |text: &str| self.runs_counted(text, changed);
+        crate::verify::hidden_outcome(command, configured, changed, &built, pipe_status, output)
     }
 
     /// Where the turn's changes stand now (`None` when the verification loop is off): what the
@@ -460,7 +486,7 @@ impl Engine {
                 continue;
             }
             for path in b.changed() {
-                let Some(d) = crate::diagnose::check(&path).await else { continue };
+                let Some(d) = crate::diagnose::check(&path, None).await else { continue };
                 let shown = path.strip_prefix(&root).unwrap_or(&path).display().to_string();
                 let mut text = d.text(&shown);
                 if !self.shell_edit_told {

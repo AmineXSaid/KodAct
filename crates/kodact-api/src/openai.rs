@@ -167,6 +167,7 @@ impl OpenAiProvider {
     pub fn new(config: OpenAiConfig) -> Result<Self, ApiError> {
         let http = reqwest::Client::builder()
             .connect_timeout(Duration::from_secs(30))
+            .redirect(crate::auth::redirects_within_host())
             .read_timeout(crate::messages::client_read_timeout(config.timeout))
             .build()
             .map_err(|e| ApiError::network(e.to_string()))?;

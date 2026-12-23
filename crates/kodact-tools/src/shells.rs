@@ -52,6 +52,8 @@ pub struct CommandResult {
     pub timed_out: bool,
     /// Directory the command finished in, when it could be determined.
     pub final_cwd: Option<PathBuf>,
+    /// How each command of the last pipeline ended (bash); empty when it isn't known.
+    pub pipe_status: Vec<i32>,
 }
 
 type Sandbox<'a> = Option<&'a (crate::sandbox::Backend, crate::sandbox::SandboxPolicy)>;
@@ -258,6 +260,7 @@ pub async fn run_command(
     result.stderr = tokio::time::timeout(grace, err).await.ok().and_then(|r| r.ok()).unwrap_or_default();
     if let (Ok(written), Ok(shell)) = (std::fs::read_to_string(&cwd_file), shell) {
         result.final_cwd = shell.parse_cwd(&written);
+        result.pipe_status = kodact_platform::shell::Shell::parse_pipe_status(&written);
     }
     if cfg!(windows) {
         result.stdout = result.stdout.replace("\r\n", "\n");
@@ -507,6 +510,7 @@ impl BackgroundShell {
         if let (Some(file), Ok(shell)) = (&self.cwd_file, shell) {
             if let Ok(written) = std::fs::read_to_string(file) {
                 result.final_cwd = shell.parse_cwd(&written);
+                result.pipe_status = kodact_platform::shell::Shell::parse_pipe_status(&written);
             }
         }
         if cfg!(windows) {

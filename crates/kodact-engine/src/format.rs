@@ -14,8 +14,13 @@
 //!
 //! Nothing is done or said when no formatter is installed, when it fails (a file that doesn't
 //! parse is the parse check's business), or when the edit was already formatted.
+//!
+//! What a formatter prints replaces the file only when it is the file's own text laid out anew.
+//! One that rewrites the file itself (`prettier --write`, `gofmt -w`) prints a status line or
+//! nothing: the file is put back as the edit left it, that formatter is off for the session, and
+//! the person is told how it has to be set.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::process::Stdio;
 use std::time::Duration;
@@ -47,10 +52,12 @@ impl FormatConfig {
             .map(|m| {
                 m.iter()
                     .map(|(ext, cmd)| {
-                        let cmd: Vec<String> = cmd
-                            .as_array()
-                            .map(|a| a.iter().filter_map(Value::as_str).map(str::to_string).collect())
-                            .unwrap_or_default();
+                        // `"black -q -"` is `["black", "-q", "-"]`.
+                        let cmd: Vec<String> = match cmd {
+                            Value::String(s) => s.split_whitespace().map(str::to_string).collect(),
+                            Value::Array(a) => a.iter().filter_map(Value::as_str).map(str::to_string).collect(),
+                            _ => vec![],
+                        };
                         (ext.trim_start_matches('.').to_ascii_lowercase(), cmd)
                     })
                     .collect()
@@ -99,9 +106,49 @@ fn builtin(ext: &str, path: &Path, root: &Path) -> Vec<Vec<String>> {
 
 enum Ran {
     NotInstalled,
-    /// It ran and refused the text (a syntax error), or took too long.
+    /// It ran and refused the text (a syntax error).
     Failed,
+    /// It works in a way whose output can't be used: what it did.
+    Unusable(String),
     Text(String),
+}
+
+/// Do two texts hold the same letters and digits, give or take what a formatter may add, drop or
+/// change (imports merged, a case or a quote style)? A formatter's output does; a status line, a
+/// usage message or half the file doesn't.
+fn same_text(a: &str, b: &str) -> bool {
+    let count = |s: &str| {
+        let mut n: HashMap<char, usize> = HashMap::new();
+        s.chars()
+            .filter(|c| c.is_alphanumeric())
+            .flat_map(char::to_lowercase)
+            .for_each(|c| *n.entry(c).or_default() += 1);
+        n
+    };
+    let (a, b) = (count(a), count(b));
+    let shared: usize = a.iter().map(|(c, n)| (*n).min(b.get(c).copied().unwrap_or(0))).sum();
+    let most = a.values().sum::<usize>().max(b.values().sum());
+    shared * 10 >= most * 7
+}
+
+/// [`pipe`], with the file kept as it is on disk (`current`) whatever the command does to it.
+async fn run(command: &[String], path: &Path, text: &str, current: &str) -> Ran {
+    let ran = pipe(command, path, text).await;
+    if matches!(ran, Ran::NotInstalled) {
+        return ran;
+    }
+    if tokio::fs::read(path).await.ok().as_deref() != Some(current.as_bytes()) {
+        let _ = tokio::fs::write(path, current).await;
+        return Ran::Unusable("rewrites the file itself".into());
+    }
+    match ran {
+        Ran::Text(t) if t.is_empty() && !text.is_empty() => Ran::Unusable("printed nothing".into()),
+        Ran::Text(t) if !same_text(&t, text) => {
+            let line: String = t.trim().lines().next().unwrap_or_default().chars().take(60).collect();
+            Ran::Unusable(format!("printed something other than the file's text (\"{line}\")"))
+        }
+        ran => ran,
+    }
 }
 
 async fn pipe(command: &[String], path: &Path, text: &str) -> Ran {
@@ -126,12 +173,24 @@ async fn pipe(command: &[String], path: &Path, text: &str) -> Ran {
     feed.abort();
     match out {
         Ok(Ok(o)) if o.status.success() => match String::from_utf8(o.stdout) {
-            // A formatter that prints nothing for a file that had text did not format it.
-            Ok(s) if !s.is_empty() || text.is_empty() => Ran::Text(s),
-            _ => Ran::Failed,
+            Ok(s) => Ran::Text(s),
+            Err(_) => Ran::Failed,
         },
-        _ => Ran::Failed,
+        Ok(_) => Ran::Failed,
+        Err(_) => Ran::Unusable(format!("took over {} seconds", TIMEOUT.as_secs())),
     }
+}
+
+/// What came of formatting an edited file.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum Done {
+    Formatted(Formatted),
+    /// The extension's formatter can't be used; the file is as the edit left it. What to tell the
+    /// person, once: the caller tries it no more.
+    Unusable {
+        ext: String,
+        note: String,
+    },
 }
 
 /// What a formatter did to an edited file.
@@ -184,15 +243,20 @@ fn difference(before: &str, after: &str) -> (usize, String) {
 
 /// Format `path` as it is on disk now, if its formatter leaves `original` (the text before the
 /// edit) as it is. `created` is a file the edit made. Returns the formatted text when it
-/// differs from what is on disk; the caller writes it.
+/// differs from what is on disk; the caller writes it. `off`: extensions whose formatter was
+/// already found unusable.
 pub(crate) async fn format(
     cfg: &FormatConfig,
     root: &Path,
     path: &Path,
     original: Option<&str>,
     created: bool,
-) -> Option<Formatted> {
+    off: &HashSet<String>,
+) -> Option<Done> {
     let ext = path.extension().and_then(|e| e.to_str())?.to_ascii_lowercase();
+    if off.contains(&ext) {
+        return None;
+    }
     let named = cfg.commands.get(&ext);
     let commands = match named {
         Some(cmd) if cmd.is_empty() => return None,
@@ -201,11 +265,24 @@ pub(crate) async fn format(
     };
     let current = tokio::fs::read_to_string(path).await.ok()?;
     for command in commands {
+        let unusable = |why: String| {
+            let name = command.join(" ");
+            let note = match named {
+                Some(_) => format!(
+                    "verification.formatters.{ext}: `{name}` {why}, so .{ext} files are left as edited for the rest \
+                     of this session. A formatter here reads the file's text on stdin and prints the formatted text, \
+                     as `prettier --stdin-filepath {{file}}`, `black -q -` and `gofmt` do."
+                ),
+                None => format!("`{name}` {why}: .{ext} files aren't formatted for the rest of this session."),
+            };
+            Some(Done::Unusable { ext: ext.clone(), note })
+        };
         match original.filter(|o| !created && !o.is_empty()) {
             // The project's file was not in this formatter's style: it stays the project's.
-            Some(before) => match pipe(&command, path, before).await {
+            Some(before) => match run(&command, path, before, &current).await {
                 Ran::NotInstalled => continue,
                 Ran::Failed => return None,
+                Ran::Unusable(why) => return unusable(why),
                 Ran::Text(t) if t != before => return None,
                 Ran::Text(_) => {}
             },
@@ -213,24 +290,58 @@ pub(crate) async fn format(
             None if named.is_none() => return None,
             None => {}
         }
-        return match pipe(&command, path, &current).await {
+        return match run(&command, path, &current, &current).await {
             Ran::NotInstalled => continue,
             Ran::Failed => None,
+            Ran::Unusable(why) => unusable(why),
             Ran::Text(t) if t == current => None,
             Ran::Text(text) => {
                 let (lines, diff) = difference(&current, &text);
                 let formatter = Path::new(&command[0]).file_name()?.to_string_lossy().into_owned();
-                Some(Formatted { formatter, text, lines, diff })
+                Some(Done::Formatted(Formatted { formatter, text, lines, diff }))
             }
         };
     }
-    None
+    // Named in the settings and not on this machine: said once, or it would look like it works.
+    let missing = named?.first()?;
+    let note =
+        format!("verification.formatters.{ext}: `{missing}` could not be started, so .{ext} files aren't formatted.");
+    Some(Done::Unusable { ext, note })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
+
+    async fn format(
+        cfg: &FormatConfig,
+        root: &Path,
+        path: &Path,
+        before: Option<&str>,
+        new: bool,
+    ) -> Option<Formatted> {
+        match super::format(cfg, root, path, before, new, &HashSet::new()).await? {
+            Done::Formatted(f) => Some(f),
+            Done::Unusable { .. } => None,
+        }
+    }
+
+    #[test]
+    fn a_formatters_output_is_told_from_a_status_line() {
+        let code = "import os\nimport sys\ndef a(x):\n    return  x\n";
+        assert!(same_text(code, "import os, sys\n\n\ndef a(x):\n    return x\n"));
+        assert!(!same_text(code, "a.py 12ms\n"));
+        assert!(!same_text(code, "Usage: fmt\n"));
+        assert!(!same_text(code, &code[..20]), "cut short");
+        assert!(same_text("{}\n", "{}\n"));
+    }
+
+    #[test]
+    fn a_command_written_as_one_string_is_split() {
+        let on = FormatConfig::from_settings(Some(true), Some(&json!({"py": "black -q -"}))).unwrap();
+        assert_eq!(on.commands["py"], ["black", "-q", "-"]);
+    }
 
     #[test]
     fn the_setting_is_off_unless_asked_for() {

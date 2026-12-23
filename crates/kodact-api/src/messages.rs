@@ -86,7 +86,7 @@ impl MessagesConfig {
         if let Some(h) = get("KODACT_CUSTOM_HEADERS") {
             c.extra_headers = parse_header_lines(&h);
         }
-        if let Some(n) = get("KODACT_MAX_RETRIES").and_then(|v| v.parse().ok()) {
+        if let Some(n) = crate::numbers::from_env("KODACT_MAX_RETRIES", 0).and_then(|n| n.try_into().ok()) {
             c.max_retries = n;
         }
         c
@@ -133,6 +133,7 @@ impl MessagesProvider {
         let http = reqwest::Client::builder()
             .user_agent(config.user_agent.clone())
             .connect_timeout(Duration::from_secs(30))
+            .redirect(crate::auth::redirects_within_host())
             .read_timeout(client_read_timeout(config.timeout))
             .build()
             .map_err(|e| ApiError::network(e.to_string()))?;
@@ -401,6 +402,22 @@ pub(crate) fn stated_wait(text: &str) -> Option<Duration> {
     (any && total.is_finite() && total >= 0.0).then(|| Duration::from_secs_f64(total))
 }
 
+/// A redirect that wasn't followed ([`crate::auth::redirects_within_host`]), explained.
+pub(crate) fn redirect_error(resp: &reqwest::Response) -> Option<ApiError> {
+    let to = crate::auth::redirect_target(resp)?;
+    Some(ApiError::Http {
+        status: resp.status().as_u16(),
+        kind: "redirect".into(),
+        message: format!(
+            "it redirects to {to}. KodAct doesn't follow a redirect to another host: your key and the conversation \
+             would go with it"
+        ),
+        retry_after: None,
+        url: crate::auth::display_url(resp.url().as_str()),
+        origin: None,
+    })
+}
+
 pub(crate) async fn http_error(resp: reqwest::Response) -> ApiError {
     let status = resp.status().as_u16();
     let url = crate::auth::display_url(resp.url().as_str());
@@ -410,6 +427,9 @@ pub(crate) async fn http_error(resp: reqwest::Response) -> ApiError {
         .and_then(|v| v.to_str().ok())
         .and_then(|v| v.parse::<f64>().ok())
         .map(Duration::from_secs_f64);
+    if let Some(e) = redirect_error(&resp) {
+        return e;
+    }
     let text = resp.text().await.unwrap_or_default();
     // No header, but the body says how long ("Please retry in 1h36m48.5s", `"retryDelay": "20s"`):
     // a gateway in front of another provider often passes only the body on.

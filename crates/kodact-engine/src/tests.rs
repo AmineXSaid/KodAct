@@ -1191,10 +1191,10 @@ async fn the_result_reports_the_verification_state() {
     assert_eq!(written("b.py"), "x = 2\n");
     assert_eq!(r.result.as_deref(), Some("it is unrelated"), "reminded once that the check failed");
     assert_eq!(r.verification, Some(Verified::Failed { command: "false".into() }));
-    // A check whose exit code the command hides: it ran, and no pass is claimed. No reminder
-    // comes of it: the turn ends where the model ended it.
+    // A check whose exit code the command hides, with nothing else to tell what it did: it ran,
+    // and no pass is claimed. No reminder comes of it: the turn ends where the model ended it.
     h.provider.push(MockTurn::tool("Write", json!({"file_path": file("c.py"), "content": "x = 3\n"})));
-    h.provider.push(MockTurn::tool("Bash", json!({"command": "false; echo exit=$?"})));
+    h.provider.push(MockTurn::tool("Bash", json!({"command": "false; echo ran"})));
     h.provider.push(MockTurn::text("checked"));
     let mut e = verifying_engine(&h, &["false"]);
     let before = h.provider.requests().len();
@@ -1202,7 +1202,7 @@ async fn the_result_reports_the_verification_state() {
     assert_eq!(written("c.py"), "x = 3\n");
     assert_eq!(r.result.as_deref(), Some("checked"));
     assert_eq!(h.provider.requests().len() - before, 3, "no extra turn");
-    assert_eq!(r.verification, Some(Verified::Ran { command: "false; echo exit=$?".into() }));
+    assert_eq!(r.verification, Some(Verified::Ran { command: "false; echo ran".into() }));
     // A turn that changed nothing; and no field with the loop off.
     h.provider.push(MockTurn::text("just talking"));
     assert_eq!(e.submit(prompt("hi")).await.verification, Some(Verified::NoChanges));

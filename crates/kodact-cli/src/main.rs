@@ -567,6 +567,7 @@ async fn run_print(cli_prompt: Option<String>, o: Opts) -> Result<i32, Fail> {
         nobody_approves: !host_prompts,
     };
     let mut closed = false;
+    let mut told_waiting = false;
     // Changes each time a subtask finishes (C20).
     let mut finished = driver.subtasks.watch();
     let view = driver.view();
@@ -608,6 +609,16 @@ async fn run_print(cli_prompt: Option<String>, o: Opts) -> Result<i32, Fail> {
             } else if wait.is_none() && !running {
                 break;
             } else {
+                // Nothing else is printed while it waits, which may be until tomorrow: said once.
+                if !told_waiting && !running && wait.is_some_and(|w| w > Duration::from_secs(10)) {
+                    told_waiting = true;
+                    if let Some(next) = driver.next_scheduled() {
+                        eprintln!(
+                            "Still running: waiting for the scheduled task {next}. Ctrl+C ends the run; --max-time \
+                             limits it; KODACT_DISABLE_CRON=1 turns schedules off."
+                        );
+                    }
+                }
                 let far = Duration::from_secs(365 * 86_400);
                 tokio::select! {
                     due = sleep_unless(wait.unwrap_or(far), &interrupted) => {
@@ -910,6 +921,7 @@ async fn run_doctor(probe: bool, json: bool) -> Result<i32, Fail> {
     let mut checks = kodact_core::doctor::checks(&cwd);
     if probe {
         checks.push(kodact_core::doctor::probe(&cwd).await);
+        checks.extend(kodact_core::endpoints::probes(&cwd).await);
     }
     let all_ok = checks.iter().all(|c| c.ok);
     if json {

@@ -25,6 +25,7 @@ kodact-engine.workspace = true
 kodact-agents.workspace = true
 kodact-mcp.workspace = true
 async-trait.workspace = true
+futures.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
 tracing.workspace = true

@@ -329,10 +329,13 @@ impl Tool for Bash {
             }
             text.push_str(&stderr);
         }
-        let structured = json!({
+        let mut structured = json!({
             "stdout": stdout, "stderr": stderr, "interrupted": res.interrupted,
             "exitCode": res.code,
         });
+        if res.pipe_status.len() > 1 {
+            structured["pipeStatus"] = json!(res.pipe_status);
+        }
         if res.interrupted {
             let mut msg = format!("{text}\n{INTERRUPTED}").trim_start().to_string();
             if let Some(n) = stopped_note {

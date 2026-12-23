@@ -10,6 +10,7 @@ pub mod endpoints;
 pub mod glyphs;
 pub mod goal;
 pub mod import;
+mod keyed;
 pub mod prompt;
 pub mod rules;
 pub mod schedule;
@@ -26,6 +27,7 @@ pub use prompt::PromptSpec;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::Duration;
 
 use kodact_api::{
     GeminiConfig, GeminiProvider, MessagesConfig, MessagesProvider, OpenAiConfig, OpenAiProvider, Provider,
@@ -563,6 +565,10 @@ pub(crate) fn finish_check(settings: &LoadedSettings) -> bool {
     }
 }
 
+fn max_output_from_env() -> Option<u32> {
+    kodact_api::numbers::from_env("KODACT_MAX_OUTPUT_TOKENS", 1).and_then(|n| n.try_into().ok())
+}
+
 fn env_nonempty(k: &str) -> Option<String> {
     std::env::var(k).ok().filter(|v| !v.trim().is_empty())
 }
@@ -623,14 +629,29 @@ fn make_provider_with_shell(
         return Err(CoreError::Auth(format!("{p}{notes}")));
     }
     warnings.extend(r.warnings.iter().cloned());
-    let mut key = r.key.clone();
-    let mut helper_name = None;
-    if key.is_none() && r.token.is_none() {
-        if let Some((cmd, setting, _)) = &r.helper {
-            key = Some(run_key_helper(cmd, setting, shell).map_err(CoreError::Auth)?);
-            helper_name = Some(*setting);
-        }
-    }
+    let helper = r.helper.clone().filter(|_| r.key.is_none() && r.token.is_none());
+    let Some((cmd, setting, _)) = helper else {
+        return provider_with_key(settings, betas, &r, r.key.clone(), None);
+    };
+    let key = run_key_helper(&cmd, setting, shell, HelperRun::AtStart).map_err(CoreError::Auth)?;
+    let first = provider_with_key(settings, betas, &r, Some(key), Some(setting))?;
+    // What the helper prints may expire while the session runs: it is asked again when it does.
+    let (settings, betas, shell) = (settings.clone(), betas.to_vec(), shell.clone());
+    let remake: keyed::Remake = Arc::new(move || {
+        let key = run_key_helper(&cmd, setting, &shell, HelperRun::Again)?;
+        provider_with_key(&settings, &betas, &r, Some(key), Some(setting)).map_err(|e| e.to_string())
+    });
+    Ok(Arc::new(keyed::Keyed::new(first, Some(remake), None)))
+}
+
+/// The provider the resolved endpoint `r` is, with its key (`helper_name`: from that setting's command).
+fn provider_with_key(
+    settings: &LoadedSettings,
+    betas: &[String],
+    r: &endpoint::Resolution,
+    key: Option<String>,
+    helper_name: Option<&'static str>,
+) -> Result<Arc<dyn Provider>, CoreError> {
     match r.backend() {
         kodact_api::auth::Backend::OpenAi => {
             // Azure OpenAI and some gateways read the key from a header of their own.
@@ -707,17 +728,100 @@ fn make_provider_with_shell(
 /// under it multiplied: a run capped at 2 retries sent 64 requests to an endpoint answering 429.
 pub(crate) const SESSION_PROVIDER_RETRIES: u32 = 0;
 
+/// When a key helper runs. As the session starts it has the terminal, so it may ask for a
+/// passphrase there; later the terminal is KodAct's own.
+#[derive(Clone, Copy, PartialEq)]
+enum HelperRun {
+    AtStart,
+    Again,
+}
+
+static TERMINAL_TAKEN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// The terminal UI draws from here on: a session rebuilt inside it (`/clear`, `/reload-plugins`)
+/// runs its key helpers without the terminal.
+pub fn terminal_taken() {
+    TERMINAL_TAKEN.store(true, std::sync::atomic::Ordering::SeqCst);
+}
+
+impl HelperRun {
+    /// How long it may take: a person may be typing at the start, only the network answers later.
+    fn limit(self) -> Duration {
+        Duration::from_secs(if self == HelperRun::AtStart { 120 } else { 30 })
+    }
+}
+
+/// A key helper's output; `Err(None)` when it took longer than `limit` and was stopped. At the
+/// start, `slow` is called once it has taken 5 seconds.
+fn helper_output(
+    mut command: std::process::Command,
+    run: HelperRun,
+    limit: Duration,
+    slow: &dyn Fn(),
+) -> Result<std::process::Output, Option<std::io::Error>> {
+    use std::io::Read;
+    use std::process::Stdio;
+    command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    match run {
+        HelperRun::AtStart => kodact_platform::process::no_window(&mut command),
+        HelperRun::Again => kodact_platform::process::isolate(&mut command),
+    }
+    let mut child = command.spawn().map_err(Some)?;
+    let tree = (run == HelperRun::Again).then(|| kodact_platform::process::ProcessTree::attach(child.id()));
+    fn read(mut from: impl Read + Send + 'static) -> std::sync::mpsc::Receiver<Vec<u8>> {
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let mut all = vec![];
+            let _ = from.read_to_end(&mut all);
+            let _ = tx.send(all);
+        });
+        rx
+    }
+    let (stdout, stderr) = (read(child.stdout.take().expect("piped")), read(child.stderr.take().expect("piped")));
+    let started = std::time::Instant::now();
+    let mut told = run == HelperRun::Again;
+    let status = loop {
+        if let Some(status) = child.try_wait().map_err(Some)? {
+            break status;
+        }
+        if started.elapsed() >= limit {
+            match &tree {
+                Some(t) => t.kill(),
+                None => drop(child.kill()),
+            }
+            let _ = child.wait();
+            return Err(None);
+        }
+        if !told && started.elapsed() >= Duration::from_secs(5) {
+            told = true;
+            slow();
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    };
+    // Something the helper left running may hold the pipes open: what it printed is there already.
+    let rest = |rx: std::sync::mpsc::Receiver<Vec<u8>>| rx.recv_timeout(Duration::from_secs(5)).unwrap_or_default();
+    Ok(std::process::Output { status, stdout: rest(stdout), stderr: rest(stderr) })
+}
+
 /// A key helper (`apiKeyHelper`, `openai.apiKeyHelper`): a command that prints
 /// the key. Every way it can fail is named, with the command redacted.
-fn run_key_helper(cmd: &str, setting: &str, shell: &kodact_platform::shell::ShellChoice) -> Result<String, String> {
+fn run_key_helper(
+    cmd: &str,
+    setting: &str,
+    shell: &kodact_platform::shell::ShellChoice,
+    run: HelperRun,
+) -> Result<String, String> {
+    let run = if TERMINAL_TAKEN.load(std::sync::atomic::Ordering::SeqCst) { HelperRun::Again } else { run };
     let c = kodact_config::redact_text(cmd);
     let fail = |why: String| format!("{setting} failed: {why}; run the command yourself to see what it prints");
     let shell = shell.as_ref().map_err(|m| fail(format!("could not run `{c}`: {m}")))?;
-    let (mut command, _script) =
+    let (command, _script) =
         shell.command(&shell.script(cmd, None)).map_err(|e| fail(format!("could not run `{c}`: {e}")))?;
-    kodact_platform::process::no_window(&mut command);
-    let out =
-        command.stdin(std::process::Stdio::null()).output().map_err(|e| fail(format!("could not run `{c}`: {e}")))?;
+    let slow = || eprintln!("Waiting for {setting} (`{c}`) to print the key…");
+    let out = helper_output(command, run, run.limit(), &slow).map_err(|e| match e {
+        Some(e) => fail(format!("could not run `{c}`: {e}")),
+        None => fail(format!("`{c}` printed no key in {} seconds and was stopped", run.limit().as_secs())),
+    })?;
     if !out.status.success() {
         let err = String::from_utf8_lossy(&out.stderr);
         let first = err.lines().map(str::trim).find(|l| !l.is_empty()).map(kodact_config::redact_text);
@@ -962,6 +1066,8 @@ pub fn build_session(
     warnings.extend(settings.errors.iter().map(|e| format!("settings: {e}")));
     warnings.extend(settings.misspelled().iter().map(|e| format!("settings: {e}")));
 
+    warnings.extend(kodact_api::numbers::unread_variables(&|k| std::env::var(k).ok()));
+
     // The shell every command runs in (Bash, `!`, hooks, apiKeyHelper, status line).
     let shell = session_shell(&settings);
     if let Err(m) = &shell {
@@ -971,8 +1077,8 @@ pub fn build_session(
     // One limit on concurrent requests per endpoint, for everything in the session that uses it
     // (main agent, sub-agents, compaction, goal checks): requests wait for a slot, and 429s
     // lower that endpoint's limit only.
-    let max = env_nonempty("KODACT_MAX_CONCURRENT_REQUESTS")
-        .and_then(|v| v.trim().parse::<usize>().ok())
+    let max = kodact_api::numbers::from_env("KODACT_MAX_CONCURRENT_REQUESTS", 1)
+        .map(|n| n as usize)
         .or_else(|| settings.get("/maxConcurrentRequests").and_then(Value::as_u64).map(|n| n as usize))
         .filter(|n| *n > 0)
         .unwrap_or(DEFAULT_CONCURRENT_REQUESTS);
@@ -1592,8 +1698,8 @@ pub fn build_session(
         line_edits,
         unread_edits,
         agent_slots: Arc::new(tokio::sync::Semaphore::new(
-            env_nonempty("KODACT_MAX_PARALLEL_AGENTS")
-                .and_then(|v| v.trim().parse::<usize>().ok())
+            kodact_api::numbers::from_env("KODACT_MAX_PARALLEL_AGENTS", 1)
+                .map(|n| n as usize)
                 .or_else(|| settings.get("/maxParallelAgents").and_then(Value::as_u64).map(|n| n as usize))
                 .filter(|n| *n > 0)
                 .unwrap_or(DEFAULT_PARALLEL_AGENTS),
@@ -1610,7 +1716,7 @@ pub fn build_session(
         sink: sink.clone(),
         base: EngineConfig {
             reminders: reminders_enabled(&settings),
-            max_output_tokens: env_nonempty("KODACT_MAX_OUTPUT_TOKENS").and_then(|v| v.parse().ok()).unwrap_or(32_000),
+            max_output_tokens: max_output_from_env().unwrap_or(32_000),
             pricing: pricing.clone(),
             autocompact_window,
             auto_compact: settings.bool("/autoCompactEnabled").unwrap_or(true),
@@ -1636,11 +1742,11 @@ pub fn build_session(
         reminders: reminders_enabled(&settings),
         model: model.clone(),
         fallback_models,
-        max_output_tokens: env_nonempty("KODACT_MAX_OUTPUT_TOKENS").and_then(|v| v.parse().ok()).unwrap_or(32_000),
+        max_output_tokens: max_output_from_env().unwrap_or(32_000),
         effort: opts.effort.clone().or_else(|| settings.str("/effortLevel").map(str::to_string)),
         max_thinking_tokens: opts
             .max_thinking_tokens
-            .or_else(|| env_nonempty("KODACT_MAX_THINKING_TOKENS").and_then(|v| v.parse().ok()))
+            .or_else(|| kodact_api::numbers::from_env("KODACT_MAX_THINKING_TOKENS", 0).and_then(|n| n.try_into().ok()))
             .or_else(|| (settings.bool("/alwaysThinkingEnabled") == Some(false)).then_some(0)),
         max_turns: opts.max_turns,
         max_budget_usd: opts.max_budget_usd,
