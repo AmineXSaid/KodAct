@@ -2,6 +2,29 @@
 
 ## 0.1.0 (unreleased)
 
+### Going back, compacting, and the shell as an editor
+- **`/rewind` left behind everything a shell command did.** A turn whose work went
+  through `sed -i`, `rm`, a heredoc or a codemod rewound to "No files to restore" with
+  every change still on disk, while the same turn's verification reminder named the
+  file as changed. The files a command names are copied before it runs, so a rewind
+  puts them back, brings a deleted one back and removes one the command created.
+- **The compaction summary asked for prose with every tool still on the table**, and on
+  a chat-completions endpoint `tool_choice` never left KodAct: only the Gemini client
+  read it. A model that answered the summary with a tool call made compaction fail
+  twice and fall back to KodAct's own note, at the moment the window is fullest. The
+  summary now goes out with no tools at all (78 KB less with a couple of MCP servers
+  attached), and `tool_choice` is translated for chat completions.
+- **A file that stops parsing is reported whichever tool wrote it.** `Write` and `Edit`
+  always said so; the same broken file through a heredoc said nothing unless
+  `nudges.shellEdit` was on. The advice that follows ("the Edit tool suits careful
+  changes") is still the nudge. A path named inside a one-liner's own code
+  (`python3 -c "open('out.py','w')"`) counts as a file that command writes.
+- **`/loop 1h30m deploy` ran the prompt "1h30m deploy"** on the default pacing, saying
+  nothing. Compound intervals (`1h30m`), spelled units (`5min`, `2 hours`) and a number
+  with its unit in the next word are read; one that still can't be read is reported
+  instead of becoming the first word of the work. `500ms` is no longer taken for 500
+  minutes.
+
 ### What a session leans on: formatters, checks, keys, endpoints, servers
 - **A formatter set up to rewrite files (`prettier --write`, `gofmt -w`) replaced the
   file with its status line, or emptied it** (`verification.format`). The file is kept as

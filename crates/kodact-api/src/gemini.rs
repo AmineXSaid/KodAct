@@ -266,7 +266,8 @@ pub fn to_gemini_request(req: &MessagesRequest, names: &ToolNames, adapt: &Adapt
             d
         })
         .collect();
-    if !decls.is_empty() {
+    let none = req.tool_choice.as_ref().and_then(|c| c.get("type")).and_then(Value::as_str) == Some("none");
+    if !decls.is_empty() && !none {
         body["tools"] = json!([{"functionDeclarations": decls}]);
         body["toolConfig"] = json!({"functionCallingConfig": calling_config(req.tool_choice.as_ref(), names)});
     }

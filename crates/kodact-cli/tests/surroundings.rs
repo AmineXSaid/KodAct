@@ -448,3 +448,82 @@ async fn a_task_status_is_taken_in_other_words() {
     let told = told(&api);
     assert!(!told[0].to_lowercase().contains("error") && !told[0].contains("must be"), "{told:?}");
 }
+
+/// Compaction asks for prose, not an action: the summary request goes out with no tools at all.
+/// It used to carry the whole tool list (78 KB with a couple of MCP servers attached) and, on a
+/// chat-completions endpoint, no `tool_choice` either, because only the Gemini client read that
+/// field. A model that answered the summary with a tool call made compaction fail twice
+/// (`empty_summary`) and fall back to KodAct's own note, at the moment the window is fullest.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_summary_is_asked_for_without_tools() {
+    use kodact_types::Usage;
+    let e = env();
+    let big = Usage { input_tokens: 36_000, output_tokens: 20, ..Default::default() };
+    let api = MockApi::start(vec![
+        // An unknown model's window is asked for first; that request takes the first turn.
+        MockTurn::text("probe"),
+        MockTurn::tool("Bash", json!({"command": "echo one"})).with_usage(big.clone()),
+        MockTurn::text("<summary>the work so far</summary>"),
+        MockTurn::text("done"),
+    ])
+    .await;
+    let mut c = start(&e, &api.url, &["-p", "go", "--model", "small-model", BYPASS]);
+    c.env("KODACT_CONTEXT_WINDOW", "40000");
+    let (code, _, err) = end(c).await;
+    assert_eq!(code, 0, "{err}");
+    let reqs = api.requests();
+    let summary = reqs.iter().find(|r| r.to_string().contains("inside <summary> tags")).unwrap_or_else(|| {
+        panic!("a summary was asked for: {:?}", reqs.iter().map(|r| r.to_string().len()).collect::<Vec<_>>())
+    });
+    assert!(
+        summary.get("tools").is_none(),
+        "no tool schemas: {}",
+        &summary.to_string()[..400.min(summary.to_string().len())]
+    );
+    assert!(summary.get("tool_choice").is_none(), "and nothing left asking about them");
+    let offered = reqs.iter().filter(|r| r["tools"].as_array().is_some_and(|t| !t.is_empty())).count();
+    assert!(offered > 0, "the work's own requests still offer the tools");
+}
+
+/// `/loop 1h30m deploy` used to run the prompt "1h30m deploy" on the default pacing: an
+/// interval KodAct couldn't read became the first word of the work. Compound intervals are read,
+/// and one that still can't be is said so instead of silently joining the prompt.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_loop_interval_is_read_or_reported() {
+    let e = env();
+    let api = MockApi::start(vec![MockTurn::text("on it"), MockTurn::text("on it")]).await;
+    let c = start(&e, &api.url, &["-p", "/loop 1h30m check the deploy", "--max-time", "3", BYPASS]);
+    let (_, _, _) = end(c).await;
+    let asked = api.requests();
+    let text = asked.first().map(|r| r["messages"].to_string()).unwrap_or_default();
+    assert!(
+        text.contains("check the deploy") && !text.contains("1h30m"),
+        "the interval is not part of the work: {text}"
+    );
+    let api2 = MockApi::start(vec![MockTurn::text("on it")]).await;
+    let (code, _, err) = end(start(&e, &api2.url, &["-p", "/loop 500ms deploy", BYPASS])).await;
+    assert_ne!(code, 0, "an interval that can't be read stops the run");
+    assert!(err.contains("isn't an interval"), "{err}");
+    assert!(api2.requests().is_empty(), "nothing was asked of the model");
+}
+
+/// A file that stops parsing is reported whichever tool wrote it. The same broken Python
+/// through `Write` was answered "does not parse"; through a heredoc, or a one-liner that names
+/// the file inside its own code, nothing was said unless `nudges.shellEdit` was turned on.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_shell_command_that_breaks_a_file_says_so_by_default() {
+    let e = env();
+    let ((code, _, err), api) = run(
+        &e,
+        &[
+            ("Bash", json!({"command": "cat > first.py <<'PY'\ndef f(:\n    return 1\nPY"})),
+            ("Bash", json!({"command": "python3 -c \"open('second.py','w').write('def g(:')\""})),
+        ],
+    )
+    .await;
+    assert_eq!(code, 0, "{err}");
+    let told = told(&api);
+    assert!(told[0].contains("first.py does not parse"), "a heredoc's file: {}", told[0]);
+    assert!(!told[0].contains("Edit tool"), "the advice stays behind its nudge: {}", told[0]);
+    assert!(told[1].contains("second.py does not parse"), "a file named inside the code: {}", told[1]);
+}

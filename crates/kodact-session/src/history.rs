@@ -70,6 +70,11 @@ impl RewindPlan {
     }
 }
 
+/// Largest file copied by [`FileHistory::snapshot_quiet`]. A command names its data files as
+/// well as its code, and a checkpoint of a multi-gigabyte one would cost more than the rewind it
+/// serves; the files a person rewinds are source files.
+const QUIET_MAX: u64 = 64 * 1024 * 1024;
+
 pub struct FileHistory {
     dir: PathBuf,
     state: Mutex<State>,
@@ -168,6 +173,22 @@ impl FileHistory {
         self.record(&mut st, turn, path);
     }
 
+    /// Snapshot `path` without counting it as a write of this turn: the files a shell command
+    /// names, taken before it runs, so `/rewind` can put back what `sed -i`, `rm` or a redirect
+    /// did. A command's words name files it only reads too, so these snapshots never count as
+    /// changes: [`FileHistory::rewind`] drops the ones the file still matches.
+    pub fn snapshot_quiet(&self, path: &Path) {
+        if std::fs::metadata(path).is_ok_and(|m| m.len() > QUIET_MAX) {
+            return;
+        }
+        let mut st = self.state.lock().unwrap();
+        let Some(turn) = st.current.clone() else { return };
+        if !st.this_turn.insert(path.to_path_buf()) {
+            return;
+        }
+        self.record(&mut st, turn, path);
+    }
+
     /// Snapshot `path` for `turn` (one from [`FileHistory::add_turn`]) if that
     /// turn has not yet. The current user turn's state is left alone.
     pub fn snapshot_in(&self, turn: &str, path: &Path) {
@@ -214,6 +235,14 @@ impl FileHistory {
         st.records.push(rec);
     }
 
+    /// Is the file still byte for byte its snapshot? Then it was named by a command that only
+    /// read it (or changed and changed back), and there is nothing to restore.
+    fn unchanged(&self, r: &Record, version: u32) -> bool {
+        let snap = self.snapshot_path(&r.path, version);
+        let (Ok(a), Ok(b)) = (std::fs::metadata(&r.path), std::fs::metadata(&snap)) else { return false };
+        a.len() == b.len() && std::fs::read(&r.path).ok() == std::fs::read(&snap).ok()
+    }
+
     /// Plan (and unless `dry_run`, apply) restoring files to how they were
     /// before user turn `turn`.
     pub fn rewind(&self, turn: &str, dry_run: bool) -> Result<RewindPlan, String> {
@@ -231,6 +260,7 @@ impl FileHistory {
         let mut plan = RewindPlan::default();
         for r in &first {
             match r.version {
+                Some(v) if self.unchanged(r, v) => {}
                 Some(_) => plan.restore.push(r.path.clone()),
                 None => {
                     if r.path.exists() {
@@ -244,6 +274,7 @@ impl FileHistory {
         }
         for r in first {
             match r.version {
+                Some(v) if self.unchanged(r, v) => {}
                 Some(v) => {
                     if let Some(parent) = r.path.parent() {
                         let _ = std::fs::create_dir_all(parent);

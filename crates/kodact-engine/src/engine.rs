@@ -3484,6 +3484,10 @@ impl Engine {
                 // Shell commands that may write: the files they name, as they are now.
                 let shell_before: Vec<Option<crate::shell_edit::Before>> =
                     tool_uses.iter().map(|(_, name, input)| self.shell_edit_before(name, input)).collect();
+                // And a copy of each, so `/rewind` can put back what the command does to it.
+                for (_, name, input) in &tool_uses {
+                    self.shell_checkpoint(name, input);
+                }
                 self.set_read_room(&model, &to_run);
                 let mut ran = crate::exec::run_tools(&self.shared, &to_run, &cancel, self.mode_str()).await.into_iter();
                 let writes_now = self.shared.history.writes_len();

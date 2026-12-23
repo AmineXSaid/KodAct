@@ -278,6 +278,12 @@ pub fn to_chat_request(req: &MessagesRequest) -> Value {
         })
         .collect();
     let reasoning = is_reasoning_model(&req.model);
+    // What `tool_choice` asks for, as chat completions spell it. `none` is the compaction
+    // summary's: the tools go out of the request altogether, because an endpoint that drops
+    // `tool_choice` (vLLM, llama.cpp and several gateways do) would otherwise still offer them,
+    // and a reply that calls one wastes the request the conversation can least afford.
+    let choice = tool_choice(req.tool_choice.as_ref());
+    let tools = if choice.as_ref().is_some_and(Value::is_null) { vec![] } else { tools };
     let mut body = json!({
         "model": req.model,
         "messages": messages,
@@ -289,6 +295,9 @@ pub fn to_chat_request(req: &MessagesRequest) -> Value {
     body[if reasoning { "max_completion_tokens" } else { "max_tokens" }] = json!(req.max_tokens);
     if !tools.is_empty() {
         body["tools"] = Value::Array(tools);
+        if let Some(c) = choice.filter(|c| !c.is_null()) {
+            body["tool_choice"] = c;
+        }
     }
     if let Some(t) = req.temperature.filter(|_| !reasoning) {
         body["temperature"] = json!(t);
@@ -317,6 +326,26 @@ fn reasoning_effort(effort: &str) -> Option<&'static str> {
         "high" | "xhigh" | "max" => "high",
         _ => return None,
     })
+}
+
+/// `tool_choice` as chat completions take it: `Some(Value::Null)` means "no tools at all"
+/// (the request goes out without a `tools` array), `None` means "say nothing, the endpoint's
+/// own default". The Messages API's shapes (`auto`, `any`, `tool`) are translated; a shape
+/// already in chat-completions form (a string, or `{"type":"function"}`) goes as it is.
+pub(crate) fn tool_choice(choice: Option<&Value>) -> Option<Value> {
+    let c = choice?;
+    let kind = c.as_str().or_else(|| c.get("type").and_then(Value::as_str))?;
+    match kind {
+        "none" => Some(Value::Null),
+        "auto" => Some(json!("auto")),
+        "any" | "required" => Some(json!("required")),
+        "tool" => {
+            let name = c.get("name").and_then(Value::as_str)?;
+            Some(json!({"type": "function", "function": {"name": name}}))
+        }
+        "function" => Some(c.clone()),
+        _ => None,
+    }
 }
 
 /// OpenAI's reasoning models: the o-series, GPT-5 and Codex. A gateway
@@ -2251,6 +2280,38 @@ mod gemini_tests {
             betas: vec![],
             carry_reasoning: false,
         }
+    }
+
+    /// What `tool_choice` becomes on a chat-completions endpoint. `none` takes the tools out of
+    /// the request: an endpoint that ignores the field (vLLM, llama.cpp, several gateways) would
+    /// otherwise still offer them, and the compaction summary is where that costs most.
+    #[test]
+    fn a_request_that_may_call_nothing_carries_no_tools() {
+        let tools = vec![tool("Bash", json!({"type": "object"}))];
+        let mut req = request("m", vec![Message::user(vec![ContentBlock::text("hi")])], tools, None);
+        req.tool_choice = Some(json!({"type": "none"}));
+        let body = to_chat_request(&req);
+        assert!(body.get("tools").is_none(), "{body}");
+        assert!(body.get("tool_choice").is_none(), "nothing is left asking about tools: {body}");
+
+        req.tool_choice = Some(json!({"type": "auto"}));
+        assert_eq!(to_chat_request(&req)["tool_choice"], json!("auto"));
+        req.tool_choice = Some(json!({"type": "any"}));
+        assert_eq!(to_chat_request(&req)["tool_choice"], json!("required"));
+        req.tool_choice = Some(json!({"type": "tool", "name": "Bash"}));
+        assert_eq!(
+            to_chat_request(&req)["tool_choice"],
+            json!({"type": "function", "function": {"name": "Bash"}}),
+            "the Messages API's shape is translated, not passed on"
+        );
+        req.tool_choice = Some(json!("required"));
+        assert_eq!(to_chat_request(&req)["tool_choice"], json!("required"), "a string shape goes as it is");
+        req.tool_choice = None;
+        let body = to_chat_request(&req);
+        assert!(
+            body["tools"].as_array().is_some_and(|t| t.len() == 1) && body.get("tool_choice").is_none(),
+            "with no choice set, the endpoint's own default stands: {body}"
+        );
     }
 
     fn tool(name: &str, schema: Value) -> ToolSpec {

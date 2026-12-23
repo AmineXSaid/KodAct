@@ -37,7 +37,11 @@ impl Before {
     /// Note the files `command`'s words name under `root` (or absolute), existing or not.
     pub fn note(command: &str, root: &Path) -> Before {
         let mut seen: Vec<Seen> = vec![];
-        for word in command.split(|c: char| c.is_whitespace() || matches!(c, ';' | '|' | '&' | '(' | ')')) {
+        // Quotes and commas separate words too: a path inside a one-liner's own code
+        // (`python3 -c "open('out.py','w')"`) is a file this command writes.
+        for word in
+            command.split(|c: char| c.is_whitespace() || matches!(c, ';' | '|' | '&' | '(' | ')' | ',' | '\'' | '"'))
+        {
             // `>out.py`, `2>>log`, `--file=x.py`, quotes.
             let w = word.trim_start_matches(|c: char| c.is_ascii_digit() || c == '>' || c == '<');
             let w = w.rsplit_once('=').map(|(_, v)| v).unwrap_or(w);
@@ -59,6 +63,11 @@ impl Before {
             }
         }
         Before(seen)
+    }
+
+    /// Every file the command named, read or written, existing or not.
+    pub fn paths(&self) -> impl Iterator<Item = &Path> {
+        self.0.iter().map(|s| s.path.as_path())
     }
 
     /// The noted files that exist now and are not as they were.

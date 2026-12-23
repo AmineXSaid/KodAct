@@ -4176,12 +4176,17 @@ async fn a_shell_edit_that_breaks_syntax_is_told_once() {
     assert_eq!(given.len(), 1, "{given:?}");
     assert_eq!((given[0]["kind"].as_str(), given[0]["file"].as_str()), (Some("shell_edit"), Some("app.py")));
 
-    // Off by default: the same commands, no word about them.
+    // By default the parse error is still reported — Write and Edit always reported one, and
+    // the same change through `sed -i` said nothing — but the advice about the Edit tool, which
+    // is the nudge, is not given.
     let h = Harness::new(vec![]);
     script(&h);
     let mut e = h.engine();
     e.submit(prompt("rename total to grand_total")).await;
-    assert!(tool_results(&e).iter().all(|r| !r.1.contains("does not parse")));
+    let results = tool_results(&e);
+    assert!(!results[0].1.contains("does not parse"), "a clean rename: {}", results[0].1);
+    assert!(results[1].1.contains("app.py does not parse"), "{}", results[1].1);
+    assert!(!results[1].1.contains("Edit tool"), "no advice without the nudge: {}", results[1].1);
     assert!(nudges(&h.transcript_text()).is_empty());
 }
 

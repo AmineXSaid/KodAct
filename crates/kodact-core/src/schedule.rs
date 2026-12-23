@@ -240,43 +240,118 @@ pub fn interval_to_cron(count: u32, unit: char) -> Result<Interval, String> {
 }
 
 fn unit_of(word: &str) -> Option<char> {
-    match word.trim_end_matches('s') {
-        "sec" | "second" | "s" => Some('s'),
-        "min" | "minute" | "m" => Some('m'),
-        "hr" | "hour" | "h" => Some('h'),
-        "day" | "d" => Some('d'),
-        _ => None,
+    // Spelled out in full, so that "ms" is not read as minutes.
+    Some(match word {
+        "s" | "sec" | "secs" | "second" | "seconds" => 's',
+        "m" | "min" | "mins" | "minute" | "minutes" => 'm',
+        "h" | "hr" | "hrs" | "hour" | "hours" => 'h',
+        "d" | "day" | "days" => 'd',
+        _ => return None,
+    })
+}
+
+/// The interval a word states, in seconds: `30s`, `5m`, `2h`, `1d`, a compound `1h30m`, a
+/// spelled unit (`90sec`, `5min`, `2hr`, `3days`), or a bare number with the unit in the word
+/// after it (`30 minutes`). `Some((seconds, words))` says how many words it took; `None` means
+/// this is not an interval at all.
+fn duration_of(word: &str, next: Option<&str>) -> Option<(u64, usize)> {
+    let secs_of = |n: u64, unit: char| -> u64 {
+        n * match unit {
+            's' => 1,
+            'm' => 60,
+            'h' => 3600,
+            _ => 86400,
+        }
+    };
+    let w = word.to_ascii_lowercase();
+    if w.is_empty() || !w.starts_with(|c: char| c.is_ascii_digit()) {
+        return None;
     }
+    // A bare number takes its unit from the next word: `/loop 30 minutes check the build`.
+    if w.chars().all(|c| c.is_ascii_digit()) {
+        let unit = unit_of(&next?.to_ascii_lowercase())?;
+        let n = w.parse::<u64>().ok()?;
+        return Some((secs_of(n, unit), 2));
+    }
+    // Otherwise number-and-unit pairs, one after the other: `1h30m`.
+    let (mut total, mut rest) = (0u64, w.as_str());
+    while !rest.is_empty() {
+        let digits = rest.find(|c: char| !c.is_ascii_digit())?;
+        if digits == 0 {
+            return None;
+        }
+        let (n, after) = rest.split_at(digits);
+        let letters = after.find(|c: char| c.is_ascii_digit()).unwrap_or(after.len());
+        let (unit, after) = after.split_at(letters);
+        total += secs_of(n.parse::<u64>().ok()?, unit_of(unit)?);
+        rest = after;
+    }
+    Some((total, 1))
+}
+
+/// Seconds as the whole unit that states them exactly, for [`interval_to_cron`]: 5,400 seconds
+/// is 90 minutes, not 1.5 hours.
+fn as_unit(secs: u64) -> Result<(u32, char), String> {
+    let count =
+        |n: u64| -> Result<u32, String> { u32::try_from(n).map_err(|_| "that interval is too long".to_string()) };
+    Ok(match secs {
+        0 => return Err("the interval must be more than zero".into()),
+        s if s % 86_400 == 0 => (count(s / 86_400)?, 'd'),
+        s if s % 3_600 == 0 => (count(s / 3_600)?, 'h'),
+        s if s % 60 == 0 => (count(s / 60)?, 'm'),
+        s => (count(s)?, 's'),
+    })
 }
 
 /// Split `/loop` input into an interval (if any) and the prompt:
-/// a leading `5m`, or a trailing `every 5m` / `every 5 minutes`.
+/// a leading `5m` or `1h30m`, or a trailing `every 5m` / `every 5 minutes`.
+///
+/// A leading word that is clearly meant as an interval and isn't one (`500ms`, `1hour30`, `-5`,
+/// or a number alone) is an error, not the first word of the prompt: `/loop 1h30m deploy` used
+/// to run "1h30m deploy" on the default pacing and say nothing.
 pub fn parse_loop(input: &str) -> Result<(Option<Interval>, String), String> {
     let input = input.trim();
-    let token = |s: &str| -> Option<(u32, char)> {
-        let unit = s.chars().last()?;
-        let n = s[..s.len() - unit.len_utf8()].parse::<u32>().ok()?;
-        matches!(unit, 's' | 'm' | 'h' | 'd').then_some((n, unit))
-    };
-    if let Some(first) = input.split_whitespace().next() {
-        if let Some((n, u)) = token(first) {
-            let rest = input[first.len()..].trim().to_string();
-            return Ok((Some(interval_to_cron(n, u)?), rest));
+    let words: Vec<&str> = input.split_whitespace().collect();
+    if let Some(first) = words.first() {
+        match duration_of(first, words.get(1).copied()) {
+            Some((secs, used)) => {
+                let (n, u) = as_unit(secs)?;
+                return Ok((Some(interval_to_cron(n, u)?), words[used..].join(" ")));
+            }
+            // Only a word that can be nothing but an interval: a number with letters stuck to
+            // it, or a number that is the whole input. `/loop 3 files need renaming` is a prompt.
+            None if looks_like_an_interval(first, words.len()) => {
+                return Err(format!(
+                    "{first:?} isn't an interval I understand. Use a number and a unit: 30s, 5m, 2h, 1d, or 1h30m"
+                ))
+            }
+            None => {}
         }
     }
-    let words: Vec<&str> = input.split_whitespace().collect();
     let k = words.len();
     if k >= 2 && words[k - 2].eq_ignore_ascii_case("every") {
-        if let Some((n, u)) = token(words[k - 1]) {
+        if let Some((secs, 1)) = duration_of(words[k - 1], None) {
+            let (n, u) = as_unit(secs)?;
             return Ok((Some(interval_to_cron(n, u)?), words[..k - 2].join(" ")));
         }
     }
     if k >= 3 && words[k - 3].eq_ignore_ascii_case("every") {
-        if let (Ok(n), Some(u)) = (words[k - 2].parse::<u32>(), unit_of(&words[k - 1].to_ascii_lowercase())) {
+        if let Some((secs, 2)) = duration_of(words[k - 2], Some(words[k - 1])) {
+            let (n, u) = as_unit(secs)?;
             return Ok((Some(interval_to_cron(n, u)?), words[..k - 3].join(" ")));
         }
     }
     Ok((None, input.to_string()))
+}
+
+/// A first word nothing but an interval could be: `500ms`, `5mins`, `1hour30`, `-5`, or a
+/// number that is all the person typed.
+fn looks_like_an_interval(word: &str, words: usize) -> bool {
+    let w = word.trim_start_matches('-');
+    if w.is_empty() || !w.starts_with(|c: char| c.is_ascii_digit()) {
+        return false;
+    }
+    word.starts_with('-') || w.chars().any(|c| c.is_ascii_alphabetic()) || words == 1
 }
 
 /// What a task is.
@@ -597,6 +672,18 @@ mod tests {
         assert!(parse_loop("0m x").is_err());
         assert_eq!(describe("*/5 * * * *"), "every 5 minutes");
         assert_eq!(describe("30 14 * * *"), "every day at 14:30");
+        // An interval nobody could mean as the first word of the work is said, not swallowed.
+        assert_eq!(p("1h30m check the deploy").1, "check the deploy");
+        assert_eq!(p("1h30m x").0.unwrap().cron, "0 */2 * * *");
+        assert_eq!(p("2h15m x").0.unwrap().cron, "0 */2 * * *");
+        assert_eq!(p("30 minutes ping").0.unwrap().cron, "*/30 * * * *");
+        assert_eq!(p("30 minutes ping").1, "ping");
+        assert_eq!(p("5min x").0.unwrap().cron, "*/5 * * * *");
+        for bad in ["500ms deploy", "1hour30 x", "-5 x", "0", "30"] {
+            assert!(parse_loop(bad).is_err(), "{bad:?} is not an interval and is not a prompt either");
+        }
+        // A number that starts real work stays the work.
+        assert_eq!(p("3 files need renaming"), (None, "3 files need renaming".into()));
     }
 
     #[test]

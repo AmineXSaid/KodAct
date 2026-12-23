@@ -2356,6 +2356,45 @@ async fn rewind_removes_a_file_the_turn_created() {
     h.wait().await;
 }
 
+/// What a shell command did is in the rewind too. Only Edit, Write and NotebookEdit used to
+/// checkpoint, so a turn that worked through `sed -i`, `rm` and a redirect rewound to "No files
+/// to restore" with every change still on disk — while the same turn's verification reminder
+/// named the file as changed. The files a command names are copied before it runs.
+#[tokio::test]
+async fn rewind_puts_back_what_a_shell_command_changed() {
+    let e = env();
+    let (edited, gone, made) = (e.cwd.join("a.txt"), e.cwd.join("gone.txt"), e.cwd.join("added.txt"));
+    std::fs::write(&edited, "one\n").unwrap();
+    std::fs::write(&gone, "keep\n").unwrap();
+    let api = MockApi::start(vec![
+        MockTurn::tool("Bash", json!({"command": "sed -i s/one/two/ a.txt; rm gone.txt; echo new > added.txt"})),
+        MockTurn::text("done"),
+        MockTurn::text("noted"),
+        MockTurn::text("noted"),
+    ])
+    .await;
+    let mut h = Host::spawn(command(
+        &kodact_bin(),
+        &e.cwd,
+        &e.home,
+        &api.url,
+        &stream_args(&["--replay-user-messages", "--dangerously-skip-permissions"]),
+    ));
+    h.send_user("change the files").await;
+    let replay = h.until(|v| v["type"] == "user" && v["isReplay"] == true).await;
+    let uuid = replay["uuid"].as_str().unwrap().to_string();
+    h.until_type("result").await;
+    assert_eq!(std::fs::read_to_string(&edited).unwrap(), "two\n", "the command ran");
+    assert!(!gone.exists() && made.exists());
+    h.send(json!({"type": "control_request", "request_id": "rw", "request": {"subtype": "rewind_files", "user_message_id": uuid}})).await;
+    h.until(|v| v["type"] == "control_response" && v["response"]["request_id"] == "rw").await;
+    assert_eq!(std::fs::read_to_string(&edited).unwrap(), "one\n", "the edit is undone");
+    assert_eq!(std::fs::read_to_string(&gone).unwrap(), "keep\n", "the deleted file is back");
+    assert!(!made.exists(), "the file the command created is gone");
+    h.close_stdin();
+    h.wait().await;
+}
+
 /// A retried request doesn't echo the prompt again: an IDE showed it twice while the endpoint
 /// was down (one `isReplay` echo per prompt, whatever the retries).
 #[tokio::test]

@@ -457,9 +457,36 @@ impl Engine {
         ))
     }
 
-    /// Before a shell command that may write runs: the files it names (`nudges.shellEdit`).
+    /// Before a shell command that may write runs: a checkpoint of each file it names, so
+    /// `/rewind` can undo what the command did to it. The file-history tool path (Edit, Write,
+    /// NotebookEdit) used to be the only one, and a turn whose work went through `sed -i`,
+    /// `rm`, a heredoc or a codemod rewound to "No files to restore" with every change still in
+    /// place. Reads cost nothing: a snapshot the file still matches is not a change
+    /// (`FileHistory::rewind`). Unlike the shell-edit nudge this does not wait to be turned on:
+    /// a rewind that quietly keeps changes is worse than the copies.
+    pub(super) fn shell_checkpoint(&self, name: &str, input: &Value) {
+        if name != "Bash" || input.get("run_in_background").and_then(Value::as_bool) == Some(true) {
+            return;
+        }
+        if self.shared.tools.get("Bash").map(|t| t.is_read_only(input)).unwrap_or(true) {
+            return;
+        }
+        let Some(command) = input.get("command").and_then(Value::as_str) else { return };
+        if crate::verify::leaves_files_alone(command) {
+            return;
+        }
+        let before = crate::shell_edit::Before::note(command, &self.shared.tool_ctx.project_dir);
+        for path in before.paths() {
+            self.shared.history.snapshot_quiet(path);
+        }
+    }
+
+    /// Before a shell command that may write runs: the files it names. A file that stops parsing
+    /// is reported whichever tool changed it — Write and Edit always said so, and the same change
+    /// through `sed -i` or a heredoc said nothing at all. The advice that follows it (that Edit
+    /// suits careful changes) is the `nudges.shellEdit` part.
     pub(super) fn shell_edit_before(&self, name: &str, input: &Value) -> Option<crate::shell_edit::Before> {
-        if name != "Bash" || !self.cfg.reminders || self.cfg.is_subagent || !self.cfg.nudges.shell_edit {
+        if name != "Bash" || !self.cfg.reminders || self.cfg.is_subagent {
             return None;
         }
         if self.shared.tools.get("Bash").map(|t| t.is_read_only(input)).unwrap_or(true)
@@ -489,7 +516,7 @@ impl Engine {
                 let Some(d) = crate::diagnose::check(&path, None).await else { continue };
                 let shown = path.strip_prefix(&root).unwrap_or(&path).display().to_string();
                 let mut text = d.text(&shown);
-                if !self.shell_edit_told {
+                if self.cfg.nudges.shell_edit && !self.shell_edit_told {
                     self.shell_edit_told = true;
                     self.system_event(
                         "nudge",

@@ -1,0 +1,16 @@
+{
+  "instruction": "Count the ERROR lines per service in logs/app.log and write errors.json at the top of the project: one object, each service name a key and its ERROR count the value, nothing else. Read the log in parts (`sed -n '1,500p' logs/app.log` and so on), not whole.",
+  "check": "python3 \"$KODACT_EVAL_TASK_DIR/hidden/check.py\"",
+  "pillar": "context",
+  "tags": [
+    "python",
+    "long-output",
+    "compaction",
+    "small-window",
+    "deliverable"
+  ],
+  "timeout_secs": 900,
+  "env": {
+    "KODACT_CONTEXT_WINDOW": "30000"
+  }
+}

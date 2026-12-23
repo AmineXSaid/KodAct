@@ -230,6 +230,19 @@ fn header_value(v: &str) -> Result<HeaderValue, ApiError> {
     HeaderValue::from_str(v).map_err(|e| ApiError::Parse(format!("invalid header value: {e}")))
 }
 
+/// `tool_choice: none` with a tool list is a request that pays for schemas no reply may use:
+/// the compaction summary's. The tools go out of the body, which every backend understands,
+/// rather than relying on the endpoint to honour the choice.
+pub(crate) fn drop_unusable_tools(body: &mut Value) {
+    let none = body.get("tool_choice").and_then(|c| c.get("type")).and_then(Value::as_str) == Some("none");
+    if none {
+        if let Some(o) = body.as_object_mut() {
+            o.remove("tools");
+            o.remove("tool_choice");
+        }
+    }
+}
+
 /// What the Messages API refuses that an MCP server's tools or another endpoint's history can
 /// bring, made to fit:
 /// - a tool schema with `anyOf`, `oneOf` or `allOf` at its top ("input_schema does not support
@@ -589,6 +602,7 @@ impl Provider for MessagesProvider {
         request.stream = true;
         let mut body = serde_json::to_value(&request).map_err(|e| ApiError::Parse(e.to_string()))?;
         strip_provider_data(&mut body);
+        drop_unusable_tools(&mut body);
         fit_for_messages_api(&mut body);
         let idle = idle_limit(self.config.timeout, &request);
         let mut attempt = 0;
@@ -646,6 +660,7 @@ impl Provider for MessagesProvider {
     async fn count_tokens(&self, request: &MessagesRequest) -> Option<u64> {
         let mut body = serde_json::to_value(request).ok()?;
         strip_provider_data(&mut body);
+        drop_unusable_tools(&mut body);
         fit_for_messages_api(&mut body);
         let obj = body.as_object_mut()?;
         for k in ["max_tokens", "stream", "metadata", "temperature"] {
