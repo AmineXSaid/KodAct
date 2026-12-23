@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 use globset::GlobBuilder;
 
 use crate::paths::normalize;
+use crate::scan::{group_end_or_guess, heredoc_at, heredoc_end, Heredoc};
 use crate::shell::split_compound;
 use crate::spelling::commands_run;
 use crate::{MatchMode, Request, Subject, EDIT_TOOLS, READ_TOOLS};
@@ -93,7 +94,15 @@ impl Rule {
                 _ => return Err(err("WebFetch rules take domain:<host>")),
             },
             Some(s) if READ_TOOLS.contains(&tool) || EDIT_TOOLS.contains(&tool) => {
-                GlobBuilder::new(s).build().map_err(|e| err(&e.to_string()))?;
+                // `[user-id]` is no set of letters, and a folder's name.
+                let named = literal_glob(s).is_some_and(|l| GlobBuilder::new(&l).build().is_ok());
+                GlobBuilder::new(s).build().map(|_| ()).or_else(|e| {
+                    if named {
+                        Ok(())
+                    } else {
+                        Err(err(&e.to_string()))
+                    }
+                })?;
                 RuleSpec::Path(s.to_string())
             }
             Some(s) => RuleSpec::Literal(s.to_string()),
@@ -146,7 +155,8 @@ impl Rule {
                     // command first, which the rule never named.
                     MatchMode::All => parts.iter().all(|p| {
                         self.command_matches(p)
-                            && (substitutions(p).is_empty() || matches!(self.spec, RuleSpec::Exact(_)))
+                            && (substitutions(p).iter().all(|s| only_text(s))
+                                || matches!(self.spec, RuleSpec::Exact(_)))
                     }),
                     // A deny sees every command the line runs, however it is wrapped or spelled:
                     // `echo $(rm -rf x)`, `sh -c 'rm x'` and `git -C . push`.
@@ -176,7 +186,7 @@ impl Rule {
 
 /// The sum in `$((sum))`, given what is between the outer parentheses. Two subshells
 /// (`$((a); (b))`) and anything with a quote, a `;` or a line break of its own are commands.
-fn arithmetic(inside: &str) -> Option<&str> {
+pub(crate) fn arithmetic(inside: &str) -> Option<&str> {
     let sum = inside.strip_prefix('(')?.strip_suffix(')')?;
     let own = substitutions(sum).iter().fold(sum.to_string(), |s, n| s.replace(&format!("$({n})"), "0"));
     let mut depth = 0;
@@ -187,51 +197,99 @@ fn arithmetic(inside: &str) -> Option<&str> {
     (whole && depth == 0).then_some(sum)
 }
 
+/// `cat <<'EOF' …`: a substitution that only gives back the text written in it, the way a
+/// message of several lines is passed (`git commit -m "$(cat <<'EOF' …)"`). It runs nothing a
+/// rule would need to name.
+fn only_text(inner: &str) -> bool {
+    let Some((line, _)) = inner.split_once('\n') else { return false };
+    let line = line.trim();
+    let chars: Vec<char> = line.chars().collect();
+    let opened = line.find("<<").filter(|at| line[..*at].trim() == "cat").and_then(|at| heredoc_at(&chars, at));
+    opened.is_some_and(|d| d.next == chars.len()) && split_compound(inner).len() == 1 && substitutions(inner).is_empty()
+}
+
 /// The commands a simple command runs inside substitutions, before it runs: `$(...)`, backticks,
-/// and `<(...)` / `>(...)`. Single quotes keep them as text; double quotes don't.
+/// and `<(...)` / `>(...)`. Single quotes keep them as text; double quotes don't. A heredoc's
+/// text is read as the shell does: not at all when its delimiter is quoted.
 pub(crate) fn substitutions(part: &str) -> Vec<String> {
     let chars: Vec<char> = part.chars().collect();
+    let mut out = vec![];
+    for (from, to, sum) in groups(&chars) {
+        let inside: String = chars[from..to].iter().collect();
+        // `$((n - 1))` works a number out: only what it substitutes in turn runs.
+        match arithmetic(&inside).filter(|_| sum) {
+            Some(sum) => out.extend(substitutions(sum)),
+            None => out.push(inside),
+        }
+    }
+    out.into_iter().map(|s: String| s.trim().to_string()).filter(|s| !s.is_empty()).collect()
+}
+
+/// The command without the text of its substitutions: `echo $(date) x` is `echo $() x`.
+pub(crate) fn without_substitutions(part: &str) -> String {
+    let chars: Vec<char> = part.chars().collect();
+    let (mut out, mut at) = (String::new(), 0);
+    for (from, to, _) in groups(&chars) {
+        out.extend(&chars[at..from]);
+        at = to;
+    }
+    out.extend(&chars[at..]);
+    out
+}
+
+/// Where the text of each outermost substitution starts and ends, and whether it may be a sum
+/// (`$((…))`).
+fn groups(chars: &[char]) -> Vec<(usize, usize, bool)> {
     let (mut out, mut i, mut single, mut double) = (vec![], 0, false, false);
+    let mut docs: Vec<Heredoc> = vec![];
+    // The end of a heredoc's text being read: quotes are plain characters in it.
+    let mut text_to = 0;
     while i < chars.len() {
         let c = chars[i];
+        let in_text = i < text_to;
         match c {
             '\\' if !single => i += 1,
-            '\'' if !double => single = !single,
-            '"' if !single => double = !double,
+            '\'' if !double && !in_text => single = !single,
+            '"' if !single && !in_text => double = !double,
             '`' if !single => {
                 let start = i + 1;
                 let mut j = start;
                 while j < chars.len() && chars[j] != '`' {
                     j += if chars[j] == '\\' { 2 } else { 1 };
                 }
-                out.push(chars[start..j.min(chars.len())].iter().collect());
+                let end = j.min(chars.len());
+                out.push((start.min(end), end, false));
                 i = j;
             }
-            '$' | '<' | '>' if !single && chars.get(i + 1) == Some(&'(') && (c == '$' || !double) => {
-                let start = i + 2;
-                let (mut j, mut depth) = (start, 1);
-                while j < chars.len() && depth > 0 {
-                    match chars[j] {
-                        '(' => depth += 1,
-                        ')' => depth -= 1,
-                        _ => {}
-                    }
-                    j += 1;
-                }
-                let end = if depth == 0 { j - 1 } else { j };
-                let inside: String = chars[start..end].iter().collect();
-                // `$((n - 1))` works a number out: only what it substitutes in turn runs.
-                match arithmetic(&inside).filter(|_| c == '$' && depth == 0) {
-                    Some(sum) => out.extend(substitutions(sum)),
-                    None => out.push(inside),
-                }
+            '$' | '<' | '>' if !single && chars.get(i + 1) == Some(&'(') && (c == '$' || (!double && !in_text)) => {
+                let end = group_end_or_guess(chars, i + 2);
+                out.push((i + 2, end, c == '$' && end < chars.len()));
                 i = end;
+            }
+            '<' if !single && !double && !in_text && chars.get(i + 1) == Some(&'<') => match heredoc_at(chars, i) {
+                Some(d) => {
+                    i = d.next - 1;
+                    docs.push(d);
+                }
+                None => i += 2,
+            },
+            '\n' if !single && !double && !in_text && !docs.is_empty() => {
+                let d = docs.remove(0);
+                match heredoc_end(chars, i + 1, &d) {
+                    // The next one's text starts at this one's end line.
+                    Some(end) if d.quoted => {
+                        i = end;
+                        continue;
+                    }
+                    Some(end) => text_to = end,
+                    None => docs.clear(),
+                }
             }
             _ => {}
         }
         i += 1;
     }
-    out.into_iter().map(|s: String| s.trim().to_string()).filter(|s| !s.is_empty()).collect()
+    out
 }
 
 /// Shell-style `*` wildcard (matches any run of characters, including none).
@@ -255,6 +313,29 @@ fn wildcard(pattern: &str, text: &str) -> bool {
         }
     }
     true
+}
+
+/// A glob read with its brackets as part of a name: `app/[slug]/*` for the folder `[slug]`, as
+/// Next.js and SvelteKit name theirs, and `{x}` with no comma, which a shell leaves alone too.
+/// `None` when the pattern has neither. Whoever matches tries this reading beside the glob's own.
+pub fn literal_glob(pattern: &str) -> Option<String> {
+    let (mut out, mut rest) = (String::new(), pattern);
+    while let Some(c) = rest.chars().next() {
+        let group = rest.strip_prefix('{').and_then(|r| r.split_once('}')).map(|(g, _)| g);
+        match (c, group) {
+            ('{', Some(g)) if !g.contains([',', '{']) => {
+                out.push_str("[{]");
+                out.push_str(&literal_glob(g).unwrap_or_else(|| g.to_string()));
+                out.push_str("[}]");
+                rest = &rest[g.len() + 2..];
+                continue;
+            }
+            ('[' | ']', _) => out.extend(['[', c, ']']),
+            _ => out.push(c),
+        }
+        rest = &rest[c.len_utf8()..];
+    }
+    (out != pattern).then_some(out)
 }
 
 /// Resolve a rule's path pattern: `//abs`, `~/home`, otherwise relative to cwd.
@@ -295,12 +376,14 @@ fn path_matches_on(windows: bool, pattern: &str, path: &Path, cwd: &Path) -> boo
         let p = PathBuf::from(&resolved);
         return target == p || target.starts_with(&p);
     }
-    let Ok(glob) = GlobBuilder::new(&resolved).literal_separator(true).backslash_escape(!windows).build() else {
-        return false;
+    let matches = |p: &str| {
+        let glob = GlobBuilder::new(p).literal_separator(true).backslash_escape(!windows).build();
+        glob.is_ok_and(|g| g.compile_matcher().is_match(&target))
     };
-    let m = glob.compile_matcher();
     // A directory pattern (`src/**`) also matches the directory itself.
-    m.is_match(&target) || resolved.strip_suffix("/**").map(|d| target == Path::new(d)).unwrap_or(false)
+    matches(&resolved)
+        || literal_glob(&resolved).is_some_and(|l| matches(&l))
+        || resolved.strip_suffix("/**").map(|d| target == Path::new(d)).unwrap_or(false)
 }
 
 /// Lower-case host of an http(s) URL.

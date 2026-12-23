@@ -132,6 +132,16 @@ async fn model_refuses_words_and_says_when_the_endpoint_does_not_list_the_id() {
     // Nothing close: no guess.
     let out = local(&mut t.d, "/model llama-70b").await;
     assert!(out.contains("not saved as default.") && !out.contains("Did you mean"), "{out}");
+    // Removing the default: the built-in one isn't served here, and every request would fail.
+    let out = local(&mut t.d, "/config model=").await;
+    assert!(out.contains("stays on llama-70b"), "{out}");
+    assert_eq!(t.d.engine.handle().model(), "llama-70b");
+    assert!(read_json(&user).get("model").is_none());
+    // With another file naming one, the session goes to that.
+    local(&mut t.d, "/config model=served-b --scope local").await;
+    local(&mut t.d, "/config model=served-a").await;
+    local(&mut t.d, "/config model=").await;
+    assert_eq!(t.d.engine.handle().model(), "served-b");
 }
 
 #[tokio::test]

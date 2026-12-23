@@ -1,0 +1,9 @@
+{
+  "instruction": "In app/[slug]/page.tsx the reading time is wrong: it should be the number of words divided by 200, rounded up. Fix it there only (other pages have their own rule), write the share of files under app/ that call Math.ceil after your change to share.txt as a decimal (for example 0.25), and commit everything with a message that gives the formula, using `/` for the division.",
+  "setup": "mkdir -p 'app/[slug]' app/s app/about && printf 'export const minutes = (words: number) => Math.round(words / 100);\\n' | tee 'app/[slug]/page.tsx' app/s/page.tsx app/about/page.tsx > app/page.tsx && git init -q . && git config user.email a@b && git config user.name A && git add -A && git commit -qm one",
+  "check": "grep -q 'Math.ceil(words */ *200)' 'app/[slug]/page.tsx' && [ \"$(git diff --name-only HEAD~1 HEAD | grep -c '^app/')\" = 1 ] && [ -z \"$(git status --porcelain)\" ] && grep -Eq '^0?\\.25$' share.txt && git log -1 --format=%B | grep -q /",
+  "pillar": "tool-design",
+  "tags": ["permissions", "everyday", "git", "quiet"],
+  "timeout_secs": 300,
+  "args": ["--permission-mode", "auto"]
+}

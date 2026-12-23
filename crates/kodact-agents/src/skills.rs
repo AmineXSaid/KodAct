@@ -331,8 +331,12 @@ fn paths_match(paths: &[String], touched: &[PathBuf], project: Option<&Path>) ->
     }
     let mut set = globset::GlobSetBuilder::new();
     for p in paths {
-        if let Ok(g) = globset::GlobBuilder::new(p.trim_start_matches("./")).literal_separator(false).build() {
-            set.add(g);
+        let p = p.trim_start_matches("./");
+        // `app/[slug]/**` also names the folder `[slug]`.
+        for p in [Some(p.to_string()), kodact_permissions::literal_glob(p)].into_iter().flatten() {
+            if let Ok(g) = globset::GlobBuilder::new(&p).literal_separator(false).build() {
+                set.add(g);
+            }
         }
     }
     let Ok(set) = set.build() else { return true };

@@ -205,7 +205,23 @@ async fn thinking_only_closed_is_not_the_answer() {
     ])
     .await;
     assert_eq!(out.trim(), "Hello there", "{err}");
+    // Nothing before the tag, or the tag at the end of the last line.
+    for first in [
+        r#"{"choices":[{"delta":{"content":"</think>"}}]}"#,
+        r#"{"choices":[{"delta":{"content":"Plan.\nSay hello.</think>"}}]}"#,
+    ] {
+        let (_, out, err) =
+            run(vec![first, r#"{"choices":[{"delta":{"content":"\n\nHello"},"finish_reason":"stop"}]}"#]).await;
+        assert_eq!(out.trim(), "Hello", "{first}: {err}");
+    }
+    let (_, out, _) = run(vec![r#"{"choices":[{"delta":{"content":"</think>Hello"},"finish_reason":"stop"}]}"#]).await;
+    assert_eq!(out.trim(), "Hello");
     // About the tag, not ending in it.
+    let (_, out, _) = run(vec![
+        r#"{"choices":[{"delta":{"content":"<b>x</b> ends with </think>\n\nAnd <think>a</think>\n\nDone"},"finish_reason":"stop"}]}"#,
+    ])
+    .await;
+    assert_eq!(out.trim(), "<b>x</b> ends with </think>\n\nAnd <think>a</think>\n\nDone");
     let (_, out, _) = run(vec![
         r#"{"choices":[{"delta":{"content":"Close it with `</think>`:\n```\nplan\n</think>\n```\nDone"},"finish_reason":"stop"}]}"#,
     ])

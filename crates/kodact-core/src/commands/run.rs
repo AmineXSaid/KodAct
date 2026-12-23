@@ -277,7 +277,7 @@ pub async fn execute(d: &mut Driver, text: &str) -> Exec {
         Builtin::Model => super::settings::model(d, args).await,
         Builtin::Effort => super::settings::effort(d, args),
         Builtin::Fast => super::settings::fast(d, args),
-        Builtin::Config => super::settings::config(d, args),
+        Builtin::Config => super::settings::config(d, args).await,
         Builtin::OutputStyle => super::settings::output_style(d, args),
         Builtin::Autocompact => super::settings::autocompact(d, args),
         Builtin::Sandbox => super::settings::sandbox(d, args),

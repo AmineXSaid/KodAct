@@ -812,24 +812,54 @@ impl ChunkTranslator {
         let all = std::mem::take(&mut self.held) + text;
         let from = said.len();
         said.push_str(&all);
-        let close = THINK_TAGS.iter().filter_map(|(_, c)| {
-            let own_line = |at: &usize| said[..*at].trim_end_matches([' ', '\t']).ends_with('\n');
-            let at = said[from..].match_indices(c).map(|(i, _)| from + i).find(own_line)?;
-            said[..at].matches("```").count().is_multiple_of(2).then_some((at, c.len()))
+        // Where the reasoning ends, and whether what follows has yet to say that it does.
+        let close = THINK_TAGS.iter().flat_map(|(open, c)| {
+            let said = &said;
+            said[from..].match_indices(c).filter_map(move |(i, _)| {
+                let at = from + i;
+                let (before, after) = (&said[..at], &said[at + c.len()..]);
+                if !before.matches("```").count().is_multiple_of(2) {
+                    return None;
+                }
+                // An empty thought: the reply starts with the tag.
+                if before.trim().is_empty() {
+                    return Some((at, c.len(), !after.trim().is_empty()));
+                }
+                if before.trim_end_matches([' ', '\t']).ends_with('\n') {
+                    return Some((at, c.len(), true));
+                }
+                // At a line's end, right after its last word, with an empty line below: no
+                // sentence that names the tag, and no `<think>a</think>` shown as an example.
+                let ends = !before.ends_with(|c: char| c.is_whitespace() || "`'\"".contains(c))
+                    && before.rsplit(c).next().is_some_and(|b| !b.contains(open));
+                let below = after.replace('\r', "");
+                match ends && (below.starts_with("\n\n") || "\n\n".starts_with(&below)) {
+                    true => Some((at, c.len(), below.starts_with("\n\n"))),
+                    false => None,
+                }
+            })
         });
-        if let Some((at, len)) = close.min() {
-            let thought = ContentBlock::Thinking { thinking: said[..at].trim_end().into(), signature: String::new() };
-            if self.next_index == 0 {
-                self.open(out, OpenKind::Thinking, thought, None);
-            } else {
-                out.push(StreamEvent::ContentBlockStart { index: 0, content_block: thought });
-                self.open = Some((OpenKind::Thinking, 0, None));
+        match close.min() {
+            Some((at, len, true)) => {
+                let reply = said[at + len..].trim_start().to_string();
+                self.was_thought(out, said[..at].trim_end());
+                if !reply.is_empty() {
+                    self.text(out, &reply);
+                }
+                return;
             }
-            let reply = said[at + len..].trim_start();
-            if !reply.is_empty() {
-                self.text(out, reply);
+            // What comes next decides: hold the tag.
+            Some((at, _, false)) => {
+                let now = said[from..at].to_string();
+                self.held = said[at..].to_string();
+                said.truncate(at);
+                self.unopened = Some(said);
+                if !now.is_empty() {
+                    self.text(out, &now);
+                }
+                return;
             }
-            return;
+            None => {}
         }
         // The end may be the start of a tag: hold it.
         let keep = (1.."</thinking>".len())
@@ -841,6 +871,27 @@ impl ChunkTranslator {
         self.held = all[all.len() - keep..].to_string();
         if all.len() > keep {
             self.text(out, &all[..all.len() - keep]);
+        }
+    }
+
+    /// The text sent so far was reasoning: its block starts again as that.
+    fn was_thought(&mut self, out: &mut Vec<StreamEvent>, thought: &str) {
+        let block = ContentBlock::Thinking { thinking: thought.into(), signature: String::new() };
+        if self.next_index > 0 {
+            out.push(StreamEvent::ContentBlockStart { index: 0, content_block: block });
+            self.open = Some((OpenKind::Thinking, 0, None));
+        } else if !thought.is_empty() {
+            self.open(out, OpenKind::Thinking, block, None);
+        }
+    }
+
+    /// A tool call after a held `</think>`: the text before the tag was reasoning.
+    fn settle_held_tag(&mut self, out: &mut Vec<StreamEvent>) {
+        if THINK_TAGS.iter().any(|(_, c)| self.held.trim() == *c) {
+            if let Some(said) = self.unopened.take() {
+                self.held.clear();
+                self.was_thought(out, said.trim_end());
+            }
         }
     }
 
@@ -969,6 +1020,9 @@ impl ChunkTranslator {
             }
         }
         if let Some(calls) = delta.get("tool_calls").and_then(Value::as_array) {
+            if !calls.is_empty() {
+                self.settle_held_tag(&mut out);
+            }
             for call in calls {
                 let tidx = call.get("index").and_then(Value::as_u64).unwrap_or(0);
                 let call_id = call.get("id").and_then(Value::as_str).filter(|i| !i.is_empty());

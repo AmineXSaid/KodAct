@@ -73,9 +73,13 @@ impl Tool for Glob {
             }
             (root.clone(), if rel.is_empty() || rel == "." { "*".to_string() } else { rel.to_string() })
         };
-        let glob = match GlobBuilder::new(&pat).literal_separator(true).build() {
-            Ok(g) => g.compile_matcher(),
-            Err(e) => return ToolOutput::error(format!("Invalid glob pattern: {e}")),
+        let build = |p: &str| GlobBuilder::new(p).literal_separator(true).build().map(|g| g.compile_matcher());
+        // `app/[slug]/*`: the folder of that name, when there is one, not one letter of "slug".
+        let named = kodact_permissions::literal_glob(&pat).and_then(|p| build(&p).ok());
+        let glob = match (build(&pat), &named) {
+            (Ok(g), _) => Some(g),
+            (Err(_), Some(_)) => None,
+            (Err(e), None) => return ToolOutput::error(format!("Invalid glob pattern: {e}")),
         };
         let start = std::time::Instant::now();
         let cancel = ctx.cancel.clone();
@@ -83,6 +87,7 @@ impl Tool for Glob {
         let searched = base.display().to_string();
         let found = tokio::task::spawn_blocking(move || {
             let mut out: Vec<(PathBuf, SystemTime)> = vec![];
+            let mut by_name = false;
             for entry in ignore::WalkBuilder::new(&walk_root)
                 .hidden(false)
                 .filter_entry(|e| e.file_name() != ".git")
@@ -97,7 +102,11 @@ impl Tool for Glob {
                 }
                 let path = entry.path();
                 let rel = path.strip_prefix(&base).unwrap_or(path);
-                if glob.is_match(rel) {
+                let is_named = named.as_ref().is_some_and(|g| g.is_match(rel));
+                if is_named && !std::mem::replace(&mut by_name, true) {
+                    out.clear();
+                }
+                if is_named || (!by_name && glob.as_ref().is_some_and(|g| g.is_match(rel))) {
                     let m = entry.metadata().ok().and_then(|m| m.modified().ok()).unwrap_or(SystemTime::UNIX_EPOCH);
                     out.push((path.to_path_buf(), m));
                 }

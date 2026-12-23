@@ -296,3 +296,37 @@ async fn setup_without_a_terminal_says_what_to_do() {
     let (code, _, err) = end(start(&e, &MockApi::start(vec![]).await, &["setup"])).await;
     assert!(code == 2 && err.contains("at a terminal") && err.contains("KODACT_API_KEY"), "{code} {err}");
 }
+
+/// A misspelled setting did nothing, and nothing said so; `Task` was called a tool that doesn't exist.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_misspelled_setting_is_said_and_a_task_rule_is_not() {
+    let e = env();
+    let api = MockApi::start(vec![MockTurn::text("ok"), MockTurn::text("ok"), MockTurn::text("ok")]).await;
+    let (code, _, err) = end(start(&e, &api, &["config", "add", "permisions.deny", "Read"])).await;
+    assert!(code == 0 && err.contains("no setting permisions") && err.contains("mean permissions?"), "{err}");
+    let (_, _, err) = end(start(&e, &api, &["-p", "go", "--disallowedTools", "Task(Explore)"])).await;
+    assert!(err.contains("Did you mean permissions?") && !err.contains("the tool Task"), "{err}");
+    let (_, out, _) = end(start(&e, &api, &["doctor"])).await;
+    assert!(out.contains("Did you mean permissions?"), "{out}");
+    let (code, _, err) = end(start(&e, &api, &["config", "set", "cleanupPeriodDays", "9"])).await;
+    assert!(code == 0 && err.contains("KodAct has no setting cleanupPeriodDays"), "{err}");
+}
+
+/// `app/[slug]` is a folder's name; the search tools read it as one letter of "slug".
+#[tokio::test(flavor = "multi_thread")]
+async fn a_folder_in_brackets_is_found_by_its_name() {
+    let e = env();
+    for d in ["app/[slug]", "app/s"] {
+        std::fs::create_dir_all(e.cwd.join(d)).unwrap();
+        std::fs::write(e.cwd.join(d).join("page.tsx"), "needle").unwrap();
+    }
+    let api = MockApi::start(vec![
+        MockTurn::tool("Glob", json!({"pattern": "app/[slug]/*"})),
+        MockTurn::tool("Grep", json!({"pattern": "needle", "glob": "app/[slug]/*.tsx"})),
+        MockTurn::text("ok"),
+    ])
+    .await;
+    end(start(&e, &api, &["-p", "go"])).await;
+    let sent = api.requests().last().unwrap().to_string();
+    assert_eq!(sent.matches("/app/[slug]/page.tsx").count(), 2, "{sent}");
+}

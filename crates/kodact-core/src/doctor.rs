@@ -293,18 +293,20 @@ fn sandbox_check(settings: &kodact_config::LoadedSettings) -> Check {
 pub fn checks(cwd: &Path) -> Vec<Check> {
     let mut out = vec![];
     let settings = kodact_config::load_settings(&kodact_config::SettingsOptions::new(cwd));
+    let slips = settings.misspelled();
     out.push(Check {
-        note: false,
+        note: settings.errors.is_empty() && !slips.is_empty(),
         ok: settings.errors.is_empty(),
         name: "settings",
         detail: format!(
-            "{} loaded{}",
+            "{} loaded{}{}",
             crate::commands::count(settings.layers.len(), "layer", "layers"),
             if settings.errors.is_empty() {
                 String::new()
             } else {
                 format!("; invalid: {}", settings.errors.join("; "))
-            }
+            },
+            slips.iter().map(|s| format!("; {s}")).collect::<String>()
         ),
     });
     out.extend(endpoint_checks(&settings, &|k| std::env::var(k).ok()));

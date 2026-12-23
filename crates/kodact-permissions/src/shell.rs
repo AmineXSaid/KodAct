@@ -71,6 +71,14 @@ pub fn split_with_separators(cmd: &str) -> Vec<(String, Separator)> {
             }
             continue;
         }
+        // A substitution is one unit, whatever is in it: a message's text in a heredoc holds quotes.
+        if c == '$' && !single && !tick && paren == 0 && chars.peek() == Some(&'(') {
+            if let Some(len) = crate::scan::group_len(chars.clone()) {
+                cur.push(c);
+                cur.extend(chars.by_ref().take(len));
+                continue;
+            }
+        }
         // A heredoc whose end line never comes is not taken for one: the lines after it stay
         // commands (as a caller that has already cut the bodies out passes them).
         if !quoted && c == '\n' && !heredocs.is_empty() && !all_end(&chars, &heredocs) {

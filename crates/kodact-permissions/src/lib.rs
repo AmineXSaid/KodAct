@@ -12,14 +12,16 @@ pub use mode::auto_mode_allows;
 mod paths;
 mod readonly;
 mod rule;
+mod scan;
 mod shell;
 mod spelling;
 pub mod threat;
+mod words;
 
 pub use mode::{force_pushes, rewrites_git_history, PermissionMode};
 pub use paths::{is_protected, is_secret, is_within, normalize};
 pub use readonly::{command_is_read_only, git_only_reads, reads_the_web};
-pub use rule::{Rule, RuleError, RuleSpec};
+pub use rule::{literal_glob, Rule, RuleError, RuleSpec};
 pub use shell::{split_compound, split_with_separators, Separator};
 
 use std::collections::HashSet;
@@ -691,17 +693,9 @@ impl Engine {
     fn command_paths_outside(&self, cmd: &str) -> Vec<PathBuf> {
         let mut out = vec![];
         const STREAMS: &[&str] = &["/dev/null", "/dev/stdin", "/dev/stdout", "/dev/stderr", "/dev/tty"];
-        let parts = split_compound(cmd);
-        // `D=/etc; cp x $D/y`: what the command itself sets is filled in like the environment.
-        let own = mode::assigned(&parts);
-        for part in parts.iter().map(|p| shell::fill(p, &own)) {
-            // As written, and as the shell will read them: `$HOME/.ssh/id_rsa`, `/e"tc"/passwd`.
-            let (read, part) = damage::without_messages(&part);
-            let raw: Vec<String> = part.split_whitespace().skip(1).map(str::to_string).collect();
-            let read = read.into_iter().skip(1);
-            let mut words: Vec<String> = read.filter(|w| !raw.contains(w)).chain(raw.iter().cloned()).collect();
-            // `python3 -c "open('/srv/x', 'w')"`: a file one-line code writes.
-            words.extend(damage::code_writes_to(&part));
+        // As the shell will read them: `$HOME/.ssh/id_rsa`, `/e"tc"/passwd`.
+        {
+            let words = words::path_words(cmd);
             for word in words.iter().flat_map(|w| shell::expand_braces(&shell::expand_vars(w))) {
                 // `2>/x`, `<x`, `--out=/x`, `"x"`: the path inside.
                 let w = word.trim_start_matches(|c: char| c.is_ascii_digit()).trim_start_matches(['<', '>', '&', '|']);

@@ -248,6 +248,18 @@ pub fn load_settings(opts: &SettingsOptions) -> LoadedSettings {
 }
 
 impl LoadedSettings {
+    /// Settings whose name is a slip of a known one's, with the file each is in.
+    pub fn misspelled(&self) -> Vec<String> {
+        let mut out: Vec<String> = vec![];
+        for l in self.layers.iter().chain(&self.held) {
+            let at = l.path.as_ref().map(|p| format!("{}: ", p.display())).unwrap_or_default();
+            out.extend(crate::misspelled(&l.value).into_iter().map(|s| format!("{at}{s}")));
+        }
+        out.sort();
+        out.dedup();
+        out
+    }
+
     pub fn get(&self, pointer: &str) -> Option<&Value> {
         self.merged.pointer(pointer)
     }

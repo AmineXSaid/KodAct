@@ -40,7 +40,18 @@ fn build_globs(raw: &str) -> Result<Option<(GlobSet, bool)>, String> {
     let mut any_slash = false;
     for g in raw.split_whitespace() {
         any_slash |= g.contains('/');
-        b.add(GsGlob::new(g).map_err(|e| format!("Invalid glob {g}: {e}"))?);
+        // `app/[slug]/*` also names the folder `[slug]`.
+        let named = kodact_permissions::literal_glob(g).and_then(|l| GsGlob::new(&l).ok());
+        match (GsGlob::new(g), named) {
+            (Ok(own), named) => {
+                b.add(own);
+                named.map(|n| b.add(n));
+            }
+            (Err(_), Some(named)) => {
+                b.add(named);
+            }
+            (Err(e), None) => return Err(format!("Invalid glob {g}: {e}")),
+        }
     }
     Ok(Some((b.build().map_err(|e| e.to_string())?, any_slash)))
 }

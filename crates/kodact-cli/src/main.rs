@@ -994,6 +994,9 @@ fn run_config(action: Option<ConfigAction>) -> Result<i32, Fail> {
     for e in &settings.errors {
         eprintln!("{} {e}", term::yellow("kodact: warning: invalid settings file skipped:"));
     }
+    for slip in settings.misspelled() {
+        eprintln!("{} {slip}", term::yellow("kodact: warning:"));
+    }
     if !settings.held.is_empty() {
         let names: Vec<String> = settings.held.iter().flat_map(|l| kodact_config::trust::names(&l.value)).collect();
         eprintln!(
@@ -1090,6 +1093,10 @@ fn refuse_unusable(parts: &[&str], val: &Value) -> Result<(), Fail> {
     let whole = parts.iter().rev().fold(val.clone(), |v, k| json!({ *k: v }));
     if let Some(slip) = kodact_core::commands::misnamed_tool(&whole) {
         eprintln!("{} {slip}", term::yellow("kodact: warning:"));
+    }
+    for (name, near) in kodact_config::unknown_settings(&whole) {
+        let near = near.map(|n| format!(". Did you mean {n}?")).unwrap_or_default();
+        eprintln!("{} KodAct has no setting {name}, so it does nothing{near}", term::yellow("kodact: warning:"));
     }
     match kodact_core::commands::setting_problem(&whole) {
         Some(why) => Err(Fail::usage(format!("{why}. Nothing was changed"))),

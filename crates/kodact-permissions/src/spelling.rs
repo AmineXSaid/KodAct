@@ -17,11 +17,19 @@ pub(crate) const MAX_COMMANDS: usize = 2_000;
 /// Every command `line` runs that its text shows, as written and in the plain spelling.
 pub(crate) fn commands_run(line: &str) -> Vec<String> {
     let mut out = vec![];
-    collect(line, 0, &mut out);
+    collect(line, 0, false, &mut out);
     out
 }
 
-fn collect(line: &str, depth: usize, out: &mut Vec<String>) {
+/// [`commands_run`], a word that holds blanks kept in quotes in the plain spelling, for a reader
+/// that judges by arguments: in `alembic revision -m 'downgrade base'` nothing is downgraded.
+pub(crate) fn commands_quoted(line: &str) -> Vec<String> {
+    let mut out = vec![];
+    collect(line, 0, true, &mut out);
+    out
+}
+
+fn collect(line: &str, depth: usize, quote: bool, out: &mut Vec<String>) {
     if depth > MAX_DEPTH {
         return;
     }
@@ -31,18 +39,18 @@ fn collect(line: &str, depth: usize, out: &mut Vec<String>) {
         }
         out.push(part.clone());
         for inner in substitutions(&part) {
-            collect(&inner, depth + 1, out);
+            collect(&inner, depth + 1, quote, out);
         }
         match unwrapped(&part) {
-            Some(inner) => collect(inner, depth + 1, out),
-            None => simple(&part, depth, out),
+            Some(inner) => collect(inner, depth + 1, quote, out),
+            None => simple(&part, depth, quote, out),
         }
     }
 }
 
 /// What shell syntax around a command leaves of it: `then rm x`, `{ rm x`, `( rm x )`,
 /// `f() { rm x`, `case a in b) rm x`. `None` when the part starts with the command itself.
-fn unwrapped(part: &str) -> Option<&str> {
+pub(crate) fn unwrapped(part: &str) -> Option<&str> {
     let part = part.trim();
     if let Some(rest) = part.strip_prefix('(') {
         let rest = rest.trim_end();
@@ -67,7 +75,7 @@ fn unwrapped(part: &str) -> Option<&str> {
 }
 
 /// A simple command's plain spelling, and the commands it runs in turn.
-fn simple(part: &str, depth: usize, out: &mut Vec<String>) {
+fn simple(part: &str, depth: usize, quote: bool, out: &mut Vec<String>) {
     // A heredoc is what the command reads, not its arguments.
     let words = shell_words(crate::damage::without_heredoc(part));
     let mut i = 0;
@@ -113,16 +121,16 @@ fn simple(part: &str, depth: usize, out: &mut Vec<String>) {
                 rest = &rest[if value { 2 } else { 1 }.min(rest.len())..];
             }
         }
-        "eval" => collect(&rest.join(" "), depth + 1, out),
+        "eval" => collect(&rest.join(" "), depth + 1, quote, out),
         "sh" | "bash" | "zsh" | "dash" | "ksh" | "ash" => {
             // `bash -lc 'command'`; without -c, a heredoc is the script.
             let is_c = |o: &String| o.starts_with('-') && !o.starts_with("--") && o.ends_with('c');
             if let Some(at) = rest.iter().position(is_c) {
                 if let Some(script) = rest[at + 1..].iter().find(|w| !w.starts_with('-')) {
-                    collect(script, depth + 1, out);
+                    collect(script, depth + 1, quote, out);
                 }
             } else if let Some((_, body)) = part.split_once('\n').filter(|(l, _)| l.contains("<<")) {
-                collect(body, depth + 1, out);
+                collect(body, depth + 1, quote, out);
             }
         }
         "find" => {
@@ -131,7 +139,7 @@ fn simple(part: &str, depth: usize, out: &mut Vec<String>) {
             {
                 let run: Vec<String> =
                     rest[at + 1..].iter().take_while(|w| *w != ";" && *w != "+").map(|w| quoted(w)).collect();
-                collect(&run.join(" "), depth + 1, out);
+                collect(&run.join(" "), depth + 1, quote, out);
             }
         }
         _ => {}
@@ -139,7 +147,11 @@ fn simple(part: &str, depth: usize, out: &mut Vec<String>) {
     let mut plain = name.to_string();
     for w in rest {
         plain.push(' ');
-        plain.push_str(w);
+        if quote && w.contains(char::is_whitespace) {
+            plain.push_str(&quoted(w));
+        } else {
+            plain.push_str(w);
+        }
     }
     if plain != part.trim() {
         out.push(plain);
@@ -171,6 +183,15 @@ fn shell_words(part: &str) -> Vec<String> {
     let (mut single, mut double) = (false, false);
     let mut chars = part.chars().peekable();
     while let Some(c) = chars.next() {
+        // `$(a "b c")` is part of one word.
+        if c == '$' && !single && chars.peek() == Some(&'(') {
+            if let Some(len) = crate::scan::group_len(chars.clone()) {
+                cur.push(c);
+                cur.extend(chars.by_ref().take(len));
+                started = true;
+                continue;
+            }
+        }
         match c {
             '\'' if !double => (single, started) = (!single, true),
             '"' if !single => (double, started) = (!double, true),

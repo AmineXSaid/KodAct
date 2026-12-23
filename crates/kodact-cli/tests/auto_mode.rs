@@ -212,3 +212,52 @@ async fn auto_reads_messages_and_sums_for_what_they_are() {
     }
     assert!(e.cwd.join("a.txt").exists());
 }
+
+/// A division, a separator and a message were taken for the root folder, and refused; commands
+/// that wipe a database ran. The programs are the test's own and do nothing.
+#[tokio::test(flavor = "multi_thread")]
+async fn auto_runs_code_with_slashes_and_asks_before_a_database_is_wiped() {
+    use std::os::unix::fs::PermissionsExt;
+    let e = env();
+    let bin = e.home.join("bin");
+    std::fs::create_dir(&bin).unwrap();
+    for name in ["npx", "dotnet", "flyway", "pg_restore", "rails", "psql", "alembic"] {
+        std::fs::write(bin.join(name), "#!/bin/sh\necho ran\n").unwrap();
+        std::fs::set_permissions(bin.join(name), std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let git = "git init -q && git config user.name a && git config user.email a@b.c";
+    assert!(std::process::Command::new("sh").args(["-c", git]).current_dir(&e.cwd).status().unwrap().success());
+    let runs = [
+        "git commit --allow-empty -m \"$(cat <<'EOF'\nDon't use //, use / (see /etc/hosts)\nEOF\n)\"",
+        "echo '8 2' | awk '{print $1 / $2}'",
+        "echo 'a / b' | tr '/' '_'",
+        "cat > n.md <<'EOF'\nuse / here\nEOF",
+        "alembic revision -m 'downgrade base'",
+        "npx prisma migrate dev --name reset",
+        "rails db:drop --help",
+    ];
+    let asked = [
+        "npx drizzle-kit push --force",
+        "npx knex migrate:rollback --all",
+        "dotnet ef database drop -f",
+        "flyway clean",
+        "pg_restore --clean -d x d.dump",
+        "rails db:schema:load",
+        "echo 'drop table x' | psql",
+    ];
+    let mut turns: Vec<MockTurn> =
+        runs.iter().chain(&asked).map(|c| MockTurn::tool("Bash", json!({"command": c}))).collect();
+    turns.push(MockTurn::text("done"));
+    let api = MockApi::start(turns).await;
+    let mut c = start(&e, &api, &["-p", "go", "--permission-mode", "auto"]);
+    c.env("PATH", format!("{}:{}", bin.display(), std::env::var("PATH").unwrap()));
+    let (_, _, err) = end(c).await;
+    let told = told(&api);
+    assert_eq!(told.len(), runs.len() + asked.len(), "{err}");
+    for (c, t) in runs.iter().zip(&told) {
+        assert!(!t.contains("approval"), "runs {c}: {t}");
+    }
+    for (c, t) in asked.iter().zip(&told[runs.len()..]) {
+        assert!(t.contains("approval"), "asks before {c}: {t}");
+    }
+}

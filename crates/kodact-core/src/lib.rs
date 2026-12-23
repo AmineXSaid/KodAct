@@ -951,6 +951,7 @@ pub fn build_session(
     // Settings.
     let settings = session_settings(&opts, &cwd);
     warnings.extend(settings.errors.iter().map(|e| format!("settings: {e}")));
+    warnings.extend(settings.misspelled().iter().map(|e| format!("settings: {e}")));
 
     // The shell every command runs in (Bash, `!`, hooks, apiKeyHelper, status line).
     let shell = session_shell(&settings);
@@ -1324,7 +1325,8 @@ pub fn build_session(
     tools.register(Arc::new(advisor::Advisor { provider: provider.clone(), model: advisor.clone() }));
     let agent_store =
         (!opts.no_session_persistence).then(|| SessionStore::new(store.root.join("agents").join(&session_id)));
-    let known_tools = tools.names();
+    // The agent tool is made last, once the session it starts agents from exists.
+    let known_tools: Vec<String> = tools.names().into_iter().chain(["Task".to_string()]).collect();
     if let Some(list) = &opts.tools {
         let names: Vec<String> = list.iter().flat_map(|s| kodact_permissions::split_rule_list(s)).collect();
         if !(names.len() == 1 && names[0] == "default") {

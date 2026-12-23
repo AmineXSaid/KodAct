@@ -1,6 +1,6 @@
 use crate::damage;
 use crate::shell::{fill, split_compound};
-use crate::spelling::commands_run;
+use crate::spelling::commands_quoted;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum PermissionMode {
@@ -133,11 +133,12 @@ pub fn auto_mode_allows(command: &str) -> bool {
     let parts = split_compound(command);
     let own = assigned(&parts);
     // Every command in the line, those inside `if`, `for`, `{ }`, `eval` and `sh -c` included.
-    let run = commands_run(&fill(command, &own));
+    let run = commands_quoted(&fill(command, &own));
     !run.is_empty()
         && run.len() < crate::spelling::MAX_COMMANDS
         && run.iter().all(|p| part_allowed(p.trim(), 0) && !damage::asks(p.trim()))
         && !damage::feeds_a_shell(command)
+        && !damage::feeds_a_database(command)
 }
 
 /// The variables a command line sets for the commands after it: `X=rm; $X a`.
@@ -197,9 +198,17 @@ fn has_word(part: &str, pattern: &str) -> bool {
 /// backslash escapes the next character outside single quotes.
 pub(crate) fn shell_words(part: &str) -> Vec<String> {
     let (mut words, mut cur, mut any) = (Vec::new(), String::new(), false);
-    let mut chars = part.chars();
+    let mut chars = part.chars().peekable();
     let mut quote: Option<char> = None;
     while let Some(c) = chars.next() {
+        // `$(a "b c")` is part of one word.
+        if c == '$' && quote != Some('\'') && chars.peek() == Some(&'(') {
+            if let Some(len) = crate::scan::group_len(chars.clone()) {
+                cur.push(c);
+                cur.extend(chars.by_ref().take(len));
+                continue;
+            }
+        }
         match (quote, c) {
             (Some(q), c) if c == q => quote = None,
             (Some('"') | None, '\\') => {

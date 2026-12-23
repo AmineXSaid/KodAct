@@ -4,7 +4,7 @@
 //! Each program is judged by its arguments, like `readonly`: `terraform plan` runs, `terraform
 //! destroy` asks. A program not listed here runs: Auto reads commands, not what programs do.
 
-use crate::mode::{command_words, git_subcommand, has_short, program, shell_words};
+use crate::mode::{command_words, git_subcommand, has_short, program};
 use crate::shell::{redirect_targets, split_with_separators, Separator};
 
 /// The command line of a part, without its heredocs' text.
@@ -24,31 +24,6 @@ pub(crate) fn takes_text(part: &str) -> bool {
     words.first().is_some_and(|w| w.starts_with('#') || TEXT.contains(&program(w).as_str()))
 }
 
-/// A command's words, and its text, without the messages in it: `git commit -m "use / not //"`
-/// and `echo "a / b"` name no path. A message with a command inside stays, to be read.
-pub(crate) fn without_messages(part: &str) -> (Vec<String>, String) {
-    let all = shell_words(part);
-    let command = command_words(part);
-    let records =
-        git_subcommand(&command).is_some_and(|(sub, _)| matches!(sub, "commit" | "tag" | "notes" | "stash" | "merge"));
-    let prints = command.first().is_some_and(|w| matches!(program(w).as_str(), "echo" | "printf"));
-    let (mut words, mut text) = (vec![], part.to_string());
-    for (i, w) in all.iter().enumerate() {
-        let after_flag = i > 0
-            && (all[i - 1] == "--message"
-                || (all[i - 1].starts_with('-') && !all[i - 1].starts_with("--") && all[i - 1].ends_with('m')));
-        let message =
-            (records && (after_flag || w.starts_with("--message="))) || (prints && w.contains(char::is_whitespace));
-        let said = w.strip_prefix("--message=").unwrap_or(w);
-        let quoted = ['"', '\''].iter().map(|q| format!("{q}{said}{q}")).find(|q| text.contains(q.as_str()));
-        match quoted.filter(|_| message && !said.contains("$(") && !said.contains('`')) {
-            Some(q) => text = text.replacen(&q, "", 1),
-            None => words.push(w.clone()),
-        }
-    }
-    (words, text)
-}
-
 const TEXT: &[&str] = &["echo", "printf", "grep", "egrep", "fgrep", "rg", "ag"];
 const SHELLS: &[&str] = &["sh", "bash", "zsh", "dash", "ksh", "ash"];
 
@@ -62,6 +37,35 @@ pub(crate) fn feeds_a_shell(command: &str) -> bool {
         let Some((first, rest)) = words.split_first() else { return false };
         SHELLS.contains(&program(first).as_str())
             && (part.contains("<<<") || (into && rest.iter().all(|w| w.starts_with('-') && !w.ends_with('c'))))
+    })
+}
+
+const DATABASES: &[&str] =
+    &["psql", "mysql", "mariadb", "sqlite3", "mongosh", "mongo", "redis-cli", "mysqladmin", "clickhouse-client"];
+
+/// Whether a command for a database client says to delete or empty something.
+fn destroys_data(text: &str) -> bool {
+    let sql = text.to_lowercase();
+    let mut said = sql.split(|c: char| !c.is_ascii_alphanumeric() && c != '_');
+    sql.contains("delete from")
+        || said
+            .any(|w| ["drop", "truncate", "flushall", "flushdb", "dropdatabase", "deletemany", "shutdown"].contains(&w))
+}
+
+/// `echo 'drop table x' | psql`: what a pipeline gives a database client is read like its own.
+pub(crate) fn feeds_a_database(command: &str) -> bool {
+    let mut given = String::new();
+    split_with_separators(command).iter().any(|(part, sep)| {
+        let words = command_words(without_heredoc(part));
+        let client = words.first().is_some_and(|w| DATABASES.contains(&program(w).as_str()));
+        let found = client && destroys_data(&given);
+        if *sep == Separator::Pipe {
+            given.push_str(part);
+            given.push('\n');
+        } else {
+            given.clear();
+        }
+        found
     })
 }
 
@@ -190,7 +194,7 @@ fn is_inline(part: &str, args: &[String]) -> bool {
         || args.iter().any(|a| matches!(a.as_str(), "-c" | "-e" | "--eval" | "eval" | "-r" | "-pe" | "-ne"))
 }
 
-fn is_interpreter(name: &str) -> bool {
+pub(crate) fn is_interpreter(name: &str) -> bool {
     name.starts_with("python") || ["node", "perl", "ruby", "php", "deno", "bun"].contains(&name)
 }
 
@@ -309,15 +313,9 @@ pub(crate) fn asks(part: &str) -> bool {
         "ansible" | "ansible-playbook" => {
             !(has("--check") || has("--syntax-check") || has("--version") || has("--list-hosts"))
         }
-        "psql" | "mysql" | "mariadb" | "sqlite3" | "mongosh" | "mongo" | "redis-cli" | "mysqladmin"
-        | "clickhouse-client" => {
-            let sql = part.to_lowercase();
-            let mut said = sql.split(|c: char| !c.is_ascii_alphanumeric() && c != '_');
-            sql.contains("delete from")
-                || said.any(|w| {
-                    ["drop", "truncate", "flushall", "flushdb", "dropdatabase", "deletemany", "shutdown"].contains(&w)
-                })
-        }
+        n if DATABASES.contains(&n) => destroys_data(part),
+        "pg_restore" => has("--clean") || has("-c"),
+        "mongorestore" => has("--drop"),
         "dropdb" | "dropuser" => true,
         "nc" | "ncat" | "netcat" | "telnet" | "ftp" | "sftp" => !here(args) && !p.is_empty(),
         "mail" | "mailx" | "sendmail" | "mutt" => true,
@@ -346,6 +344,8 @@ fn empties_a_database(words: &[String]) -> bool {
         "db:migrate:reset",
         "db:migrate:undo:all",
         "db:seed:replant",
+        "db:schema:load",
+        "db:structure:load",
         "migrate:fresh",
         "migrate:reset",
         "migrate:refresh",
@@ -356,12 +356,28 @@ fn empties_a_database(words: &[String]) -> bool {
         "schema:drop",
     ];
     let has = |w: &str| words.iter().any(|x| x == w);
+    // `rails db:drop --help` tells what it would do.
+    if has("--help") {
+        return false;
+    }
     let runs = |w: &str| words.iter().any(|x| program(x) == w);
+    // One plain word right after another: `migrate dev --name reset` resets nothing.
+    let then = |a: &str, b: &str| words.windows(2).any(|w| w[0] == a && w[1] == b);
+    let after = |a: &str, b: &str| {
+        let from = words.iter().position(|w| w == a);
+        from.is_some_and(|i| words[i..].iter().any(|w| w == b))
+    };
     words.iter().any(|w| TASKS.contains(&w.as_str()) || w.starts_with("db:drop:"))
-        || (runs("prisma") && ((has("migrate") && has("reset")) || has("--force-reset") || has("--accept-data-loss")))
+        || (runs("prisma") && (then("migrate", "reset") || has("--force-reset") || has("--accept-data-loss")))
         || ((runs("manage.py") || runs("django-admin"))
             && (has("flush") || has("reset_db") || (has("migrate") && has("zero"))))
-        || (has("downgrade") && has("base") && (runs("alembic") || runs("flask")))
+        || (after("downgrade", "base") && (runs("alembic") || runs("flask")))
+        || (runs("knex") && has("migrate:rollback") && has("--all"))
+        || (runs("drizzle-kit") && has("push") && has("--force"))
+        || (runs("dotnet") && after("database", "drop"))
+        || (runs("dotnet-ef") && after("database", "drop"))
+        || (runs("flyway") && has("clean"))
+        || (runs("liquibase") && (has("drop-all") || has("dropAll")))
 }
 
 /// A git command that throws away what was never committed, or changes git for every project.

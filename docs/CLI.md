@@ -1182,17 +1182,36 @@ line (`X=rm; $X f`):
   `terraform apply`, `psql -c 'drop …'`, `rsync` to a host or with `--delete`,
   `git config --global`, `git remote set-url`, `systemctl stop`;
 - a framework's own command that drops or empties the database: `rails db:drop`,
-  `prisma migrate reset`, `manage.py flush`, `artisan migrate:fresh`. Migrating
-  forward runs;
+  `rails db:schema:load`, `prisma migrate reset`, `manage.py flush`,
+  `artisan migrate:fresh`, `drizzle-kit push --force`, `dotnet ef database drop`,
+  `flyway clean`, `pg_restore --clean`; also `echo 'drop …' | psql`. Migrating
+  forward, or back one step, runs, and so does the command with `--help`;
 - what can't be read before it runs: a shell fed by a pipe (`… | sh`), a program
   named by a substitution.
 
 The words of a commit message, a search or a heredoc written to a file are not
-commands. Nor is a `/` in a commit message a path, or a sum (`$((n - 1))`) a command. With `-p` nobody can be asked, so these are denied: allow them with a
+commands, and a sum (`$((n - 1))`) runs nothing. A `/` is a path when a program is
+given it as an argument, not in a script (`awk '{print $1 / $2}'`, `python3 -c`,
+`sed`, `jq`), a message or a heredoc's text; there only a path to something that
+can exist (`/etc/x`) counts, and in a message or a file's text nothing does.
+
+`Bash(git commit:*)` also covers the usual way to pass several lines,
+`git commit -m "$(cat <<'EOF' …)"`: a `cat` of the text written there runs
+nothing else. Any other `$(…)` needs its own leave.
+
+**Brackets in a path rule or a search pattern** (`Edit(app/[slug]/**)`, Glob, the
+`glob` of Grep, a skill's `paths`) are read both ways: the folder named `[slug]`,
+as web frameworks name theirs, and one letter of "slug".
+
+With `-p` nobody can be asked, so these are denied: allow them with a
 rule (`--allowedTools "Bash(terraform apply:*)"`).
 
 **A setting of the wrong type** is reported at start and not used. A single rule
-given as text (`"deny": "Bash(rm:*)"`) counts as a list of one.
+given as text (`"deny": "Bash(rm:*)"`) counts as a list of one. **A misspelled
+setting** (`permisions`, `modle`) is reported by every run, `kodact config` and
+`kodact doctor`, with the name it most likely meant. A name close to none of KodAct's
+is left alone, since the file may serve another CLI too; only `config set` and
+`config add` say that KodAct has no such setting.
 
 **A rule for a program is not a rule for its output:** `Bash(npm test:*)` covers
 `npm test > out.log` in the project or the temp folder, not

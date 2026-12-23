@@ -757,3 +757,102 @@ fn accept_edits_asks_before_a_sed_that_runs_something() {
     }
     assert_eq!(e.decide(&bash("sed -i '3d' f && touch g")).behavior(), Behavior::Allow);
 }
+
+/// Auto reads a `/` for what it is: a path when a program is given it, not in a script, a sum, a
+/// message or prose. The commands are only judged here, never run.
+#[test]
+fn auto_tells_a_path_from_a_slash() {
+    let e = engine(PermissionMode::Auto, &[], &[], &[]);
+    let runs = |c: &str| e.decide(&bash(c)).behavior() == Behavior::Allow;
+    for c in [
+        "python3 -c 'print(4 / 2, 6//2)'",
+        "python3 - <<'EOF'\nimport re\nprint(re.sub(r'/ +', '/', 'a / b'))\nEOF",
+        "node -e 'console.log(4 / 2)'",
+        "awk '{print $1 / $3}' a.txt",
+        "awk -F / '$1 ~ /x/ {print $1}' a.txt",
+        "sed 's/ / /g' a.txt",
+        "sed -i -e '/^$/d' a.txt",
+        "jq -c '.a / .b' x.json > y.json",
+        "tr '/' '_' < a.txt > b.txt",
+        "cut -d / -f 1 a.txt > b.txt",
+        "expr 4 / 2",
+        "bc <<< '4 / 2'",
+        "(( 4 / 2 )) && make",
+        "x=$((10 / 2)); make -j $x",
+        "[ -f /etc/hosts ] && make",
+        "cat > notes.md <<'EOF'\nSee /etc/hosts, or a / b. Don't.\nEOF",
+        "git commit -m \"$(cat <<'EOF'\nFix: 1) use / not //\n\nIt's `rm -rf build` first; say \"a; b\", see /etc/hosts\nEOF\n)\"",
+        "git commit -am\"a / b\"",
+        "git commit -m \"say \\\"a / b\\\"\" && make",
+        "git commit -m $'a / b\\nc'",
+    ] {
+        assert!(runs(c), "{c}: {:?}", e.decide(&bash(c)));
+    }
+    for c in [
+        "cp a.txt /",
+        "cp a.txt /etc/x",
+        "echo 4 / 2 > /etc/x",
+        "tee /etc/x <<'EOF'\nhi\nEOF",
+        ">/etc/x echo hi",
+        "sed -i 's/ / /' /etc/hosts",
+        "sed 's/a/b/w /etc/x' a.txt",
+        "awk '{print > \"/etc/x\"}' a.txt",
+        "python3 -c \"open('/etc/x', 'w')\"",
+        "sh -c 'cp a.txt /etc/x'",
+        "bash <<'EOF'\ncp a.txt /etc/x\nEOF",
+        "echo \"list: /etc/x\" | xargs touch",
+        "cat <<'EOF' | xargs touch\n/etc/x\nEOF",
+        "git commit -m \"$(cp a.txt /etc/x)\"",
+        "git commit -m \"$(cat <<EOF\nDon't $(cp a.txt /etc/x)\nEOF\n)\"",
+        "git commit -m \"$(cat <<'EOF'\n1) it's / here\nEOF\ncp a.txt /etc/x)\"",
+        "echo \"$(cat <<'EOF'\nhi\nEOF\n)\" > /etc/x",
+        "D=/etc; (cp a.txt $D/x)",
+        "for f in a b; do cp $f /etc/x; done",
+        "if [ -f a ]; then cp a /etc/x; fi",
+        "cp a.txt $(echo /etc)/x",
+        "make DEST='x /etc/y'",
+    ] {
+        assert!(!runs(c), "{c} reaches outside");
+    }
+}
+
+/// `Bash(git commit:*)` covers a message of several lines, which runs nothing else.
+#[test]
+fn a_commit_rule_covers_a_message_in_a_heredoc() {
+    let e = engine(PermissionMode::Default, &["Bash(git commit:*)"], &[], &["Bash(rm:*)"]);
+    let decided = |c: &str| e.decide(&bash(c)).behavior();
+    for c in [
+        "git commit -m \"$(cat <<'EOF'\nUse / not //; see /tmp\n\n`rm -rf x` and $(rm y) are text\nEOF\n)\"",
+        "git commit -m \"$(cat <<EOF\nIt's plain\nEOF\n)\"",
+    ] {
+        assert_eq!(decided(c), Behavior::Allow, "{c}");
+    }
+    for c in [
+        "git commit -m \"$(cat <<EOF\nIt's $(touch y)\nEOF\n)\"",
+        "git commit -m \"$(cat <<'EOF'\nhi\nEOF\ntouch y)\"",
+        "git commit -m \"$(cat <<'EOF' > y\nhi\nEOF\n)\"",
+        "git commit -m \"$(cat x <<'EOF'\nhi\nEOF\n)\"",
+        "git commit -m \"$(cat <<'EOF'\nhi\n)\"",
+    ] {
+        assert_ne!(decided(c), Behavior::Allow, "{c}");
+    }
+    // What is run stays in sight of a deny rule, after any text.
+    for c in ["cat <<EOF\nDon't $(rm y)\nEOF", "git commit -m \"$(cat <<'EOF'\nit's\nEOF\nrm y)\"", "echo $(rm y"] {
+        assert_ne!(decided(c), Behavior::Allow, "{c}");
+        let rm = crate::spelling::commands_run(c).iter().any(|r| r.starts_with("rm y"));
+        assert!(rm, "{c}: {:?}", crate::spelling::commands_run(c));
+    }
+}
+
+/// `app/[slug]` is a folder's name in web frameworks: a deny rule for it protected `app/s`.
+#[test]
+fn a_rule_for_a_folder_in_brackets_covers_it() {
+    let deny = engine(PermissionMode::Auto, &[], &[], &["Edit(app/[slug]/**)", "Edit(app/[user-id]/x.ts)"]);
+    for f in ["app/[slug]/page.tsx", "app/[user-id]/x.ts"] {
+        assert_ne!(deny.decide(&edit(f)).behavior(), Behavior::Allow, "{f}");
+    }
+    assert_eq!(deny.decide(&edit("app/other/page.tsx")).behavior(), Behavior::Allow);
+    use crate::literal_glob;
+    assert_eq!(literal_glob("app/[[...all]]/{x}.{ts,tsx}").unwrap(), "app/[[][[]...all[]][]]/[{]x[}].{ts,tsx}");
+    assert_eq!(literal_glob("src/**/*.{ts,tsx}"), None);
+}

@@ -2,6 +2,29 @@
 
 ## 0.1.0 (unreleased)
 
+### Slashes, brackets and misspellings
+- **Auto refused ordinary commands because of a `/`**: `awk '{print $1 / $3}'`,
+  `python3 -c 'print(4 / 2)'`, `sed 's/ / /g'`, `tr '/' '_'`, `$((4 / 2))`, a
+  file whose text mentions `/etc/hosts`, `[ -f /etc/hosts ]`, and
+  `git commit -m "$(cat <<'EOF' …)"`. They run. `Bash(git commit:*)` covers
+  that commit too.
+- **`Edit(app/[slug]/**)` as a deny rule did not protect `app/[slug]`**, but
+  `app/s`. Rules, Glob, Grep and a skill's `paths` now read `[slug]` as a
+  folder's name as well.
+- **Auto ran more commands that wipe a database**: `drizzle-kit push --force`,
+  `knex migrate:rollback --all`, `dotnet ef database drop`, `flyway clean`,
+  `pg_restore --clean`, `rails db:schema:load`, `echo 'drop …' | psql`. It asks
+  now, and **`-p` runs in Auto deny them** unless a rule allows them. It no longer
+  refuses `alembic revision -m 'downgrade base'`, `prisma migrate dev --name reset`
+  or `rails db:drop --help`.
+- **Misspelled settings are reported** (`permisions.deny` did nothing, silently).
+- A reply that starts with `</think>`, or has it at the end of a line, no longer
+  shows it.
+- `/config model=` goes to the model a new session would use, and stays on the
+  current one when the endpoint doesn't have that; it switched to a model the
+  endpoint may not serve.
+- A rule for `Task` no longer warns that the tool doesn't exist.
+
 ### Names, settings and limits mean what they say
 - **`kodact skill remove ../../project --force` deleted that folder.** `remove`
   takes the name of a skill or plugin, never a path.

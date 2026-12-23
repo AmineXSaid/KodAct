@@ -565,14 +565,35 @@ fn parse_value(k: &Key, raw: &str) -> Result<Option<Value>, String> {
     }
 }
 
+/// The model a new session starts with once `scope`'s file no longer names one. `None` when that
+/// is the built-in default and the endpoint doesn't have it: every request would fail.
+fn model_without(d: &Driver, scope: Scope) -> Option<String> {
+    let mut settings = d.info.settings.clone();
+    settings.apply(scope.source(), &scope.path(&d.info), &["model"], None);
+    let named = crate::env_nonempty("KODACT_MODEL").or_else(|| settings.str("/model").map(str::to_string));
+    match named {
+        Some(m) => Some(kodact_api::resolve_model(&m)),
+        None => {
+            let default = kodact_api::resolve_model("default");
+            (d.endpoint_lists(&default) != Some(false)).then_some(default)
+        }
+    }
+}
+
 /// Apply a validated value to the running session; returns a note, if any.
-fn apply_key(d: &mut Driver, name: &str, value: &Option<Value>) -> Result<Option<String>, String> {
+fn apply_key(d: &mut Driver, scope: Scope, name: &str, value: &Option<Value>) -> Result<Option<String>, String> {
     let h = d.engine.handle();
     let b = value.as_ref().and_then(Value::as_bool);
     let st = value.as_ref().and_then(Value::as_str);
     match name {
         "model" => {
-            let id = kodact_api::resolve_model(st.unwrap_or("default"));
+            let id = match st {
+                Some(m) => kodact_api::resolve_model(m),
+                None => match model_without(d, scope) {
+                    Some(m) => m,
+                    None => return Ok(Some(format!("This session stays on {}.", h.model()))),
+                },
+            };
             let notes = apply_model(d, &id)?;
             Ok((!notes.is_empty()).then(|| notes.join(" ")))
         }
@@ -629,7 +650,7 @@ fn apply_key(d: &mut Driver, name: &str, value: &Option<Value>) -> Result<Option
     }
 }
 
-pub(super) fn config(d: &mut Driver, args: &str) -> Exec {
+pub(super) async fn config(d: &mut Driver, args: &str) -> Exec {
     if args.is_empty() {
         return ok(config_show(d));
     }
@@ -667,9 +688,13 @@ pub(super) fn config(d: &mut Driver, args: &str) -> Exec {
         }
         changes.push((k, value));
     }
+    if changes.iter().any(|(k, v)| k.name == "model" && v.is_none()) {
+        // Whether the endpoint has the model the session would go back to.
+        let _ = tokio::time::timeout(crate::LISTED_WINDOW_WAIT, d.load_models()).await;
+    }
     let mut out = vec![];
     for (k, value) in changes {
-        let applied = match apply_key(d, k.name, &value) {
+        let applied = match apply_key(d, scope.unwrap_or(k.scope), k.name, &value) {
             Ok(note) => note,
             Err(e) => return err(format!("{}: {e}", k.name)),
         };
