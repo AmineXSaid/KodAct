@@ -356,6 +356,14 @@
   available.
 
 ### WebFetch: the page itself on request, error pages quoted, scheme-less URLs
+- **A PDF is read for its text now, page by page,** rather than refused (`is
+  application/pdf, not text`). Manuals, standards, datasheets and papers are
+  published as PDFs, and the refusal sent a session to somebody's summary of the
+  document instead of the document — in one run, to a page that said it did not
+  carry the requirement being looked for, after which the run went on without it. A
+  PDF served as `application/octet-stream` is read too; one whose pages draw no
+  text (a scan, or fonts with no Unicode map) says so, and says to save it and open
+  it with Read, which sends the pages themselves.
 - **`prompt` is optional.** Without one, WebFetch returns the page itself
   (cut when long, saved in full to a file) and makes no second model call:
   the small model's answer loses exact code, flags and versions.

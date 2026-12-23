@@ -13,6 +13,7 @@ categories.workspace = true
 
 [dependencies]
 kodact-types.workspace = true
+kodact-api.workspace = true
 kodact-permissions.workspace = true
 kodact-platform.workspace = true
 kodact-git.workspace = true

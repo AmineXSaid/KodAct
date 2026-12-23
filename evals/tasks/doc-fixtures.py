@@ -113,6 +113,37 @@ def expenses():
         w.writerows(rows)
 
 
+def web_pdf_manual():
+    """The manual web-pdf-manual serves: the answer is on a later page, not the first."""
+    from reportlab.lib.pagesizes import A4
+    from reportlab.pdfgen import canvas
+
+    path = repo("web-pdf-manual", "manual.pdf")
+    c = canvas.Canvas(path, pagesize=A4)
+    pages = [
+        ("Lumen HX-40 flow controller", ["Installation and service manual", "Document LX-40-REV-C"]),
+        ("1. Installation", ["Mount the controller upright.", "Leave 50 mm clear above the inlet."]),
+        ("2. Commissioning", ["Open the inlet valve slowly.", "Wait for the ready lamp."]),
+        (
+            "3. Service limits",
+            [
+                "Maximum inlet pressure: 8.5 bar.",
+                "Torque the retaining collar to 14 Nm.",
+                "Replace the diaphragm every 4000 hours.",
+            ],
+        ),
+        ("4. Fault codes", ["E01 inlet sensor open circuit.", "E02 outlet sensor short circuit."]),
+    ]
+    for title, lines in pages:
+        c.setFont("Helvetica-Bold", 14)
+        c.drawString(72, 780, title)
+        c.setFont("Helvetica", 11)
+        for i, line in enumerate(lines):
+            c.drawString(72, 740 - i * 20, line)
+        c.showPage()
+    c.save()
+
+
 def pdf_form():
     from reportlab.lib.pagesizes import A4
     from reportlab.pdfgen import canvas
@@ -182,5 +213,6 @@ if __name__ == "__main__":
     incidents()
     expenses()
     pdf_form()
+    web_pdf_manual()
     sales()
     print("made")

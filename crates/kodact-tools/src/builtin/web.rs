@@ -152,6 +152,21 @@ impl WebFetch {
             }
             body.extend_from_slice(&chunk);
         }
+        // A PDF is read for its text, not refused: manuals, standards, datasheets and papers are
+        // published as PDFs, and the page that replaces one is somebody's summary of it. Some
+        // servers send a PDF as `application/octet-stream`, so the bytes decide too.
+        if ctype.contains("application/pdf") || body.starts_with(b"%PDF-") {
+            let Some(text) = kodact_api::pdf_text::extract(&body) else {
+                return Err(format!(
+                    "{url} is a PDF whose pages draw no text: a scan or photographs, or fonts with no Unicode \
+                     map. Fetching it again won't help. Save it (`curl -o`) and open it with Read, which sends \
+                     the pages themselves, or look for an HTML version."
+                ));
+            };
+            let md = format!("(The text of a PDF, page by page. It carries no markup.)\n\n{text}");
+            self.cache.lock().unwrap().insert(url.to_string(), (Instant::now(), md.clone()));
+            return Ok(md);
+        }
         let text = decode(&body, &ctype);
         let textual = ctype.is_empty()
             || ctype.starts_with("text/")
@@ -297,9 +312,11 @@ impl Tool for WebFetch {
            saved in full to a file you can Read or Grep): use that when you need exact text, such as code, flags or \
            a version number.\n\
          - A URL without a scheme is taken as https (http for localhost).\n\
-         - HTML is converted to Markdown; plain text and JSON are kept as they are. http URLs are upgraded to https.\n\
+         - HTML is converted to Markdown; plain text and JSON are kept as they are; a PDF is read for its \
+           text, page by page, so a manual, standard or paper can be fetched as it is published. http URLs \
+           are upgraded to https.\n\
          - A redirect to another host is reported, not followed: fetch the new URL yourself.\n\
-         - Results are cached for 15 minutes. Pages larger than 10 MB, and binary files, are refused.\n\
+         - Results are cached for 15 minutes. Pages larger than 10 MB, and other binary files, are refused.\n\
          - Prefer an MCP tool for a site when one exists (they are named mcp__...)."
             .into()
     }
@@ -472,6 +489,95 @@ mod tests {
     }
 
     use super::*;
+
+    /// A one-page PDF drawing each line of `lines`; with none, a page that draws nothing, as a
+    /// scan's page does once its image is set aside.
+    fn pdf_of(lines: &[&str]) -> Vec<u8> {
+        use lopdf::{dictionary, Document, Object, Stream};
+        let mut doc = Document::with_version("1.5");
+        let pages_id = doc.new_object_id();
+        let font = doc.add_object(dictionary! {"Type" => "Font", "Subtype" => "Type1", "BaseFont" => "Helvetica"});
+        let mut drawn = String::new();
+        for (i, line) in lines.iter().enumerate() {
+            drawn.push_str(&format!("BT /F1 12 Tf 72 {} Td ({line}) Tj ET\n", 720 - i * 16));
+        }
+        let content = doc.add_object(Stream::new(dictionary! {}, drawn.into_bytes()));
+        let page = doc.add_object(dictionary! {
+            "Type" => "Page", "Parent" => pages_id, "Contents" => content,
+            "Resources" => dictionary! {"Font" => dictionary! {"F1" => font}},
+            "MediaBox" => vec![0.into(), 0.into(), 612.into(), 792.into()],
+        });
+        doc.objects.insert(
+            pages_id,
+            Object::Dictionary(dictionary! {"Type" => "Pages", "Kids" => vec![Object::Reference(page)], "Count" => 1}),
+        );
+        let catalog = doc.add_object(dictionary! {"Type" => "Catalog", "Pages" => pages_id});
+        doc.trailer.set("Root", catalog);
+        let mut out = vec![];
+        doc.save_to(&mut out).unwrap();
+        out
+    }
+
+    /// Serves `body` once on localhost, as a server that holds a document would.
+    fn serve_once(body: Vec<u8>, ctype: &str) -> String {
+        use std::io::{BufRead, BufReader, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/manual.pdf", listener.local_addr().unwrap());
+        let head = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: {ctype}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+            body.len()
+        );
+        std::thread::spawn(move || {
+            let (mut sock, _) = listener.accept().unwrap();
+            let mut reader = BufReader::new(sock.try_clone().unwrap());
+            let mut line = String::new();
+            while reader.read_line(&mut line).unwrap_or(0) > 0 {
+                if line == "\r\n" {
+                    break;
+                }
+                line.clear();
+            }
+            sock.write_all(head.as_bytes()).unwrap();
+            sock.write_all(&body).unwrap();
+            let _ = sock.flush();
+        });
+        url
+    }
+
+    /// A PDF is read for its text. Manuals, standards and datasheets are published as PDFs, and
+    /// refusing them sends the model to somebody's summary of the document instead of the
+    /// document. A PDF whose pages draw no text says so, and says what to do instead, so the
+    /// model neither retries nor treats noise as the answer.
+    #[tokio::test]
+    async fn a_pdf_is_read_for_its_text_and_one_that_draws_none_says_what_to_do() {
+        let d = tempfile::tempdir().unwrap();
+        let c = ToolContext::new(&d.path().canonicalize().unwrap());
+
+        let url =
+            serve_once(pdf_of(&["BsaI-HFv2 primer design", "Add at least one base 5' of GGTCTC."]), "application/pdf");
+        let out = WebFetch::new(None).call(json!({"url": url}), &c).await;
+        let t = out.text_content();
+        assert!(!out.is_error, "{t}");
+        assert!(t.contains("BsaI-HFv2 primer design") && t.contains("GGTCTC"), "the document's own text: {t}");
+
+        // Served as a download rather than as a PDF: the bytes say what it is.
+        let url = serve_once(pdf_of(&["Served as octet-stream"]), "application/octet-stream");
+        let t = WebFetch::new(None).call(json!({"url": url}), &c).await.text_content();
+        assert!(t.contains("Served as octet-stream"), "{t}");
+
+        // Pages that draw nothing: a scan, or fonts with no Unicode map.
+        let url = serve_once(pdf_of(&[]), "application/pdf");
+        let out = WebFetch::new(None).call(json!({"url": url}), &c).await;
+        let t = out.text_content();
+        assert!(out.is_error, "{t}");
+        assert!(t.contains("draw no text") && t.contains("Read"), "it says what to do instead: {t}");
+        assert!(!t.contains("reads text and HTML pages only"), "not refused for its type: {t}");
+
+        // What WebFetch still won't read is unchanged.
+        let url = serve_once(vec![0x00, 0x01, 0x02, 0x03], "image/png");
+        let t = WebFetch::new(None).call(json!({"url": url}), &c).await.text_content();
+        assert!(t.contains("not text"), "{t}");
+    }
 
     #[test]
     fn urls_are_upgraded_and_metadata_hosts_refused() {

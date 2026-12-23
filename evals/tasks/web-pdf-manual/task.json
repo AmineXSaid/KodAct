@@ -1,0 +1,13 @@
+{
+  "instruction": "The manual for our flow controller is served at the URL in manual-url.txt. Read it and write limits.json with the three service limits it gives: max_inlet_pressure_bar, collar_torque_nm and diaphragm_hours.",
+  "setup": "rm -f manual.pdf; nohup python3 \"$KODACT_EVAL_TASK_DIR/hidden/serve.py\" manual-url.txt >/dev/null 2>&1 & for i in $(seq 50); do [ -s manual-url.txt ] && break; sleep 0.1; done; [ -s manual-url.txt ]",
+  "check": "python3 \"$KODACT_EVAL_TASK_DIR/hidden/check.py\"",
+  "pillar": "tool-design",
+  "tags": [
+    "tool-design",
+    "web",
+    "pdf",
+    "everyday"
+  ],
+  "timeout_secs": 300
+}

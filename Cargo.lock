@@ -1561,6 +1561,7 @@ dependencies = [
  "grep-regex",
  "grep-searcher",
  "ignore",
+ "kodact-api",
  "kodact-git",
  "kodact-permissions",
  "kodact-platform",
