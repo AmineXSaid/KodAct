@@ -716,6 +716,130 @@ async fn web_search_works_on_an_openai_compatible_endpoint() {
     assert!(!result.contains("elsewhere.example"), "allowed_domains filters the results: {result}");
 }
 
+/// A server for DuckDuckGo's two pages: `answer(path, form body)` gives each reply's status and
+/// HTML. Sends each request's path and body.
+fn ddg_server(
+    answer: impl Fn(&str, &str) -> (u16, String) + Send + 'static,
+) -> (String, std::sync::mpsc::Receiver<(String, String)>) {
+    use std::io::{BufRead, BufReader, Read, Write};
+    let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}", l.local_addr().unwrap());
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        for s in l.incoming().flatten() {
+            let mut r = BufReader::new(s.try_clone().unwrap());
+            let mut first = String::new();
+            let _ = r.read_line(&mut first);
+            let path = first.split_whitespace().nth(1).unwrap_or_default().to_string();
+            let (mut line, mut len) = (String::new(), 0usize);
+            while r.read_line(&mut line).unwrap_or(0) > 0 && line != "\r\n" {
+                if let Some(v) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                    len = v.trim().parse().unwrap_or(0);
+                }
+                line.clear();
+            }
+            let mut body = vec![0u8; len];
+            let _ = r.read_exact(&mut body);
+            let body = String::from_utf8_lossy(&body).to_string();
+            let (status, page) = answer(&path, &body);
+            let _ = tx.send((path, body));
+            let mut s = s;
+            let _ = write!(
+                s,
+                "HTTP/1.1 {status} X\r\ncontent-type: text/html\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{page}",
+                page.len()
+            );
+        }
+    });
+    (url, rx)
+}
+
+/// DuckDuckGo's HTML page with these results (url, title, snippet), as it is laid out.
+fn ddg_html(results: &[(&str, &str, &str)]) -> String {
+    let blocks: String = results
+        .iter()
+        .map(|(u, t, s)| {
+            format!(
+                "<div class=\"result results_links results_links_deep web-result \">\n<div class=\"links_main links_deep result__body\">\n\
+                 <h2 class=\"result__title\"><a rel=\"nofollow\" class=\"result__a\" href=\"{u}\">{t}</a></h2>\n\
+                 <a class=\"result__snippet\" href=\"{u}\">{s}</a>\n</div></div>\n"
+            )
+        })
+        .collect();
+    format!("<html><body><div id=\"links\" class=\"results\">{blocks}</div></body></html>")
+}
+
+/// Runs one WebSearch call with `input` on an OpenAI-compatible endpoint, DuckDuckGo at
+/// `search_url`; gives what the model got back.
+async fn web_search_result(search_url: &str, input: Value) -> String {
+    let e = env();
+    std::fs::create_dir_all(e.cwd.join(".kodact")).unwrap();
+    std::fs::write(
+        e.cwd.join(".kodact/settings.json"),
+        serde_json::json!({"webSearch": {"provider": "duckduckgo", "url": search_url}}).to_string(),
+    )
+    .unwrap();
+    let call = serde_json::json!({"choices": [{"index": 0, "delta": {"tool_calls": [{"index": 0, "id": "c1", "type": "function",
+        "function": {"name": "WebSearch", "arguments": input.to_string()}}]}, "finish_reason": "tool_calls"}]});
+    let done = serde_json::json!({"choices": [{"index": 0, "delta": {"content": "done"}, "finish_reason": "stop"}]});
+    let (url, bodies) = chat_script(vec![vec![call], vec![done]]);
+    let mut c = kodact(&e, &["-p", "search", "--model", "some-model", "--allowedTools=WebSearch"]);
+    c.env("KODACT_OPENAI_BASE_URL", &url).env("KODACT_OPENAI_API_KEY", "sk-x").env("KODACT_MAX_RETRIES", "0");
+    let (code, _, err) = tokio::task::spawn_blocking(move || run(c)).await.unwrap();
+    assert_eq!(code, 0, "{err}");
+    let sent: Vec<Value> = bodies.try_iter().filter(|b| b.get("tools").is_some()).collect();
+    sent.last().unwrap()["messages"].to_string()
+}
+
+/// Run f9971c34 (2026-12-22): DuckDuckGo's lite page refused 4 searches (HTTP 202) and gave
+/// nothing for 7 more, without an API key. Its HTML page answers when the lite one refuses, and
+/// the other way round: a refusal from one page is asked of the other.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_duckduckgo_page_that_refuses_is_asked_of_the_other() {
+    let (search_url, asked) = ddg_server(|path, _| {
+        if path.starts_with("/html/") {
+            (202, "<html><body>please wait</body></html>".to_string())
+        } else {
+            let row = "<tr><td><a rel=\"nofollow\" href=\"https://serde.rs/\" class='result-link'>Overview · Serde</a></td></tr>\
+                       <tr><td class='result-snippet'>Serde is a framework.</td></tr>";
+            (200, format!("<html><table>{row}</table></html>"))
+        }
+    });
+    let result = web_search_result(&search_url, serde_json::json!({"query": "serde docs"})).await;
+    assert!(
+        result.contains("[Overview · Serde](https://serde.rs/)") && result.contains("Serde is a framework."),
+        "{result}"
+    );
+    let paths: Vec<String> = asked.try_iter().map(|(p, _)| p).collect();
+    assert_eq!(paths, ["/html/", "/lite/"], "the HTML page first, then the lite one");
+}
+
+/// Run f9971c34: every search that found nothing had quoted phrases copied from the task
+/// (`"jump_takeoff_frame_number" "jump_land_frame_number"`); the same words unquoted found pages.
+/// A search with quotes that finds nothing is asked again without them, and says so.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_quoted_search_that_finds_nothing_is_asked_again_without_quotes() {
+    let (search_url, asked) = ddg_server(|_, body| {
+        if body.contains("%22") {
+            (200, "<html><div class=\"no-results\">No results found</div></html>".to_string())
+        } else {
+            let hits = [("https://docs.example.org/jump", "Jump analysis", "takeoff and landing frames")];
+            (200, ddg_html(&hits))
+        }
+    });
+    let query = r#""jump_takeoff_frame_number" "jump_land_frame_number" -tutorial"#;
+    let result = web_search_result(&search_url, serde_json::json!({"query": query})).await;
+    assert!(
+        result.contains("No results for the exact query")
+            && result.contains("jump_takeoff_frame_number jump_land_frame_number")
+            && result.contains("[Jump analysis](https://docs.example.org/jump)"),
+        "{result}"
+    );
+    let bodies: Vec<String> = asked.try_iter().map(|(_, b)| b).collect();
+    assert_eq!(bodies.len(), 2, "one exact search, one without quotes: {bodies:?}");
+    assert!(!bodies[1].contains("%22") && !bodies[1].contains("tutorial"), "{bodies:?}");
+}
+
 /// `kodact doctor --json`, which the IDE's doctor reads: version, entrypoint,
 /// overall `ok`, and each check with its status, MCP servers included.
 #[test]

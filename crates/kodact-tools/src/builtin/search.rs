@@ -1,6 +1,6 @@
 //! Web search that KodAct runs itself, for providers without a web-search server tool (any
 //! OpenAI-compatible endpoint) or when settings pick one: Brave or Tavily with your key, a
-//! SearXNG instance, or DuckDuckGo's lite page, which needs no key.
+//! SearXNG instance, or DuckDuckGo's HTML pages, which need no key.
 //!
 //! The results go to the model as a list (title, URL, snippet), with no model call in between:
 //! the model reads further with WebFetch.
@@ -20,7 +20,8 @@ pub enum SearchEngine {
     Tavily { key: String },
     /// A SearXNG instance with its JSON format on (`webSearch.url`).
     Searxng,
-    /// `https://lite.duckduckgo.com/lite/`: no key, but it may refuse automated queries.
+    /// `https://html.duckduckgo.com/html/`, then `https://lite.duckduckgo.com/lite/`: no key, but
+    /// either may refuse automated queries.
     DuckDuckGo,
 }
 
@@ -39,7 +40,7 @@ impl SearchEngine {
             SearchEngine::Brave { .. } => "https://api.search.brave.com/res/v1/web/search",
             SearchEngine::Tavily { .. } => "https://api.tavily.com/search",
             SearchEngine::Searxng => "",
-            SearchEngine::DuckDuckGo => "https://lite.duckduckgo.com/lite/",
+            SearchEngine::DuckDuckGo => "https://html.duckduckgo.com/html/",
         }
     }
 }
@@ -47,7 +48,8 @@ impl SearchEngine {
 #[derive(Clone, Debug)]
 pub struct Searcher {
     pub engine: SearchEngine,
-    /// The endpoint, when not the engine's own (required for SearXNG).
+    /// The endpoint, when not the engine's own (required for SearXNG). For DuckDuckGo, the base its
+    /// two pages are under: `<url>/html/` and `<url>/lite/`.
     pub url: Option<String>,
 }
 
@@ -59,6 +61,20 @@ pub struct Hit {
 }
 
 const MAX_HITS: usize = 10;
+
+/// How long to wait before asking DuckDuckGo again when both its pages refused: it refuses
+/// queries that come close together (HTTP 202, an empty page, a reset connection), and answers
+/// the same query a few seconds later.
+const DDG_PAUSE: Duration = Duration::from_secs(3);
+
+/// What one of DuckDuckGo's pages answered.
+enum DdgAnswer {
+    Hits(Vec<Hit>),
+    /// The page says it found nothing.
+    NoResults,
+    /// No results page at all: a refusal, a challenge, a failed request. Why, for the error.
+    Refused(String),
+}
 
 impl Searcher {
     /// Pick the engine from `webSearch.provider` (`brave`, `tavily`, `searxng`, `duckduckgo`) or,
@@ -99,13 +115,25 @@ impl Searcher {
         Ok(Searcher { engine, url: url.map(str::to_string) })
     }
 
-    /// The results as text for the model, or why there are none.
+    /// The results as text for the model, or why there are none. A query with quoted phrases or
+    /// operators that finds nothing is asked again once without them, and the results say so:
+    /// exact phrases copied from an error message or a file often match no page, while their words do.
     pub async fn search(&self, query: &str, allowed: &[String], blocked: &[String]) -> Result<String, String> {
         let hits = self.hits(query, allowed, blocked).await?;
-        if hits.is_empty() {
-            return Err(format!("no results from {}", self.engine.name()));
+        if !hits.is_empty() {
+            return Ok(render(&hits));
         }
-        Ok(render(&hits))
+        if let Some(loose) = loosened(query) {
+            let hits = self.hits(&loose, allowed, blocked).await?;
+            if !hits.is_empty() {
+                return Ok(format!(
+                    "No results for the exact query; these are for its words without quotes or operators: {loose}\n\n{}",
+                    render(&hits)
+                ));
+            }
+            return Err(format!("no results from {}, also without quotes or operators ({loose})", self.engine.name()));
+        }
+        Err(format!("no results from {}", self.engine.name()))
     }
 
     async fn hits(&self, query: &str, allowed: &[String], blocked: &[String]) -> Result<Vec<Hit>, String> {
@@ -150,29 +178,86 @@ impl Searcher {
                 let v = json_of(req.send().await.map_err(fail)?).await?;
                 list(&v, "/results", "title", "url", "content")
             }
-            SearchEngine::DuckDuckGo => {
-                let resp = client
-                    .post(&url)
-                    .header("accept", "text/html,*/*;q=0.8")
-                    .header("accept-language", "en-US,en;q=0.9")
-                    .form(&[("q", scoped.as_str())])
-                    .send()
-                    .await
-                    .map_err(fail)?;
-                let status = resp.status();
-                let page = resp.text().await.map_err(fail)?;
-                let hits = parse_duckduckgo(&page);
-                if hits.is_empty() && (!status.is_success() || page.contains("anomaly")) {
-                    return Err(format!(
-                        "DuckDuckGo refused the query (HTTP {status}). Set KODACT_TAVILY_API_KEY or \
-                         KODACT_BRAVE_API_KEY, or webSearch.url to a SearXNG instance, for a search API"
-                    ));
-                }
-                hits
-            }
+            SearchEngine::DuckDuckGo => self.duckduckgo(&client, &scoped).await?,
         };
         Ok(filter(hits, allowed, blocked))
     }
+
+    /// DuckDuckGo's HTML page, then its lite page when that one refuses, then both again once
+    /// after a pause. A page that says it found nothing is an answer, not a refusal.
+    async fn duckduckgo(&self, client: &reqwest::Client, query: &str) -> Result<Vec<Hit>, String> {
+        let pages = match &self.url {
+            Some(base) => {
+                let base = base.trim_end_matches('/');
+                [format!("{base}/html/"), format!("{base}/lite/")]
+            }
+            None => [self.engine.default_url().to_string(), "https://lite.duckduckgo.com/lite/".to_string()],
+        };
+        let mut why = Vec::new();
+        for round in 0..2 {
+            if round > 0 {
+                tokio::time::sleep(DDG_PAUSE).await;
+            }
+            for (i, url) in pages.iter().enumerate() {
+                match ddg_page(client, url, query, i == 0).await {
+                    DdgAnswer::Hits(hits) => return Ok(hits),
+                    DdgAnswer::NoResults => return Ok(Vec::new()),
+                    DdgAnswer::Refused(w) if !why.contains(&w) => why.push(w),
+                    DdgAnswer::Refused(_) => {}
+                }
+            }
+        }
+        Err(format!(
+            "DuckDuckGo refused the query ({}). Set KODACT_TAVILY_API_KEY or KODACT_BRAVE_API_KEY, or \
+             webSearch.url to a SearXNG instance, for a search API",
+            why.join("; ")
+        ))
+    }
+}
+
+async fn ddg_page(client: &reqwest::Client, url: &str, query: &str, html: bool) -> DdgAnswer {
+    let page = if html { "html" } else { "lite" };
+    let resp = match client
+        .post(url)
+        .header("accept", "text/html,*/*;q=0.8")
+        .header("accept-language", "en-US,en;q=0.9")
+        .form(&[("q", query)])
+        .send()
+        .await
+    {
+        Ok(r) => r,
+        Err(e) => return DdgAnswer::Refused(format!("{page} page: {e}")),
+    };
+    let status = resp.status();
+    let text = match resp.text().await {
+        Ok(t) => t,
+        Err(e) => return DdgAnswer::Refused(format!("{page} page: {e}")),
+    };
+    let hits = if html { parse_duckduckgo_html(&text) } else { parse_duckduckgo(&text) };
+    if !hits.is_empty() {
+        return DdgAnswer::Hits(hits);
+    }
+    if !status.is_success() || status == reqwest::StatusCode::ACCEPTED || text.contains("anomaly") {
+        return DdgAnswer::Refused(format!("{page} page: HTTP {status}"));
+    }
+    // The HTML page marks an empty search; without the mark, an empty page is a refusal. The lite
+    // page has no such mark, so its empty 200 stands as no results.
+    if html && !text.contains("no-results") {
+        return DdgAnswer::Refused(format!("{page} page: no results page"));
+    }
+    DdgAnswer::NoResults
+}
+
+/// The query without quoted phrases' quotes and without boolean operators or exclusions, when
+/// that changes it: what a search with no exact match is asked again as. `site:` terms stay.
+fn loosened(query: &str) -> Option<String> {
+    let words: Vec<&str> = query
+        .split(|c: char| c.is_whitespace() || c == '"')
+        .filter(|w| !w.is_empty() && !matches!(*w, "OR" | "AND" | "|") && !w.starts_with('-'))
+        .collect();
+    let loose = words.join(" ");
+    let same = query.split_whitespace().collect::<Vec<_>>().join(" ");
+    (!loose.is_empty() && loose != same).then_some(loose)
 }
 
 async fn json_of(resp: reqwest::Response) -> Result<Value, String> {
@@ -221,6 +306,43 @@ fn parse_duckduckgo(page: &str) -> Vec<Hit> {
             })
         })
         .collect()
+}
+
+static DDG_HTML_BLOCK: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#"<div class="result [^"]*""#).expect("regex"));
+static DDG_HTML_LINK: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r#"(?s)<a[^>]*class="result__a"[^>]*href="([^"]+)"[^>]*>(.*?)</a>"#).expect("regex"));
+static DDG_HTML_SNIPPET: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r#"(?s)<a[^>]*class="result__snippet"[^>]*>(.*?)</a>"#).expect("regex"));
+
+/// The HTML page's results, one block each (title link, then snippet). Ads are left out; a link
+/// through DuckDuckGo's redirect (`//duckduckgo.com/l/?uddg=<url>`) is read as the page it names.
+fn parse_duckduckgo_html(page: &str) -> Vec<Hit> {
+    let starts: Vec<usize> = DDG_HTML_BLOCK.find_iter(page).map(|m| m.start()).collect();
+    let mut hits = Vec::new();
+    for (i, &start) in starts.iter().enumerate() {
+        let block = &page[start..starts.get(i + 1).copied().unwrap_or(page.len())];
+        let head = block.split('>').next().unwrap_or_default();
+        if head.contains("result--ad") {
+            continue;
+        }
+        let Some(link) = DDG_HTML_LINK.captures(block) else { continue };
+        let mut url = crate::html::decode_entities(&link[1]);
+        if url.contains("duckduckgo.com/l/?") {
+            let full = if url.starts_with("//") { format!("https:{url}") } else { url.clone() };
+            if let Some(target) = reqwest::Url::parse(&full)
+                .ok()
+                .and_then(|u| u.query_pairs().find(|(k, _)| k == "uddg").map(|(_, v)| v.into_owned()))
+            {
+                url = target;
+            }
+        }
+        if url.contains("duckduckgo.com/y.js") || !url.starts_with("http") {
+            continue;
+        }
+        let snippet = DDG_HTML_SNIPPET.captures(block).map(|c| crate::html::strip_tags(&c[1])).unwrap_or_default();
+        hits.push(Hit { title: crate::html::strip_tags(&link[2]), url, snippet });
+    }
+    hits
 }
 
 fn host(url: &str) -> String {
@@ -292,6 +414,39 @@ mod tests {
         assert!(hits[0].title.contains("Serde"));
         // Snippets pair by position, so the ad's snippet doesn't move onto the next result.
         assert_eq!(hits[0].snippet, "Serde is a framework for serializing & deserializing.");
+    }
+
+    #[test]
+    fn duckduckgo_html_results_are_read_ads_left_out_and_redirects_followed() {
+        // Cut down from html.duckduckgo.com's page (2026-12-23): one block per result.
+        let page = r#"<div id="links" class="results">
+            <div class="result results_links results_links_deep result--ad ">
+              <h2 class="result__title"><a rel="nofollow" class="result__a" href="https://duckduckgo.com/y.js?ad=1">Ad</a></h2>
+              <a class="result__snippet" href="https://duckduckgo.com/y.js?ad=1">Buy now</a></div>
+            <div class="result results_links results_links_deep web-result ">
+              <h2 class="result__title"><a rel="nofollow" class="result__a" href="https://serde.rs/">Overview · Serde</a></h2>
+              <a class="result__url" href="https://serde.rs/">serde.rs</a>
+              <a class="result__snippet" href="https://serde.rs/"><b>Serde</b> is a library &amp; Serde&#x27;s traits.</a></div>
+            <div class="result results_links results_links_deep web-result ">
+              <h2 class="result__title"><a rel="nofollow" class="result__a" href="//duckduckgo.com/l/?uddg=https%3A%2F%2Fdocs.rs%2Fserde%2F&amp;rut=abc">serde - Rust</a></h2>
+            </div></div>"#;
+        let hits = parse_duckduckgo_html(page);
+        assert_eq!(
+            hits.iter().map(|h| h.url.as_str()).collect::<Vec<_>>(),
+            ["https://serde.rs/", "https://docs.rs/serde/"]
+        );
+        assert_eq!(hits[0].title, "Overview · Serde");
+        assert_eq!(hits[0].snippet, "Serde is a library & Serde's traits.");
+        assert_eq!(hits[1].snippet, "", "a result without a snippet takes none from the next");
+    }
+
+    #[test]
+    fn a_query_is_loosened_only_when_it_has_quotes_or_operators() {
+        assert_eq!(loosened(r#""exact phrase" serde"#).as_deref(), Some("exact phrase serde"));
+        assert_eq!(loosened("tokio OR async-std -tutorial").as_deref(), Some("tokio async-std"));
+        assert_eq!(loosened("rust serde site:docs.rs"), None, "nothing to loosen: site: stays");
+        assert_eq!(loosened("plain words"), None);
+        assert_eq!(loosened(r#""""#), None);
     }
 
     #[test]

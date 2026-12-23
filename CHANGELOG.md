@@ -2,6 +2,14 @@
 
 ## 0.1.0 (unreleased)
 
+### Web search without a key
+- **WebSearch on DuckDuckGo (no search API key) failed often**: its lite page
+  refused queries that came close together (HTTP 202), and a search with
+  quoted phrases, such as an error message copied whole, found nothing. Now
+  the HTML page is asked first and the lite page when it refuses, both once
+  more after a short pause, and a quoted search that finds nothing is asked
+  again without its quotes and operators, saying so above the results.
+
 ### Slashes, brackets and misspellings
 - **Auto refused ordinary commands because of a `/`**: `awk '{print $1 / $3}'`,
   `python3 -c 'print(4 / 2)'`, `sed 's/ / /g'`, `tr '/' '_'`, `$((4 / 2))`, a
