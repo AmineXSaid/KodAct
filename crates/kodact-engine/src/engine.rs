@@ -1055,6 +1055,11 @@ pub struct Engine {
     finish_checked: bool,
     /// The answer's claims of commands that never ran were told, this turn (field test M3).
     claims_told: bool,
+    /// Paths a command cleared before running something that never named them, this session: a
+    /// check of an earlier turn left its leavings just the same.
+    cleared: Vec<crate::cleared::Cleared>,
+    /// The files cleared for a check and back on disk were named, this turn.
+    cleared_told: bool,
     /// A reply of this session carried reasoning: its summaries are asked for directly, without
     /// the written analysis pass (`kodact_compact::summary_instruction_for`).
     reasoning_seen: bool,
@@ -1320,6 +1325,8 @@ impl Engine {
             finish_asked: false,
             finish_checked: false,
             claims_told: false,
+            cleared: vec![],
+            cleared_told: false,
             reasoning_seen: false,
             turn_request: String::new(),
             limits: Default::default(),
@@ -2943,6 +2950,7 @@ impl Engine {
         self.finish_asked = false;
         self.finish_checked = false;
         self.claims_told = false;
+        self.cleared_told = false;
         self.turn_request = prompt_text.clone();
         let n = &self.cfg.nudges;
         self.limits = if n.limit_verdicts || n.stale_deliverables {
@@ -3553,6 +3561,11 @@ impl Engine {
                     if name == "Bash" && r.denial.is_none() {
                         if let Some(c) = input.get("command").and_then(Value::as_str) {
                             self.ran_commands.push(c.to_string());
+                            for cl in crate::cleared::cleared(c) {
+                                if !self.cleared.iter().any(|k| k.path == cl.path) {
+                                    self.cleared.push(cl);
+                                }
+                            }
                             if self.cfg.nudges.unpinned_installs {
                                 self.note_installs(c, &r.output.content.to_text());
                             }
@@ -3855,6 +3868,20 @@ impl Engine {
                     self.claims_told = true;
                     self.system_event("unrun_claim", json!({"commands": unrun}));
                     notes.push(crate::claims::note(&unrun));
+                }
+            }
+
+            // A file removed so a check would be honest, and on disk again now: whatever runs
+            // next starts from a state the checked run did not (GOALS pillar 3).
+            if self.cfg.reminders && !refused && !self.cleared_told {
+                let there = crate::cleared::still_there(&self.cleared, &self.shared.tool_ctx.project_dir);
+                if !there.is_empty() {
+                    self.cleared_told = true;
+                    self.system_event(
+                        "cleared_file",
+                        json!({"paths": there.iter().map(|c| &c.path).collect::<Vec<_>>()}),
+                    );
+                    notes.push(crate::cleared::note(&there));
                 }
             }
 

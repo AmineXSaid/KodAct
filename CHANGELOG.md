@@ -3,6 +3,14 @@
 ## 0.1.0 (unreleased)
 
 ### What a session leans on: formatters, checks, keys, endpoints, servers
+- **A file removed so a check would measure something, and back on disk at the
+  end, is named** (`system/cleared_file`). `rm -f /tmp/frame.bmp && node vm.js`
+  says the file has to be absent for the run to mean anything; the run then
+  writes it again, and the next run of that check — yours, CI's, a reviewer's —
+  starts warm. Two trials of one run ended this way: the checker saw the frame
+  the agent's own last check had left, declared the file there and killed the
+  program a second in. A path the following command names is its output and is
+  left alone, as are globs, variables and a `rm` with nothing after it.
 - **A formatter set up to rewrite files (`prettier --write`, `gofmt -w`) replaced the
   file with its status line, or emptied it** (`verification.format`). The file is kept as
   edited, that formatter is off for the session, and the warning says how to set it.

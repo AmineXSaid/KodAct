@@ -7,6 +7,7 @@
 //! [`EventSink`]; permission prompts go to a [`PermissionPrompter`].
 
 mod claims;
+mod cleared;
 mod diagnose;
 mod effort_loop;
 mod engine;

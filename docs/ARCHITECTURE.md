@@ -505,13 +505,28 @@ the check's prompt (`Engine::side_reply_cap`), not a fixed figure: a reasoning
 model reasons from that budget before its verdict. `verification.finishCheck`
 (default on; off too with `reminders` off), `goalCheckModel` for its model.
 
+**A file cleared for a check, and back:** `rm -f out/stamp && ./watch.sh` says
+in the model's own words that `out/stamp` must be absent for `./watch.sh` to
+measure anything — the command after the `rm` never names the file, so the file
+is that run's own leavings, not its output. When such a path exists again as the
+turn ends, it is named once a turn, with what it was cleared for, as
+`system/cleared_file` `{paths}`: whatever runs next (a person's check, a
+grader's, CI's) starts from a state the checked run did not. Facts only —
+removing it is the model's choice. Left alone: a path the following command does
+name (it was asked for), a `rm` with nothing after it, a glob or a variable, and
+a path that is gone. Paths are kept for the session, so a check from an earlier
+turn counts.
+
 **No reminder when:**
 - the stop reason is `refusal`;
 - the turn is in a sub-agent;
 - Bash isn't available;
 - rules deny the check command.
 
-Tests: `engine::verify_reminds_once_when_changes_are_unchecked`,
+Tests: `engine::tests::finish::a_file_cleared_for_a_check_and_back_on_disk_is_named_before_the_work_is_handed_over`,
+`engine::tests::finish::a_file_the_run_was_asked_to_make_is_not_called_leavings`,
+`cleared::a_file_cleared_for_a_check_is_told_apart_from_a_file_asked_for`,
+`engine::verify_reminds_once_when_changes_are_unchecked`,
 `engine::verify_accepts_a_check_after_the_last_change`,
 `engine::verify_sees_shell_writes_through_git_and_failed_checks`,
 `engine::verify_ignores_a_commit_after_a_passing_check`,

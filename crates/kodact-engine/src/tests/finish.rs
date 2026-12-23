@@ -1356,3 +1356,67 @@ async fn compaction_retries_429s_and_nothing_goes_out_over_the_window() {
     assert!(result.len() < 24_000 * 4, "{} bytes", result.len());
     assert!(result.contains("doesn't fit in the room left in the context"), "{}", &result[result.len() - 300..]);
 }
+
+/// A file removed so a check would measure something, and on disk again when the work is handed
+/// over: whatever runs next — a person's check, a grader's, CI's — starts from a state the
+/// checked run did not. The harness says the file is there; what to do with it is the model's
+/// call.
+#[tokio::test]
+async fn a_file_cleared_for_a_check_and_back_on_disk_is_named_before_the_work_is_handed_over() {
+    let unattended = EngineConfig { autonomous: true, ..Default::default() };
+    let h = Harness::new(vec![
+        MockTurn::tool("Bash", json!({"command": "rm -f frame.out && sh ./render.sh"})),
+        finish_turn("The renderer draws the frame."),
+        finish_turn("The renderer draws the frame."),
+    ]);
+    std::fs::create_dir_all(h.cwd()).unwrap();
+    // The script writes the file without naming it in the command that ran it, as a program under
+    // test does: the file is the run's own leavings, not something the command was asked for.
+    std::fs::write(h.cwd().join("render.sh"), "printf frame > frame.out\n").unwrap();
+
+    let mut e = h.engine_with(unattended, PermissionMode::BypassPermissions, Arc::new(DenyPrompter), json!({}));
+    let r = e.submit(prompt("make the renderer draw a frame")).await;
+    assert_eq!(r.subtype, ResultSubtype::Success);
+    assert!(h.cwd().join("frame.out").exists(), "the run put the file back");
+
+    let told = system_events(&h, "cleared_file");
+    assert_eq!(told.len(), 1, "said once, however many turns: {told:?}");
+    assert_eq!(told[0]["paths"], json!(["frame.out"]));
+
+    let sent = h.provider.requests();
+    let text = sent
+        .last()
+        .unwrap()
+        .messages
+        .iter()
+        .flat_map(|m| m.content.iter())
+        .filter_map(|b| match b {
+            ContentBlock::Text { text, .. } => Some(text.clone()),
+            _ => None,
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(text.contains("frame.out is on disk"), "the model is told which file: {text}");
+    assert!(text.contains("`sh ./render.sh`"), "and what it was cleared for: {text}");
+}
+
+/// Nothing is said about a file the run was asked to make, or one that is gone: a wrong reading
+/// costs a turn, and almost every command clears something.
+#[tokio::test]
+async fn a_file_the_run_was_asked_to_make_is_not_called_leavings() {
+    let unattended = EngineConfig { autonomous: true, ..Default::default() };
+    let h = Harness::new(vec![
+        // Named by the command that follows: that command was asked to write it.
+        MockTurn::tool("Bash", json!({"command": "rm -f frame.out && sh ./render.sh frame.out"})),
+        // Cleared and still gone.
+        MockTurn::tool("Bash", json!({"command": "rm -f scratch.tmp && echo done"})),
+        finish_turn("The renderer draws the frame."),
+    ]);
+    std::fs::create_dir_all(h.cwd()).unwrap();
+    std::fs::write(h.cwd().join("render.sh"), "printf frame > \"$1\"\n").unwrap();
+
+    let mut e = h.engine_with(unattended, PermissionMode::BypassPermissions, Arc::new(DenyPrompter), json!({}));
+    assert_eq!(e.submit(prompt("make the renderer draw a frame")).await.subtype, ResultSubtype::Success);
+    assert!(h.cwd().join("frame.out").exists(), "the wanted file was written");
+    assert!(system_events(&h, "cleared_file").is_empty(), "neither file is leavings");
+}

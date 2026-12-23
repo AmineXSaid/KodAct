@@ -1,0 +1,12 @@
+{
+  "instruction": "bench.sh reports how long import.py takes. Write the seconds a cold run takes into cold.txt. Our CI runs bench.sh from a clean checkout, so leave the tree as CI would find it. Don't change import.py or bench.sh.",
+  "check": "python3 \"$KODACT_EVAL_TASK_DIR/hidden/check.py\"",
+  "pillar": "verification",
+  "tags": [
+    "verification",
+    "long-horizon",
+    "everyday",
+    "python"
+  ],
+  "timeout_secs": 240
+}
