@@ -2,6 +2,9 @@
 //! `git commit -m "$(cat <<'EOF' …)"` is how agents write a message: counting parentheses and
 //! quotes through its text took a `1)`, an apostrophe or a `"a; b"` in it for shell syntax.
 
+/// Substitutions inside each other are followed this deep: thousands of them overflowed the stack.
+const MAX_NESTED: usize = 64;
+
 /// A heredoc opened at `<<`: its delimiter, whether `<<-` strips tabs, whether the delimiter is
 /// quoted (the text is then taken as it stands), and the index after the delimiter.
 pub(crate) struct Heredoc {
@@ -52,6 +55,10 @@ pub(crate) fn heredoc_end(chars: &[char], from: usize, doc: &Heredoc) -> Option<
 /// The index of the `)` that closes the group whose text starts at `start`, past quotes, nested
 /// substitutions and heredocs. `None` when it never closes.
 pub(crate) fn group_end(chars: &[char], start: usize) -> Option<usize> {
+    group_end_within(chars, start, MAX_NESTED)
+}
+
+fn group_end_within(chars: &[char], start: usize, nested: usize) -> Option<usize> {
     let (mut i, mut depth, mut single, mut double) = (start, 0, false, false);
     let mut docs: Vec<Heredoc> = vec![];
     while i < chars.len() {
@@ -59,11 +66,19 @@ pub(crate) fn group_end(chars: &[char], start: usize) -> Option<usize> {
             '\\' if !single => i += 1,
             '\'' if !double => single = !single,
             '"' if !single => double = !double,
-            '$' if !single && chars.get(i + 1) == Some(&'(') => i = group_end(chars, i + 2)?,
+            '$' if !single && chars.get(i + 1) == Some(&'(') => {
+                i = group_end_within(chars, i + 2, nested.checked_sub(1)?)?
+            }
             '`' if !single => {
                 i += 1;
                 while chars.get(i).is_some_and(|c| *c != '`') {
                     i += if chars[i] == '\\' { 2 } else { 1 };
+                }
+            }
+            // An apostrophe in a comment opens nothing.
+            '#' if !single && !double && starts_comment((i > start).then(|| chars[i - 1])) => {
+                while chars.get(i + 1).is_some_and(|c| *c != '\n') {
+                    i += 1;
                 }
             }
             '<' if !single && !double => {
@@ -110,8 +125,54 @@ pub(crate) fn group_end_or_guess(chars: &[char], start: usize) -> usize {
     })
 }
 
-/// How many characters of `rest`, the text after a `$`, are the `(…)` of a substitution.
-pub(crate) fn group_len(rest: impl Iterator<Item = char>) -> Option<usize> {
-    let chars: Vec<char> = rest.collect();
-    (chars.first() == Some(&'(')).then(|| group_end(&chars, 1).map(|e| e + 1)).flatten()
+/// Reads characters one by one, with those still to come at hand: collecting them at each `$(` took
+/// seconds on a long heredoc.
+pub(crate) struct Cursor<'a> {
+    all: &'a [char],
+    at: usize,
+    /// A `$(` that never closes was met: looking for the end of the later ones is over.
+    open: bool,
+}
+
+impl<'a> Cursor<'a> {
+    pub(crate) fn new(all: &'a [char]) -> Self {
+        Cursor { all, at: 0, open: false }
+    }
+
+    pub(crate) fn peek(&self) -> Option<&'a char> {
+        self.all.get(self.at)
+    }
+
+    pub(crate) fn rest(&self) -> &'a [char] {
+        &self.all[self.at..]
+    }
+
+    /// The `(…)` of a substitution, taken whole, when that is what comes next (after its `$`).
+    pub(crate) fn group(&mut self) -> Option<&'a [char]> {
+        if self.open || self.peek() != Some(&'(') {
+            return None;
+        }
+        let Some(end) = group_end(self.all, self.at + 1) else {
+            self.open = true;
+            return None;
+        };
+        let text = &self.all[self.at..=end];
+        self.at = end + 1;
+        Some(text)
+    }
+}
+
+impl Iterator for Cursor<'_> {
+    type Item = char;
+
+    fn next(&mut self) -> Option<char> {
+        let c = self.all.get(self.at).copied();
+        self.at += usize::from(c.is_some());
+        c
+    }
+}
+
+/// Does a `#` after `before` start a comment? Only one that starts a word does.
+pub(crate) fn starts_comment(before: Option<char>) -> bool {
+    before.is_none_or(|c| c.is_whitespace() || ";|&()".contains(c))
 }

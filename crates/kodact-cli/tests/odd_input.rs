@@ -247,3 +247,26 @@ async fn instructions_in_another_encoding_are_read() {
         assert!(api.requests()[0].to_string().contains("Always answer in fran\u{e7}ais."), "{name}: {err}");
     }
 }
+
+/// Slips of open models in a call's arguments cost a turn each: they are repaired.
+#[tokio::test(flavor = "multi_thread")]
+async fn slips_in_a_calls_arguments_are_repaired() {
+    for arguments in [
+        r#"{"command": "echo ok > made",}"#,
+        r#"{"command": "echo ok > made", "run_in_background": False}"#,
+        "```json\n{\"command\": \"echo ok > made\"}\n```",
+        r#""{\"command\": \"echo ok > made\"}""#,
+    ] {
+        let e = env();
+        let call = json!({"choices": [{"delta": {"tool_calls": [{"index": 0, "id": "a", "type": "function",
+            "function": {"name": "Bash", "arguments": arguments}}]}, "finish_reason": "tool_calls"}]});
+        let call: &'static str = call.to_string().leak();
+        let done = r#"{"choices":[{"delta":{"content":"done"},"finish_reason":"stop"}]}"#;
+        let none = MockApi::start(vec![]).await;
+        let url = server(vec![vec![call], vec![done]]);
+        let mut c = start(&e, &none, &["-p", "go", "--model", "local-model", "--dangerously-skip-permissions"]);
+        c.env("KODACT_OPENAI_BASE_URL", &url).env("KODACT_OPENAI_API_KEY", "k").env("KODACT_MAX_RETRIES", "0");
+        let (_, _, err) = end(c).await;
+        assert!(e.cwd.join("made").exists(), "{arguments}: {err}");
+    }
+}

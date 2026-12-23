@@ -198,14 +198,15 @@ fn has_word(part: &str, pattern: &str) -> bool {
 /// backslash escapes the next character outside single quotes.
 pub(crate) fn shell_words(part: &str) -> Vec<String> {
     let (mut words, mut cur, mut any) = (Vec::new(), String::new(), false);
-    let mut chars = part.chars().peekable();
+    let all: Vec<char> = part.chars().collect();
+    let mut chars = crate::scan::Cursor::new(&all);
     let mut quote: Option<char> = None;
     while let Some(c) = chars.next() {
         // `$(a "b c")` is part of one word.
-        if c == '$' && quote != Some('\'') && chars.peek() == Some(&'(') {
-            if let Some(len) = crate::scan::group_len(chars.clone()) {
+        if c == '$' && quote != Some('\'') {
+            if let Some(group) = chars.group() {
                 cur.push(c);
-                cur.extend(chars.by_ref().take(len));
+                cur.extend(group);
                 continue;
             }
         }

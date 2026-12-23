@@ -76,6 +76,8 @@ pub struct ChildSpec<'a> {
     /// Run in this directory instead of the session's (an isolated worktree): it is the
     /// child's project and its only working directory besides the session's added ones.
     pub dir: Option<PathBuf>,
+    /// What its agent file leaves of a tool ([`AgentDef::limits`]).
+    pub limits: Vec<kodact_permissions::Rule>,
 }
 
 /// Snapshots files under one fixed turn of the session's file history.
@@ -169,6 +171,9 @@ impl AgentRuntime {
         let mut cfg = spec.cfg;
         cfg.is_subagent = true;
         let mut permissions = parent.handle.permissions.read().unwrap().clone();
+        if !spec.limits.is_empty() {
+            permissions.limits.push(spec.limits);
+        }
         if let Some(dir) = &spec.dir {
             // Its edits belong in its own tree: the session's is outside its working directories.
             let extra: Vec<PathBuf> = permissions.working_dirs.iter().skip(1).cloned().collect();
@@ -389,10 +394,7 @@ impl TaskTool {
         for t in &self.rt.extra_tools {
             reg.register(t.clone());
         }
-        if let Some(allowed) = &agent.tools {
-            // `mcp__server` in an agent's list covers every tool of that server.
-            reg.retain(|n| allowed.iter().any(|a| a == n || n.starts_with(&format!("{a}__"))));
-        }
+        reg.retain(|n| agent.has_tool(n));
         // No nested sub-agents, and only the main session talks to the person.
         reg.retain(|n| {
             !matches!(
@@ -563,6 +565,7 @@ impl Tool for TaskTool {
             seed: None,
             checkpoint_turn: None,
             dir: agent_dir,
+            limits: agent.limits(),
         };
         let Child { id: child_id, engine: mut child } = match self.rt.child(spec) {
             Ok(c) => c,

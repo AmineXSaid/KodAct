@@ -3,7 +3,7 @@
 //! `git branch` lists, `git branch -D x` deletes. What isn't recognised is asked about.
 
 use crate::mode::{program, shell_words};
-use crate::shell::split_compound;
+use crate::shell::{split_compound, without_quiet_redirects};
 
 /// Commands that only read, whatever their arguments.
 const READERS: &[&str] = &[
@@ -16,8 +16,9 @@ pub fn command_is_read_only(command: &str) -> bool {
     let parts = split_compound(command);
     !parts.is_empty()
         && parts.iter().all(|p| {
-            // A redirect may write, and a substitution runs a command of its own.
-            !(p.contains('>') || p.contains("$(") || p.contains('`') || p.contains("<(")) && only_reads(p)
+            // A redirect to a file writes, and a substitution runs a command of its own.
+            !(p.contains("$(") || p.contains('`') || p.contains("<("))
+                && without_quiet_redirects(p).is_some_and(|p| only_reads(&p))
         })
 }
 
@@ -67,7 +68,7 @@ pub(crate) fn rewrites_words(part: &str) -> bool {
     let chars: Vec<char> = part.chars().collect();
     let (mut single, mut double, mut i) = (false, false, 0);
     while i < chars.len() {
-        let rest = |s: &str| chars[i..].iter().collect::<String>().starts_with(s);
+        let rest = |s: &str| chars[i..].iter().copied().take(s.len()).eq(s.chars());
         match chars[i] {
             '\\' if !single => i += 1,
             '\'' if !double => single = !single,

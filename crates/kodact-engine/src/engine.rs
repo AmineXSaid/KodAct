@@ -4039,6 +4039,12 @@ impl Engine {
         }
         for block in content.iter_mut() {
             let ContentBlock::ToolUse { name, input, .. } = block else { continue };
+            // The arguments encoded twice: valid JSON, of a string that holds the object.
+            if let Some(fixed) = input.as_str().and_then(kodact_api::repair_json) {
+                self.system_event("tool_input_repaired", json!({"tool": name, "problem": "encoded twice"}));
+                *input = Value::Object(fixed);
+                continue;
+            }
             let Some(problem) = input.get(kodact_api::TRUNCATED_INPUT).and_then(Value::as_str).map(str::to_string)
             else {
                 continue;

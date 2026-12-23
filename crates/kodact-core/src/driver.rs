@@ -849,6 +849,7 @@ impl Driver {
             seed: Some(&self.engine.state),
             checkpoint_turn: Some(format!("{id}-{}", self.info.session_id)),
             dir: None,
+            limits: vec![],
         })?;
         child.engine.transcript().append_meta(serde_json::json!({
             "forkOf": {"sessionId": self.info.session_id, "leafUuid": self.engine.transcript().last_uuid()},

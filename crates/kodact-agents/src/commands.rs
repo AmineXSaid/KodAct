@@ -240,7 +240,9 @@ pub async fn expand(
     out.push_str(&text[last..]);
 
     // @file attachments.
-    let attached = crate::attach::at_mentions(&out, cwd, &|_| Ok(()));
+    let mut attached = crate::attach::at_mentions(&out, cwd, &|_| Ok(()));
+    // The command's author may speak of a file that isn't here yet.
+    attached.retain(|a| a.path.exists());
     if !attached.is_empty() {
         out.push_str("\n\n");
         out.push_str(&crate::attach::render(&attached));

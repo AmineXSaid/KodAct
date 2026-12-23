@@ -1,5 +1,6 @@
 use std::path::Path;
 
+use kodact_permissions::Rule;
 use serde_json::Value;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -17,13 +18,40 @@ pub struct AgentDef {
     pub description: String,
     /// The agent's system prompt.
     pub prompt: String,
-    /// Allowed tools; `None` = every tool except Task.
+    /// Allowed tools, each a name or a rule (`Bash(git log:*)`: that much of it); `None` = every
+    /// tool except Task.
     pub tools: Option<Vec<String>>,
     /// Model alias or id; `None` / `inherit` = the caller's model.
     pub model: Option<String>,
     /// Effort level (`low` ... `max`); `None` / `inherit` = the caller's effort.
     pub effort: Option<String>,
     pub source: AgentSource,
+}
+
+impl AgentDef {
+    /// Whether the agent has the tool `name`, or part of it. `mcp__server` covers all of its tools.
+    pub fn has_tool(&self, name: &str) -> bool {
+        self.tools.as_ref().is_none_or(|list| {
+            list.iter().any(|t| {
+                let t = tool_name(t);
+                t == name || name.strip_prefix(t).is_some_and(|rest| rest.starts_with("__"))
+            })
+        })
+    }
+
+    /// The rules that leave it only part of a tool. One named plainly as well is whole.
+    pub fn limits(&self) -> Vec<Rule> {
+        let list = self.tools.as_deref().unwrap_or_default();
+        list.iter()
+            .filter(|t| t.contains('(') && !list.iter().any(|o| o == tool_name(t)))
+            .filter_map(|t| Rule::parse(t).ok())
+            .collect()
+    }
+}
+
+/// `Bash` of `Bash(ls:*)`.
+pub fn tool_name(listed: &str) -> &str {
+    listed.split('(').next().unwrap_or(listed).trim()
 }
 
 const READ_ONLY_TOOLS: &[&str] = &["Read", "Glob", "Grep", "LS", "WebFetch", "WebSearch"];
@@ -95,11 +123,11 @@ pub fn builtin_agents() -> Vec<AgentDef> {
 }
 
 fn parse_list(raw: &str) -> Vec<String> {
-    raw.trim()
-        .trim_start_matches('[')
-        .trim_end_matches(']')
-        .split(',')
-        .map(|s| s.trim().trim_matches(['"', '\'']).to_string())
+    let raw = raw.trim().trim_start_matches('[').trim_end_matches(']').to_string();
+    // A comma or a blank inside `Bash(git log:*)` is part of the rule.
+    kodact_permissions::split_rule_list(&raw)
+        .iter()
+        .map(|s| s.trim_matches(['"', '\'']).to_string())
         .filter(|s| !s.is_empty())
         .collect()
 }

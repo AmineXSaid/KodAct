@@ -1873,6 +1873,7 @@ fn attached_files_show_under_the_prompt() {
         path: "/w/src/a.rs".into(),
         kind: kodact_agents::attach::Kind::File,
         text: "fn a() {}".into(),
+        lines: None,
     }])
     .unwrap();
     a.on_event(UiEvent::Engine(EngineEvent::PromptAccepted {

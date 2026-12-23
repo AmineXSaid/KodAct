@@ -261,3 +261,38 @@ async fn auto_runs_code_with_slashes_and_asks_before_a_database_is_wiped() {
         assert!(t.contains("approval"), "asks before {c}: {t}");
     }
 }
+
+/// Manual asked before `ls 2>/dev/null` and Plan refused it; a comment's apostrophe hid the line
+/// after it from both.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_read_with_its_errors_thrown_away_runs_and_a_line_after_a_comment_is_seen() {
+    let reads = ["ls 2>/dev/null", "grep -c 'a > b' f.txt", "ls nope 2>&1 | head -1"];
+    let hidden = "ls # it's here\ntouch made";
+    for mode in ["default", "plan"] {
+        let e = env();
+        std::fs::write(e.cwd.join("f.txt"), "a > b\n").unwrap();
+        let mut turns: Vec<MockTurn> =
+            reads.iter().chain([&hidden]).map(|c| MockTurn::tool("Bash", json!({"command": c}))).collect();
+        turns.push(MockTurn::text("done"));
+        let api = MockApi::start(turns).await;
+        end(start(&e, &api, &["-p", "go", "--permission-mode", mode])).await;
+        let told = told(&api);
+        assert_eq!(told.len(), 4);
+        for (c, t) in reads.iter().zip(&told) {
+            assert!(!t.contains("denied") && !t.contains("lan mode"), "{mode}: {c}: {t}");
+        }
+        assert!(!e.cwd.join("made").exists(), "{mode}: {}", told[3]);
+    }
+    // Nor does it hide the line from a deny rule.
+    let e = env();
+    let api = MockApi::start(vec![MockTurn::tool("Bash", json!({"command": hidden})), MockTurn::text("done")]).await;
+    let args = ["-p", "go", "--dangerously-skip-permissions", "--disallowedTools", "Bash(touch:*)"];
+    end(start(&e, &api, &args)).await;
+    assert!(!e.cwd.join("made").exists(), "{:?}", told(&api));
+    let e = env();
+    let api =
+        MockApi::start(vec![MockTurn::tool("Bash", json!({"command": "ls /usr 2>/dev/null"})), MockTurn::text("done")])
+            .await;
+    end(start(&e, &api, &["-p", "go", "--permission-mode", "auto"])).await;
+    assert!(told(&api)[0].contains("bin"), "{:?}", told(&api));
+}

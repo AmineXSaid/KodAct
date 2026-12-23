@@ -138,16 +138,19 @@ pub fn project_chain(project: &Path) -> Vec<PathBuf> {
 
 /// Directories holding `kind` resources (`agents`, `commands`, `skills`,
 /// `output-styles`), lowest precedence first: the user's (the reference CLI's
-/// `~/.claude/<kind>`, then KodAct's), then the project's: `.claude/<kind>` from
-/// the repository root down, the vendor-neutral `.agents/<kind>` (shared with
-/// other agent CLIs), then `.kodact/<kind>`.
+/// `~/.claude/<kind>`, then KodAct's), then the project's: `.claude/<kind>`, the
+/// vendor-neutral `.agents/<kind>` (shared with other agent CLIs), then
+/// `.kodact/<kind>`, each from the repository root down to `project`.
 pub fn resource_dirs(kind: &str, project: &Path) -> Vec<(Scope, PathBuf)> {
     let mut out = vec![(Scope::User, compat_home().join(kind)), (Scope::User, kodact_home().join(kind))];
-    out.extend(project_chain(project).into_iter().map(|d| (Scope::Project, d.join(".claude").join(kind))));
-    out.push((Scope::Project, project.join(".agents").join(kind)));
+    let chain = project_chain(project);
+    let from_root =
+        |folder: &str| chain.iter().map(|d| (Scope::Project, d.join(folder).join(kind))).collect::<Vec<_>>();
+    out.extend(from_root(".claude"));
+    out.extend(from_root(".agents"));
     // ForgeCLI's `.forge/<kind>`, read below KodAct's own.
     out.push((Scope::Project, project.join(".forge").join(kind)));
-    out.push((Scope::Project, project.join(".kodact").join(kind)));
+    out.extend(from_root(".kodact"));
     // A project at the home folder: its `.claude` is the user's, read once.
     let mut seen = std::collections::HashSet::new();
     out.retain(|(_, d)| seen.insert(d.clone()));
