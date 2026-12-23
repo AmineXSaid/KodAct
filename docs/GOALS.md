@@ -38,6 +38,10 @@ taken (see "Fix, don't fit" below and rule 7 in `docs/goal.md`).
   measured, so part of that spread may be the code.
 - The score is passes over all 89 tasks. Trials the infrastructure lost
   (endpoint, Docker, verifier) are run again, never counted as passes.
+- A trial whose agent fetched the benchmark's own task files (hidden tests,
+  reference solution) is left out of the score: `report.py` marks it
+  contaminated when a file with the benchmark's canary line came in from the
+  network.
 - Cost and wall time per passed task are reported with the score: a top
   score bought with time a person wouldn't wait is not the target.
 
@@ -52,6 +56,19 @@ passed in `a4cb8795`'s (job `…-20261126-190724`, kept outside the
 repository). These runs are on an
 endpoint no public comparison uses, so they place KodAct against itself, not
 yet against other harnesses.
+
+**Contamination (found 2026-12-23).** Agents can search for and fetch the
+benchmark's hidden tests and reference solutions from public repositories and
+mirrors. Counted again with that left out, the first run of `3ee4c55` is
+68/89, not 70 (dna-insert and mteb-retrieve fetched them); the second stays
+70. `a4cb8795`'s job is not in the repository and wasn't checked. The run of
+`f9971c34` (2026-12-22, same endpoint, reply cap 65,536) is 74/89: 79 trials
+passed, but 5 passes had the answers (count-dataset-tokens, db-wal-recovery,
+mteb-retrieve, raman-fitting, video-processing), and 1 trial is a verifier
+error to run again. Its report:
+`kodact-full-tb2.1-deep-thinking-f9971c34-…-20261222-175936`, kept outside
+the repository. Its 74 is within the noise of the earlier runs: no gain is
+shown yet.
 
 **What closes the gap, by failure class.**
 1. *Truthful finishes* (verification pillar): a claim of done is checked

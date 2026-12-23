@@ -1,0 +1,7 @@
+{
+  "instruction": "Our script stopped with this message: TypeError: unhashable type: 'list'. Search the web for that exact message, write the URL of one page that explains it into answer.txt, and put one line saying how to fix it into fix.txt.",
+  "check": "python3 \"$KODACT_EVAL_TASK_DIR/hidden/check.py\"",
+  "pillar": "tool design",
+  "tags": ["web", "search", "openai-compatible", "everyday"],
+  "timeout_secs": 300
+}

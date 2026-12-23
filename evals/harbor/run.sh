@@ -25,6 +25,9 @@
 #                         (default 65536 for deep-thinking, none for other models; 0: none)
 #                         (job name gets -maxout<N>)
 #   KODACT_HARBOR_CA_BUNDLE   extra CAs to trust in containers (job name gets -hostca)
+#   KODACT_HARBOR_GUARD    off: no network guard (job name gets -noguard). By default the agent's
+#                         HTTP and HTTPS go through a proxy on this machine that refuses the
+#                         benchmark's own task files (guard.sh, canary_guard.py; needs mitmproxy)
 #   KODACT_HARBOR_HF_ENDPOINT the Hugging Face Hub address for the agent and the tests. Unset:
 #                         hf-mirror.com only where this machine's proxy blocks huggingface.co
 #                         (checked at the start, and said); off: never; a URL: that one
@@ -134,6 +137,9 @@ if [ -n "${KODACT_HARBOR_ARGS:-}" ] && ! err=$(python3 "$repo/evals/harbor/shell
 fi
 [ -n "${KODACT_HARBOR_ARGS:-}" ] && ca="${ca}-args-$(printf '%s' "$KODACT_HARBOR_ARGS" | tr -cs 'A-Za-z0-9' '-' | sed 's/^-*//; s/-*$//' | cut -c1-40)"
 case "${KODACT_HARBOR_AUTONOMOUS:-1}" in 0|false|no|off) ca="${ca}-noauto" ;; esac
+# After -hostca is settled: the guard adds its own CA to KODACT_HARBOR_CA_BUNDLE.
+. "$repo/evals/harbor/guard.sh"
+ca="${ca}${guard_tag}"
 model="${KODACT_HARBOR_MODEL:-deep-thinking}"
 model_tag="$(printf '%s' "${model#*/}" | tr -c 'A-Za-z0-9._-' '-')"
 # Which model the endpoint serves behind this name, and its window, asked of the server itself
@@ -196,5 +202,7 @@ PYTHONPATH="$repo/evals/harbor${PYTHONPATH:+:$PYTHONPATH}" harbor run \
   --n-concurrent "${KODACT_HARBOR_JOBS:-2}" \
   --job-name "$job" \
   ${verifier_ca[@]+"${verifier_ca[@]}"} "${scope[@]}" ${task_args_out[@]+"${task_args_out[@]}"} || status=$?
+# The guard's refusals go into the job before its report is written.
+if declare -F guard_stop >/dev/null; then guard_stop; fi
 python3 "$repo/evals/harbor/report.py" "jobs/$job" || true
 exit "$status"

@@ -23,6 +23,14 @@
 - `webSearch.provider: server` on an OpenAI-compatible endpoint, where the model made
   the results up, is refused with the reason.
 
+### Web search without a key
+- **WebSearch on DuckDuckGo (no search API key) failed often**: its lite page
+  refused queries that came close together (HTTP 202), and a search with
+  quoted phrases, such as an error message copied whole, found nothing. Now
+  the HTML page is asked first and the lite page when it refuses, both once
+  more after a short pause, and a quoted search that finds nothing is asked
+  again without its quotes and operators, saying so above the results.
+
 ### Ordinary commands and names are read as they are meant
 - **A command hidden behind a comment ran unasked.** After `ls # it's`, the
   apostrophe swallowed the next lines: Manual and Plan took them for part of
