@@ -1162,7 +1162,7 @@ treated like `settings.json`: a repository can ship one.
 
 **What runs unasked because it only reads** (Manual, and Plan):
 - a command whose program and arguments are both known to read. `sort f`,
-  `git branch -a` and `sed -n 5p f` run; `sort -o out f`, `git branch -D x`,
+  `git branch -a`, `git for-each-ref`, `git stash list` and `sed -n 5p f` run; `sort -o out f`, `git branch -D x`,
   `sed -n 'w out' f`, `env cmd` and `cat <(cmd)` are asked about (denied in
   Plan). An argument the shell computes (`{-o,out}`, `${x:-…}`) counts as
   unknown. Throwing output away or joining streams changes nothing

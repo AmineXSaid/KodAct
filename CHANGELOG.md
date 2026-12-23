@@ -9,6 +9,8 @@
   `$(…)` deep were not judged in Auto, and thousands of them crashed KodAct.
 - **Manual asked before `ls 2>/dev/null`, `git log 2>&1` and `grep 'a > b' f`,
   and Plan and `-p` refused them.** Auto refused `ls /usr 2>/dev/null`. They run.
+- `git for-each-ref`, `rev-list`, `ls-tree`, `merge-base`, `cat-file`, `grep`,
+  `stash list`, `worktree list` and `reflog` count as reads too.
 - **An agent with `tools: Bash(ls:*)` had no tools.** It has that much of Bash,
   and **no more in any mode**. Misspelled tools are reported.
 - **In a subfolder, the repository's `.kodact/commands`, `skills`, `agents` and

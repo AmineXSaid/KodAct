@@ -266,7 +266,7 @@ async fn auto_runs_code_with_slashes_and_asks_before_a_database_is_wiped() {
 /// after it from both.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_read_with_its_errors_thrown_away_runs_and_a_line_after_a_comment_is_seen() {
-    let reads = ["ls 2>/dev/null", "grep -c 'a > b' f.txt", "ls nope 2>&1 | head -1"];
+    let reads = ["ls 2>/dev/null", "grep -c 'a > b' f.txt", "ls nope 2>&1 | head -1", "git for-each-ref refs/heads"];
     let hidden = "ls # it's here\ntouch made";
     for mode in ["default", "plan"] {
         let e = env();
@@ -277,11 +277,11 @@ async fn a_read_with_its_errors_thrown_away_runs_and_a_line_after_a_comment_is_s
         let api = MockApi::start(turns).await;
         end(start(&e, &api, &["-p", "go", "--permission-mode", mode])).await;
         let told = told(&api);
-        assert_eq!(told.len(), 4);
+        assert_eq!(told.len(), 5);
         for (c, t) in reads.iter().zip(&told) {
             assert!(!t.contains("denied") && !t.contains("lan mode"), "{mode}: {c}: {t}");
         }
-        assert!(!e.cwd.join("made").exists(), "{mode}: {}", told[3]);
+        assert!(!e.cwd.join("made").exists(), "{mode}: {}", told[4]);
     }
     // Nor does it hide the line from a deny rule.
     let e = env();

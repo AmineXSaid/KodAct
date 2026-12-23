@@ -136,6 +136,16 @@ pub fn git_only_reads(args: &[&str]) -> bool {
     };
     match *sub {
         "status" | "diff" | "log" | "show" | "rev-parse" | "ls-files" | "blame" | "describe" => true,
+        "for-each-ref" | "show-ref" | "rev-list" | "ls-tree" | "merge-base" | "name-rev" | "shortlog" | "cherry"
+        | "diff-tree" | "diff-index" | "check-ignore" | "count-objects" => true,
+        // Those options run the programs a repository's config names.
+        "cat-file" => !args.iter().any(|a| a.starts_with("--f") || a.starts_with("--t")),
+        // `-O` opens the files in a program.
+        "grep" => !args.iter().any(|a| short(a, "O") || a.starts_with("--op")),
+        "stash" => matches!(args.first(), Some(&"list" | &"show")),
+        "worktree" => args.first() == Some(&"list"),
+        // `git reflog expire` and `delete` forget commits.
+        "reflog" => args.first().is_none_or(|a| *a == "show" || a.starts_with('-')),
         "branch" => lists(
             &[
                 "-a",
@@ -541,6 +551,17 @@ mod tests {
             "git config --get user.name",
             "git log --oneline -5 --format=%h",
             "git show HEAD~{1}",
+            "git for-each-ref --format='%(refname:short)' refs/heads/",
+            "git rev-list --count main..HEAD",
+            "git ls-tree -r --name-only HEAD",
+            "git merge-base main HEAD",
+            "git cat-file -p HEAD",
+            "git grep -n 'a > b' -- src",
+            "git stash list",
+            "git stash show -p",
+            "git worktree list --porcelain",
+            "git reflog",
+            "git reflog -5",
         ] {
             assert!(command_is_read_only(c), "{c} only reads");
         }
@@ -597,6 +618,19 @@ mod tests {
             "git diff --output=g",
             "git diff --outp g",
             "git push",
+            "git for-each-ref > refs.txt",
+            "git cat-file --filters HEAD:a",
+            "git cat-file --textconv HEAD:a",
+            "git grep -Oless a",
+            "git grep -nO a",
+            "git grep --open-files-in-pager=x a",
+            "git stash",
+            "git stash drop",
+            "git stash pop",
+            "git worktree add ../x",
+            "git worktree prune",
+            "git reflog expire --all",
+            "git reflog delete HEAD@{1}",
         ] {
             assert!(!command_is_read_only(c), "{c} may do more than read");
         }

@@ -125,6 +125,7 @@ known to help until it is measured.
 | Read refuses pipes and devices; conversations with damaged lines and two writers; settings locks | this commit | `pipe-in-folder`, `compaction-then-resume`, 3 runs a side: pass rate and time | live model runs are for the owner to do; checked against the stub model only |
 | OpenAI-compatible streams: calls in turns, `<think>` in content, parts, split characters | this commit | `fix-median` and `edit-from-search` on a local server without a reasoning parser (a thinking model behind llama.cpp or vLLM): calls that fail to parse, reasoning in the answer | live model runs are for the owner to do; checked against the stub model only |
 | A command rule no longer covers writing over a file with a redirect; one-line code that writes outside asks in Auto; keys taken out of command output | this commit | `narrow-allow`, `command-grants`, `config-allow`, 3 runs a side: pass rate and denied calls per task | live model runs are for the owner to do; checked against the stub model only |
+| git commands that only read (`for-each-ref`, `rev-list`, `ls-tree`, `stash list`…) run unasked in Manual and Plan | this commit | tool design / denied calls per unattended run | `branch-report`, `quiet-reads` | `kodact-eval run --repeat 3 --only branch-report --only quiet-reads` before/after | 1 denied call in 6 runs before: too rare for 3 runs a side to show |
 
 ## Done
 
