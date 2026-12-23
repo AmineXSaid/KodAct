@@ -912,7 +912,8 @@ them all. The built-ins so far:
 commands.
 
 **Scheduled prompts:** `/loop` and the `CronCreate` tool schedule prompts in
-the session. They run only between turns, recurring ones expire after
+the session. A schedule is five cron fields (`*/5 * * * *`) or a named one
+(`@hourly`, `@daily`, `@weekly`, `@monthly`, `@yearly`). They run only between turns, recurring ones expire after
 seven days, and `-p` keeps running until they are done. It stops on Ctrl-C,
 at `--max-turns` (counted across the whole run) or when the budget is spent;
 a limit that stops it while tasks are still scheduled exits with status 4.

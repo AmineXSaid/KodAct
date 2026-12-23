@@ -73,11 +73,29 @@ fn field(raw: &str, lo: u32, hi: u32, names: &[&str]) -> Result<(Vec<u32>, bool)
 const MONTHS: &[&str] = &["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"];
 const DAYS: &[&str] = &["sun", "mon", "tue", "wed", "thu", "fri", "sat"];
 
+/// The named schedules every cron takes (`@daily`, `@hourly`), as five fields. A person who
+/// writes one meant a schedule, and reading it beats answering "a cron expression has 5 fields".
+pub fn named_schedule(expr: &str) -> Option<&'static str> {
+    Some(match expr.trim().to_ascii_lowercase().as_str() {
+        "@yearly" | "@annually" => "0 0 1 1 *",
+        "@monthly" => "0 0 1 * *",
+        "@weekly" => "0 0 * * 0",
+        "@daily" | "@midnight" => "0 0 * * *",
+        "@hourly" => "0 * * * *",
+        _ => return None,
+    })
+}
+
 impl Cron {
     pub fn parse(expr: &str) -> Result<Cron, String> {
+        let expr = named_schedule(expr).unwrap_or(expr);
         let f: Vec<&str> = expr.split_whitespace().collect();
         if f.len() != 5 {
-            return Err(format!("a cron expression has 5 fields (minute hour day month weekday), got {}", f.len()));
+            return Err(format!(
+                "a cron expression has 5 fields (minute hour day month weekday), got {}. A named schedule works \
+                 too: @hourly, @daily, @weekly, @monthly, @yearly",
+                f.len()
+            ));
         }
         let (minute, _) = field(f[0], 0, 59, &[])?;
         let (hour, _) = field(f[1], 0, 23, &[])?;
@@ -152,6 +170,7 @@ impl Cron {
 
 /// A plain-words cadence for common expressions, else the expression.
 pub fn describe(expr: &str) -> String {
+    let expr = named_schedule(expr).unwrap_or(expr);
     let f: Vec<&str> = expr.split_whitespace().collect();
     let step = |s: &str| s.strip_prefix("*/").and_then(|n| n.parse::<u32>().ok());
     match f.as_slice() {
@@ -684,6 +703,11 @@ mod tests {
         }
         // A number that starts real work stays the work.
         assert_eq!(p("3 files need renaming"), (None, "3 files need renaming".into()));
+        // The named schedules every cron takes.
+        assert_eq!(Cron::parse("@daily").unwrap(), Cron::parse("0 0 * * *").unwrap());
+        assert_eq!(Cron::parse("@HOURLY").unwrap(), Cron::parse("0 * * * *").unwrap());
+        assert_eq!(describe("@weekly"), describe("0 0 * * 0"));
+        assert!(Cron::parse("@fortnightly").is_err());
     }
 
     #[test]

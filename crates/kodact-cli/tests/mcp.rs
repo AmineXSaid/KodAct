@@ -259,6 +259,26 @@ async fn auto_runs_mcp_tools_and_asks_only_before_ones_marked_destructive() {
     assert!(sent.contains("ran add_note") && !sent.contains("ran drop_table"), "{sent}");
 }
 
+/// A tool with no name is no tool. One server sent `{"name": ""}` among its tools, and KodAct
+/// offered `mcp__srv__` and counted it in "7 tools"; nothing could ever call it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_tool_with_no_name_is_not_offered() {
+    if std::process::Command::new("python3").arg("--version").output().is_err() {
+        eprintln!("skipped: python3 not found");
+        return;
+    }
+    let e = env();
+    let script = e.home.join("nameless_server.py");
+    std::fs::write(&script, MARKED_SERVER.replace("\"name\": \"add_note\"", "\"name\": \"\"")).unwrap();
+    let api = MockApi::start(vec![MockTurn::text("nothing to do")]).await;
+    let config = json!({"mcpServers": {"notes": {"command": "python3", "args": [script]}}}).to_string();
+    let (code, out, err) = kodact(&e, &api.url, &["-p", "/mcp", "--mcp-config", &config]).await;
+    assert_eq!(code, 0, "{err}");
+    assert!(out.contains("1 tool"), "only the named tool is counted: {out}");
+    let offered = serde_json::to_string(&api.requests()).unwrap();
+    assert!(!offered.contains("mcp__notes__\""), "and none is offered under the empty name: {offered}");
+}
+
 /// A remote MCP server behind OAuth, with its own authorization server: resource metadata,
 /// client registration, an authorize page that redirects at once, and a token endpoint that
 /// checks PKCE. It accepts only the token in `accepted`.

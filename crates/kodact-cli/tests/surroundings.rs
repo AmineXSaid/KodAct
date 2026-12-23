@@ -527,3 +527,28 @@ async fn a_shell_command_that_breaks_a_file_says_so_by_default() {
     assert!(!told[0].contains("Edit tool"), "the advice stays behind its nudge: {}", told[0]);
     assert!(told[1].contains("second.py does not parse"), "a file named inside the code: {}", told[1]);
 }
+
+/// `@daily` is a schedule, not a mistake: every cron takes the named schedules, and KodAct
+/// answered "a cron expression has 5 fields (minute hour day month weekday), got 1".
+#[tokio::test(flavor = "multi_thread")]
+async fn a_named_schedule_is_taken() {
+    let e = env();
+    let api = MockApi::start(vec![
+        MockTurn::tools(&[
+            ("CronCreate", json!({"cron": "@daily", "prompt": "look at the build"})),
+            ("CronCreate", json!({"cron": "@fortnightly", "prompt": "no such thing"})),
+        ]),
+        MockTurn::text("done"),
+    ])
+    .await;
+    // A schedule it took makes the run wait for the task; the time limit ends it.
+    let (_, _, err) = end(start(&e, &api.url, &["-p", "go", "--max-time", "5", BYPASS])).await;
+    let told = told(&api);
+    assert!(told.len() == 2, "both calls were answered: {told:?} {err}");
+    assert!(told[0].contains("Scheduled") && told[0].contains("every day"), "{}", told[0]);
+    assert!(
+        told[1].contains("@daily") && told[1].contains("5 fields"),
+        "a name cron doesn't have is still a mistake, and the message now lists the names: {}",
+        told[1]
+    );
+}

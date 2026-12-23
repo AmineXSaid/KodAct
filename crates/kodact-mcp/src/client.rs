@@ -173,8 +173,14 @@ impl McpClient {
             .await?
             .into_iter()
             .filter_map(|t| {
+                // A tool with no name is no tool: it was offered as `mcp__<server>__` and
+                // counted among the server's tools, and nothing could call it.
+                let name = t.get("name")?.as_str()?.trim();
+                if name.is_empty() {
+                    return None;
+                }
                 Some(ToolInfo {
-                    name: t.get("name")?.as_str()?.to_string(),
+                    name: name.to_string(),
                     description: t.get("description").and_then(Value::as_str).unwrap_or_default().to_string(),
                     input_schema: t
                         .get("inputSchema")

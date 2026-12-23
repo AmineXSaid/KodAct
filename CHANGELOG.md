@@ -19,6 +19,10 @@
   `nudges.shellEdit` was on. The advice that follows ("the Edit tool suits careful
   changes") is still the nudge. A path named inside a one-liner's own code
   (`python3 -c "open('out.py','w')"`) counts as a file that command writes.
+- `@daily` and the other named schedules work in `CronCreate` and `/loop`; a name cron
+  doesn't have says which ones it does.
+- A server's nameless tool (`{"name": ""}`) is no longer offered as `mcp__<server>__` and
+  counted among its tools.
 - **`/loop 1h30m deploy` ran the prompt "1h30m deploy"** on the default pacing, saying
   nothing. Compound intervals (`1h30m`), spelled units (`5min`, `2 hours`) and a number
   with its unit in the next word are read; one that still can't be read is reported
