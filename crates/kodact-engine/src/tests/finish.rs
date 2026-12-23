@@ -1420,3 +1420,65 @@ async fn a_file_the_run_was_asked_to_make_is_not_called_leavings() {
     assert!(h.cwd().join("frame.out").exists(), "the wanted file was written");
     assert!(system_events(&h, "cleared_file").is_empty(), "neither file is leavings");
 }
+
+/// A first attempt cut while it was already answering was reasoning, not waiting for its prompt:
+/// the re-ask gets what the check's budget still allows, not half the first box. Of 80 checks in
+/// the run of 2026-12-22, 10 ended with no verdict, each after both attempts and after 31 to 64 s,
+/// while their own limits allowed 94 to 203 s: the room was there and the halving kept the check
+/// out of it. It is the longest-reasoning checks, on the hardest claims, that the box cuts.
+#[tokio::test]
+async fn a_re_ask_after_an_attempt_cut_mid_answer_gets_the_room_the_budget_still_allows() {
+    let not_met = r#"{"verdict": "not_met", "evidence": [], "reason": "out.csv was never written"}"#;
+    let musing = "The transcript shows a command, and I must weigh what it proves. ".repeat(40);
+    let slow = Duration::from_millis(340);
+    let h = checked_by(
+        vec![
+            MockTurn::tool("Bash", json!({"command": "echo ok"})),
+            finish_turn("Wrote out.csv."),
+            MockTurn::tool("Bash", json!({"command": "echo fixed"})),
+            finish_turn("Wrote out.csv for real."),
+        ],
+        move |req| {
+            // The re-ask asks for the verdict alone; the first attempt reasons past its box.
+            if serde_json::to_string(&req.messages).unwrap().contains("Answer now with only the JSON") {
+                MockTurn::text(not_met).with_delay(slow)
+            } else {
+                MockTurn::text(&musing).with_delay(slow).with_usage(kodact_types::Usage::default())
+            }
+        },
+    );
+    // Boxes of (800 ms, 400 ms, 2 s) then (400 ms, 200 ms, 1 s), inside a budget of a quarter of
+    // the time left. The first attempt's text starts at 680 ms, inside the 800 ms wait, and runs
+    // past the 2 s outer limit: cut while it was answering, not while it read its prompt. The
+    // verdict then streams for about 1.7 s — past the re-ask's own 1 s, well inside what the
+    // budget allows. The budget is a bound, not a wait: the test takes as long as the mock streams.
+    let cfg = EngineConfig {
+        autonomous: true,
+        finish_check: true,
+        time_box_floor: Duration::from_millis(400),
+        time_limit: Some(TimeLimit { started: Instant::now(), total: Duration::from_secs(600) }),
+        ..Default::default()
+    };
+    let mut e = h.engine_with(cfg, PermissionMode::BypassPermissions, Arc::new(DenyPrompter), json!({}));
+    let r = e.submit(prompt("Write out.csv.")).await;
+    assert_eq!(r.result.as_deref(), Some("Wrote out.csv for real."), "the re-ask's verdict sent the model back");
+    let events = finish_check_events(&h);
+    assert_eq!(events[0]["verdict"].as_str(), Some("not_met"), "a verdict, not a timeout: {}", events[0]);
+    assert_eq!(events[0]["attempts"].as_u64(), Some(2), "{}", events[0]);
+}
+
+/// The re-ask's limits, attempt by attempt: half the first box when the first attempt was still
+/// reading its prompt, and what the budget still allows when it was cut while answering.
+#[test]
+fn the_re_ask_grows_into_the_budget_after_an_attempt_cut_while_answering() {
+    let s = Duration::from_secs;
+    let boxes = [(s(240), s(120), s(600)), (s(120), s(60), s(300))];
+    // Cut while answering, 200 s into a 1,000 s budget: the 800 s left, in the same proportions.
+    assert_eq!(Engine::finish_check_reask(boxes, false, Some(s(1_000)), s(200)), (s(320), s(160), s(800)));
+    // Nothing streamed: still the first wait, bounded by what is left. Unchanged.
+    assert_eq!(Engine::finish_check_reask(boxes, true, Some(s(1_000)), s(200)), (s(240), s(60), s(420)));
+    // Less left than the re-ask's own limits: they shrink, as before.
+    assert_eq!(Engine::finish_check_reask(boxes, false, Some(s(1_000)), s(900)), (s(100), s(60), s(100)));
+    // No budget, nothing to grow into.
+    assert_eq!(Engine::finish_check_reask(boxes, false, None, s(200)), (s(120), s(60), s(300)));
+}

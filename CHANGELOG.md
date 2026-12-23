@@ -318,6 +318,15 @@
   off or for a model never refused. The quick-thinking A/B is owed.
 
 ### The separate checks get room to answer
+- **A finish check cut in the middle of its answer is asked again with the room
+  its budget still allows,** not half the box the first attempt had. One run's
+  checks: 64 verdicts, 6 "not met", and 10 that gave up with none — every one of
+  those after both attempts and after 31 to 64 s, against outer limits of 94 to
+  203 s. The checks that reason longest are the ones on the hardest claims, so
+  the check was quietly absent exactly where it was worth having. A quarter of
+  the time left is still the whole check's bound, and an attempt that streamed
+  nothing was reading its prompt, not reasoning: that one keeps the first wait,
+  as before.
 - **The Finish check and `/goal`'s check reply within the checking model's
   own reply limit,** fitted to what its window leaves after the check's
   prompt, instead of a fixed 8,000 and 800 tokens. A reasoning model reasons

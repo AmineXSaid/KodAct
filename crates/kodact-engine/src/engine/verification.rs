@@ -801,19 +801,33 @@ impl Engine {
     /// out before any content streamed was still reading its prompt, and the re-ask's prompt is
     /// the same: it gets the first attempt's wait, not half, with the outer limit grown by the
     /// difference. Always within what is left of the check's budget.
+    ///
+    /// An attempt that had started streaming when its box ran out was reasoning, not waiting: the
+    /// re-ask gets what the budget still allows, in the same proportions, instead of half the
+    /// first box. Of 80 checks in the run of 2026-12-22, 10 ended with no verdict, every one of
+    /// them after both attempts and after 31 to 64 s — while their own outer limits allowed 94 to
+    /// 203 s and 47 to 101 s. The room was there and the halving kept the check out of it, and it
+    /// is the checks that reason longest, on the hardest claims, that the box cuts: the ones a
+    /// verdict is worth having on. The budget (a quarter of the time left) is still the bound.
     pub(crate) fn finish_check_reask(
         boxes: [(Duration, Duration, Duration); 2],
         nothing_streamed: bool,
         budget: Option<Duration>,
         spent: Duration,
     ) -> (Duration, Duration, Duration) {
-        let (mut wait, think, mut hard) = boxes[1];
+        let (mut wait, mut think, mut hard) = boxes[1];
         if nothing_streamed && boxes[0].0 > wait {
             hard += boxes[0].0 - wait;
             wait = boxes[0].0;
         }
         if let Some(budget) = budget {
-            hard = hard.min(budget.saturating_sub(spent));
+            let left = budget.saturating_sub(spent);
+            if !nothing_streamed && left > hard {
+                let unit = left / (3 + CHECK_ANSWER_BOXES);
+                (wait, think, hard) = (unit * 2, unit, left);
+            } else {
+                hard = hard.min(left);
+            }
         }
         (wait.min(hard), think.min(hard), hard)
     }

@@ -505,6 +505,16 @@ the check's prompt (`Engine::side_reply_cap`), not a fixed figure: a reasoning
 model reasons from that budget before its verdict. `verification.finishCheck`
 (default on; off too with `reminders` off), `goalCheckModel` for its model.
 
+An attempt cut while it was already answering was reasoning, not reading its
+prompt: the re-ask then gets what the budget still allows, in the same
+proportions, instead of half the first box
+(`Engine::finish_check_reask`). Of 80 checks in the run of 2026-12-22, 10
+returned no verdict, each after both attempts and after 31 to 64 s, while their
+own outer limits allowed 94 to 203 s and 47 to 101 s: the room was there and the
+halving kept the check out of it, and the checks that reason longest are the
+ones on the hardest claims. An attempt that streamed nothing was still reading,
+and keeps the first attempt's wait as before.
+
 **A file cleared for a check, and back:** `rm -f out/stamp && ./watch.sh` says
 in the model's own words that `out/stamp` must be absent for `./watch.sh` to
 measure anything — the command after the `rm` never names the file, so the file
