@@ -256,7 +256,7 @@ fn unattended_runs_get_a_second_verification_reminder() {
 /// settings say otherwise; other surfaces keep the measured defaults. Carried reasoning is on for
 /// every surface, `-p` and its hosts too, and a setting still turns it off.
 #[tokio::test]
-async fn reasoning_is_carried_everywhere_the_terminal_ui_adds_nudges_and_settings_still_win() {
+async fn the_terminal_ui_has_its_own_defaults_and_settings_still_win() {
     let (d, p) = setup();
     let plain = build_session(opts(d.path(), p.clone()), Arc::new(NullSink), Arc::new(DenyPrompter)).unwrap();
     assert!(plain.engine.cfg.carry_reasoning, "reasoning carried outside the terminal UI too");
