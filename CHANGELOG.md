@@ -2,6 +2,16 @@
 
 ## 0.1.0 (unreleased)
 
+### Reasoning carried everywhere KodAct runs
+- **`carryReasoning` is on by default in `-p` and stream-json too**, not only in the terminal
+  UI. The desktop app and the IDE extensions drive `kodact -p --input-format stream-json`,
+  so a chat-completions endpoint dropped each reply's reasoning there and the model read
+  its own tool calls without the thinking behind them — the fault that had it work the
+  same tensor layout out again in 23 of 38 replies (gpt2-codegolf, 2026-11-16).
+  `carryReasoning: false`, or `KODACT_CARRY_REASONING=0`, still turns it off, and it
+  changes nothing on an endpoint that sends the reasoning back itself (the Messages API,
+  Gemini).
+
 ### The finish check: time it can use, and a near miss it can see
 - **A finish check that reasons for longer than one box was cut with four of its five
   unused**, asked again on half the time, and the tokens it had already spent were

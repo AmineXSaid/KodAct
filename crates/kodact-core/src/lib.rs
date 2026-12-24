@@ -117,9 +117,10 @@ pub struct LaunchOptions {
     /// only managed settings and `--settings`, only `--mcp-config` servers, no skill or command
     /// shell lines, and no bypassPermissions.
     pub restricted: bool,
-    /// The terminal UI's defaults: the model's reasoning carried (`carryReasoning`) and the
-    /// `constraints`, `clock` and `thinkingTimeBox` nudges on, unless the environment or the
-    /// settings say otherwise. `-p` and the line REPL keep the measured defaults.
+    /// The terminal UI's defaults: the `constraints`, `clock` and `thinkingTimeBox` nudges on,
+    /// unless the environment or the settings say otherwise. `-p` and the line REPL keep the
+    /// measured defaults. Carried reasoning (`carryReasoning`) is no longer one of these: it is
+    /// on wherever KodAct runs.
     pub tui_defaults: bool,
     pub betas: Vec<String>,
     /// `--autocompact <auto|tokens>`: the window compaction thresholds use.
@@ -464,7 +465,10 @@ pub(crate) fn line_edits(settings: &LoadedSettings) -> bool {
 
 /// Whether the model's reasoning goes back with each request where the endpoint drops it (chat
 /// completions), for the session and its sub-agents: `carryReasoning`, or `KODACT_CARRY_REASONING`
-/// (for A/B runs). Off by default until it is measured.
+/// (for A/B runs). On everywhere by default — the terminal UI, `-p`, stream-json and the hosts
+/// that drive it (the desktop app, the IDE extensions) — because a reply's reasoning is part of
+/// the step it belongs to, and an endpoint that drops it leaves the model reading its own tool
+/// calls without the thinking behind them. `0`, `false`, `no` or `off` turn it off.
 pub(crate) fn carry_reasoning(settings: &LoadedSettings, default: bool) -> bool {
     match env_nonempty("KODACT_CARRY_REASONING") {
         Some(v) => !matches!(v.as_str(), "0" | "false" | "off" | "no"),
@@ -1724,7 +1728,7 @@ pub fn build_session(
             keep_recent: keep_recent(&settings),
             summary_model: summary_model(&settings),
             // As in the session: a sub-agent on the same endpoint gets its reasoning back too.
-            carry_reasoning: carry_reasoning(&settings, opts.tui_defaults),
+            carry_reasoning: carry_reasoning(&settings, true),
             ..Default::default()
         },
         memory_context: memory.clone(),
@@ -1754,7 +1758,7 @@ pub fn build_session(
         autonomous,
         api_retry_wait: EngineConfig::default().api_retry_wait,
         time_box_floor: EngineConfig::default().time_box_floor,
-        carry_reasoning: carry_reasoning(&settings, opts.tui_defaults),
+        carry_reasoning: carry_reasoning(&settings, true),
         json_schema: opts.json_schema.clone(),
         pricing,
         initial_context: (!initial.is_empty()).then(|| initial.join("\n\n")),
