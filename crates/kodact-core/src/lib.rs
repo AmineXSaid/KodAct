@@ -117,9 +117,9 @@ pub struct LaunchOptions {
     /// only managed settings and `--settings`, only `--mcp-config` servers, no skill or command
     /// shell lines, and no bypassPermissions.
     pub restricted: bool,
-    /// The terminal UI's defaults: the model's reasoning carried (`carryReasoning`) and the
-    /// `constraints`, `clock` and `thinkingTimeBox` nudges on, unless the environment or the
-    /// settings say otherwise. `-p` and the line REPL keep the measured defaults.
+    /// The terminal UI's defaults: the `constraints`, `clock` and `thinkingTimeBox` nudges on,
+    /// unless the environment or the settings say otherwise. `-p` and the line REPL keep the
+    /// measured defaults. (Carried reasoning, `carryReasoning`, is on everywhere.)
     pub tui_defaults: bool,
     pub betas: Vec<String>,
     /// `--autocompact <auto|tokens>`: the window compaction thresholds use.
@@ -464,11 +464,12 @@ pub(crate) fn line_edits(settings: &LoadedSettings) -> bool {
 
 /// Whether the model's reasoning goes back with each request where the endpoint drops it (chat
 /// completions), for the session and its sub-agents: `carryReasoning`, or `KODACT_CARRY_REASONING`
-/// (for A/B runs). Off by default until it is measured.
-pub(crate) fn carry_reasoning(settings: &LoadedSettings, default: bool) -> bool {
+/// (for A/B runs). On by default on every surface: the terminal UI, `-p` and the hosts that run
+/// `-p --input-format stream-json` (the desktop app, editor extensions, the SDK).
+pub(crate) fn carry_reasoning(settings: &LoadedSettings) -> bool {
     match env_nonempty("KODACT_CARRY_REASONING") {
         Some(v) => !matches!(v.as_str(), "0" | "false" | "off" | "no"),
-        None => settings.bool("/carryReasoning").unwrap_or(default),
+        None => settings.bool("/carryReasoning").unwrap_or(true),
     }
 }
 
@@ -1724,7 +1725,7 @@ pub fn build_session(
             keep_recent: keep_recent(&settings),
             summary_model: summary_model(&settings),
             // As in the session: a sub-agent on the same endpoint gets its reasoning back too.
-            carry_reasoning: carry_reasoning(&settings, opts.tui_defaults),
+            carry_reasoning: carry_reasoning(&settings),
             ..Default::default()
         },
         memory_context: memory.clone(),
@@ -1754,7 +1755,7 @@ pub fn build_session(
         autonomous,
         api_retry_wait: EngineConfig::default().api_retry_wait,
         time_box_floor: EngineConfig::default().time_box_floor,
-        carry_reasoning: carry_reasoning(&settings, opts.tui_defaults),
+        carry_reasoning: carry_reasoning(&settings),
         json_schema: opts.json_schema.clone(),
         pricing,
         initial_context: (!initial.is_empty()).then(|| initial.join("\n\n")),

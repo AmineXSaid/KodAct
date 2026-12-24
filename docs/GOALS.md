@@ -155,7 +155,8 @@ Each pillar lists what KodAct does about it and what shows that it works.
     repeated, fenced code comes back as written, and whenever anything is left
     out the whole is saved (task `reasoning-cutoff-resume`,
     `scripts/act-after-cutoff.py`);
-  - the model's reasoning carried (`carryReasoning`, off until measured):
+  - the model's reasoning carried (`carryReasoning`, on by default in the
+    terminal UI, `-p` and its hosts; measurement owed in `docs/OWED.md`):
     where the endpoint drops it between requests (chat completions), every
     reply's reasoning still in the conversation goes back with each request,
     as DeepSeek's thinking mode asks when tools are used. It counts toward the

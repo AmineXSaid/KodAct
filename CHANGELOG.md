@@ -2,6 +2,15 @@
 
 ## 0.1.0 (unreleased)
 
+### Carried reasoning is on in `-p` and the hosts that run it
+- **`carryReasoning` was on only in the terminal UI.** A script calling `kodact -p`,
+  and the desktop app and editor extensions, which run `-p --input-format
+  stream-json`, sent a reasoning model on a chat-completions endpoint each step without
+  what the step before worked out, so it worked it out again (23 of 38 replies on
+  gpt2-codegolf). It is now on for every surface. `"carryReasoning": false` or
+  `KODACT_CARRY_REASONING=0` turns it off, and an endpoint that refuses the field still
+  gets requests without it, as before.
+
 ### The finish check: time it can use, and a near miss it can see
 - **A finish check that reasons for longer than one box was cut with four of its five
   unused**, asked again on half the time, and the tokens it had already spent were

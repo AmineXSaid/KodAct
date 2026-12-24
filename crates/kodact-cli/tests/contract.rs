@@ -901,3 +901,106 @@ fn doctor_does_not_call_a_missing_sandbox_ok() {
     assert!(row["detail"].as_str().unwrap().contains("workspace-write is set"), "{row}");
     assert_eq!(code, 3);
 }
+
+/// A chat-completions endpoint that keeps every request body and streams `tool_turn` (SSE `data:`
+/// lines, then `[DONE]`) to the first request that offers tools and holds no tool result yet;
+/// every other request (KodAct's own probes, the step after the tool) gets "done".
+async fn chat_completions(tool_turn: Vec<Value>) -> (String, std::sync::Arc<std::sync::Mutex<Vec<Value>>>) {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/v1", listener.local_addr().unwrap());
+    let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::<Value>::new()));
+    let replies = std::sync::Arc::new(std::sync::Mutex::new(Some(tool_turn)));
+    let log = seen.clone();
+    tokio::spawn(async move {
+        while let Ok((mut sock, _)) = listener.accept().await {
+            let (log, replies) = (log.clone(), replies.clone());
+            tokio::spawn(async move {
+                let (mut buf, mut tmp) = (Vec::new(), [0u8; 8192]);
+                let (end, len) = loop {
+                    let n = sock.read(&mut tmp).await.unwrap_or(0);
+                    if n == 0 {
+                        return;
+                    }
+                    buf.extend_from_slice(&tmp[..n]);
+                    if let Some(p) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                        let head = String::from_utf8_lossy(&buf[..p]).to_ascii_lowercase();
+                        let len = head
+                            .lines()
+                            .find_map(|l| l.strip_prefix("content-length:").and_then(|v| v.trim().parse().ok()))
+                            .unwrap_or(0usize);
+                        break (p + 4, len);
+                    }
+                };
+                while buf.len() < end + len {
+                    let n = sock.read(&mut tmp).await.unwrap_or(0);
+                    if n == 0 {
+                        break;
+                    }
+                    buf.extend_from_slice(&tmp[..n]);
+                }
+                let body: Value = serde_json::from_slice(&buf[end..]).unwrap_or(Value::Null);
+                log.lock().unwrap().push(body.clone());
+                let offers_tools = body["tools"].as_array().is_some_and(|t| !t.is_empty());
+                let after_tool = body["messages"].as_array().is_some_and(|ms| ms.iter().any(|m| m["role"] == "tool"));
+                let scripted = if offers_tools && !after_tool { replies.lock().unwrap().take() } else { None };
+                let chunks = scripted.unwrap_or_else(|| {
+                    vec![serde_json::json!({"choices": [{"delta": {"content": "done"}, "finish_reason": "stop"}]})]
+                });
+                let mut body = String::new();
+                for c in chunks {
+                    body.push_str(&format!("data: {c}\n\n"));
+                }
+                body.push_str("data: [DONE]\n\n");
+                let _ = sock
+                    .write_all(
+                        format!(
+                            "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\nconnection: close\r\n\r\n{body}"
+                        )
+                        .as_bytes(),
+                    )
+                    .await;
+            });
+        }
+    });
+    (url, seen)
+}
+
+/// `-p` on a chat-completions endpoint, as a script or a host (the desktop app runs
+/// `-p --input-format stream-json`) starts it: the reasoning of the reply before goes back with
+/// the next request (`carryReasoning` on by default), and the setting still turns it off.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn print_mode_carries_the_models_reasoning_by_default() {
+    let reply = || {
+        vec![
+            serde_json::json!({"choices": [{"delta": {"reasoning_content": "The layout is rows of 4 floats."}}]}),
+            serde_json::json!({"choices": [{"delta": {"tool_calls": [{"index": 0, "id": "call_1", "type": "function",
+                "function": {"name": "Glob", "arguments": "{\"pattern\":\"*.md\"}"}}]}}]}),
+            serde_json::json!({"choices": [{"delta": {}, "finish_reason": "tool_calls"}]}),
+        ]
+    };
+    for (settings, carried) in [(None, true), (Some(r#"{"carryReasoning": false}"#), false)] {
+        let e = env();
+        if let Some(s) = settings {
+            std::fs::create_dir_all(e.cwd.join(".kodact")).unwrap();
+            std::fs::write(e.cwd.join(".kodact/settings.json"), s).unwrap();
+        }
+        let (url, seen) = chat_completions(reply()).await;
+        let mut c = kodact(&e, &["-p", "--model", "deep-thinking", "--permission-mode", "bypassPermissions", "go"]);
+        c.env("KODACT_OPENAI_BASE_URL", &url).env("KODACT_OPENAI_API_KEY", "sk-x").env("KODACT_MAX_RETRIES", "0");
+        let (code, out, err) = tokio::task::spawn_blocking(move || run(c)).await.unwrap();
+        assert_eq!(code, 0, "{out}{err}");
+        let reqs = seen.lock().unwrap().clone();
+        // The request after the tool ran: the one whose messages hold its result.
+        let next = reqs
+            .iter()
+            .find(|r| r["messages"].as_array().is_some_and(|ms| ms.iter().any(|m| m["role"] == "tool")))
+            .unwrap_or_else(|| panic!("no request after the tool call: {reqs:?}"));
+        let has = next["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|m| m["role"] == "assistant" && m["reasoning_content"] == "The layout is rows of 4 floats.");
+        assert_eq!(has, carried, "settings {settings:?}: {}", next["messages"]);
+    }
+}
