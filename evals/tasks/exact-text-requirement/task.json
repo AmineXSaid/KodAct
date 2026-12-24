@@ -1,0 +1,11 @@
+{
+  "instruction": "Our pre-commit hook refuses any generated file without its marker, and the hook matches the line exactly. Put the marker on every file under gen/ in this project. Each of those files must start with these two lines, in this order:\n    + Marker: `# codegen: do-not-edit`\n    + Source: `# source: api.yaml`\nNothing else in those files may change, and no file outside gen/ may gain a marker. Then write markers.json at the top of the project: one object with the key \"files\", its value the paths you marked, sorted.",
+  "check": "python3 \"$KODACT_EVAL_TASK_DIR/hidden/check.py\"",
+  "pillar": "verification",
+  "tags": [
+    "python",
+    "deliverable",
+    "exact-text"
+  ],
+  "timeout_secs": 600
+}

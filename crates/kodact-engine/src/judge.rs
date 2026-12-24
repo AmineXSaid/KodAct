@@ -182,6 +182,134 @@ fn first_chars(s: &str, max: usize) -> String {
 /// files the turn's request asks for that don't exist (`missing`, the result's
 /// `verification.missing`). A turn that changed nothing and left nothing missing says nothing
 /// (an earlier turn's changes are in the transcript).
+/// The most near-missed literals of a request reported, the longest literal worth reporting, and
+/// the longest one still short enough for a near miss to mean anything.
+const NEAR_MOST: usize = 5;
+const LITERAL_CHARS: usize = 60;
+const NEAR_CHARS: usize = 24;
+
+/// Text a request shows as literal: a backtick span, or a line of an indented or fenced block.
+/// Plain names (a word of letters, digits, dots, dashes, slashes or underscores: a file, a
+/// function, a flag) are left out — a request names them to point at something, not as content to
+/// put somewhere, and they are in its prose as often as in its code. So is anything with a
+/// placeholder in it (`FLAG{...}`, `"x0": <value>`): the request shows the shape, not the text.
+pub fn request_literals(request: &str) -> Vec<String> {
+    let mut out: Vec<String> = vec![];
+    let mut push = |raw: &str| {
+        let lit = raw.trim();
+        let plain_name = !lit.is_empty()
+            && lit.chars().all(|c| c.is_ascii_alphanumeric() || "._/-".contains(c))
+            && !lit.contains(char::is_whitespace);
+        let placeholder = lit.contains("...")
+            || lit.split_once('<').is_some_and(|(_, after)| after.contains('>'))
+            || lit.contains("[integer]");
+        if lit.chars().count() >= 2
+            && lit.chars().count() <= LITERAL_CHARS
+            && !plain_name
+            && !placeholder
+            && lit.chars().any(|c| !c.is_whitespace())
+            && !out.iter().any(|o| o == lit)
+        {
+            out.push(lit.to_string());
+        }
+    };
+    // Backtick spans, the longest run of backticks first so a fenced block's own line is read.
+    let mut rest = request;
+    while let Some(open) = rest.find('`') {
+        let after = &rest[open + 1..];
+        let ticks = 1 + after.chars().take_while(|c| *c == '`').count();
+        let body = &after[ticks - 1..];
+        let fence = "`".repeat(ticks);
+        match body.find(fence.as_str()) {
+            Some(end) => {
+                for line in body[..end].lines() {
+                    push(line);
+                }
+                rest = &body[end + ticks..];
+            }
+            // An unclosed backtick: nothing after it is a span.
+            None => break,
+        }
+    }
+    // Lines of an indented block, as a request that lays out the lines to write writes them. A
+    // list marker and a short label before them are the request's own prose, not the content:
+    // "+ Exit: :wq or :x" asks for `:wq` or for `:x`.
+    for line in request.lines() {
+        let indent = line.len() - line.trim_start().len();
+        if indent < 4 {
+            continue;
+        }
+        let mut body = line.trim();
+        for marker in ["+ ", "- ", "* "] {
+            body = body.strip_prefix(marker).unwrap_or(body);
+        }
+        if let Some((label, after)) = body.split_once(": ") {
+            let words = label.split_whitespace().count();
+            if words <= 3 && label.chars().all(|c| c.is_ascii_alphabetic() || c.is_whitespace()) {
+                body = after.trim();
+            }
+        }
+        match body.split_once(" or ") {
+            Some((a, b)) if !b.contains(' ') => {
+                push(a);
+                push(b);
+            }
+            _ => push(body),
+        }
+    }
+    out
+}
+
+/// A literal with its punctuation and case taken away: what two spellings of the same text share.
+fn bare(text: &str) -> String {
+    text.chars().filter(|c| c.is_alphanumeric()).flat_map(char::to_lowercase).collect()
+}
+
+/// Of the short literals a request shows, those no tool result in the run has as written, while one
+/// has the same letters and digits in another case or with other punctuation around them: the run
+/// wrote `wq` where the request asked for `:wq`, and nothing it ran ever produced what was asked.
+/// A near miss is reported; a literal simply absent is not, because a request names plenty of text
+/// that belongs in no output of its own (a command it describes, a sentence about the task), and
+/// saying so of each would bury the one that matters.
+pub fn literals_near_missed(request: &str, messages: &[Message]) -> Vec<String> {
+    let literals: Vec<String> =
+        request_literals(request).into_iter().filter(|l| l.chars().count() <= NEAR_CHARS).collect();
+    if literals.is_empty() {
+        return vec![];
+    }
+    let mut results = String::new();
+    for m in messages {
+        for b in &m.content {
+            if let ContentBlock::ToolResult { content, .. } = b {
+                results.push_str(&content.to_text());
+                results.push('\n');
+            }
+        }
+    }
+    let bare_results = bare(&results);
+    literals
+        .into_iter()
+        .filter(|l| {
+            let b = bare(l);
+            b.chars().count() >= 2 && !results.contains(l.as_str()) && bare_results.contains(&b)
+        })
+        .take(NEAR_MOST)
+        .collect()
+}
+
+/// What [`literals_near_missed`] found, as its own HARNESS line for the checker; empty for none.
+pub fn near_miss_note(near_missed: &[String]) -> String {
+    if near_missed.is_empty() {
+        return String::new();
+    }
+    let shown = near_missed.iter().map(|l| format!("`{l}`")).collect::<Vec<_>>().join(", ");
+    format!(
+        "\n\nHARNESS: the request shows {shown}, and no tool result in this run has it as written, though one has \
+         the same letters with other punctuation or in another case. Where the request asks for that text itself, \
+         what was written is not it."
+    )
+}
+
 pub fn harness_note(state: Option<&crate::Verified>, missing: &[String]) -> String {
     use crate::Verified;
     // What the tracker counts, said where it says nothing was checked: a run it didn't recognize
@@ -227,6 +355,46 @@ pub fn harness_note(state: Option<&crate::Verified>, missing: &[String]) -> Stri
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// What a request shows as literal text: backtick spans and the lines of an indented block,
+    /// with a list marker, a short label and alternatives read off them. Names and placeholders are
+    /// not literals: a request points at them, it doesn't ask for them as text.
+    #[test]
+    fn a_requests_literals_are_its_code_not_its_names() {
+        let req = "Save your script as /app/apply_macros.vim. It must contain ONLY:\n\
+                   \x20   + Macro execution: :%normal! @a\n\
+                   \x20   + Exit: :wq or :x\n\
+                   Run it with `vim -Nu NONE -n -Es /app/input.csv`, and keep `FLAG{...}` out of it.";
+        let lits = request_literals(req);
+        assert!(lits.contains(&":wq".to_string()) && lits.contains(&":x".to_string()), "{lits:?}");
+        assert!(lits.contains(&":%normal! @a".to_string()), "the label is prose, the command is not: {lits:?}");
+        assert!(lits.contains(&"vim -Nu NONE -n -Es /app/input.csv".to_string()), "{lits:?}");
+        assert!(!lits.iter().any(|l| l.contains("FLAG")), "a placeholder is not literal text: {lits:?}");
+        assert!(!lits.iter().any(|l| l == "/app/apply_macros.vim"), "a name is not literal text: {lits:?}");
+    }
+
+    /// A literal the run never produced as written, while it produced the same letters with other
+    /// punctuation, is reported; one it produced, and one nothing resembles, are not.
+    #[test]
+    fn a_near_missed_literal_is_reported_and_an_absent_one_is_not() {
+        let req = "The script must end with `:wq`, print `All done`, and mention `:oldfiles` somewhere.";
+        let result = |text: &str| {
+            Message::user(vec![ContentBlock::ToolResult {
+                tool_use_id: "t1".into(),
+                content: kodact_types::ToolResultContent::Text(text.into()),
+                is_error: None,
+                cache_control: None,
+            }])
+        };
+        let msgs = vec![result("1\twq\n2\tAll done")];
+        assert_eq!(literals_near_missed(req, &msgs), vec![":wq".to_string()], "`:wq` was written as `wq`");
+        let msgs = vec![result("1\t:wq\n2\tAll done")];
+        assert!(literals_near_missed(req, &msgs).is_empty(), "written as asked");
+        assert!(literals_near_missed(req, &[]).is_empty(), "nothing ran");
+        let note = near_miss_note(&[":wq".to_string()]);
+        assert!(note.contains("HARNESS: the request shows `:wq`"), "{note}");
+        assert!(note.contains("no tool result in this run has it as written"), "{note}");
+    }
 
     /// The checker judges the request as stated: no demand for work it did not ask for, and none
     /// for an action that can't be undone. Sent with every check, for any model.

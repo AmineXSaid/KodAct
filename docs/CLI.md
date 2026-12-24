@@ -664,8 +664,12 @@ with the same time limit, so the result has a claim to read. A Finish that
 claims `verified` is then checked by a separate request, the same check as
 `/goal`'s: it reads the run's tool output as evidence and the model's words as
 claims, and a "not met" sends the model back once with the reason
-(`verification.finishCheck`). `verified` is still the model's word, not a
-check KodAct ran:
+(`verification.finishCheck`). Where the request spells text out letter for
+letter (in backticks, or in a block it lays out) and nothing the run produced
+holds that text as written, while something holds the same letters with other
+punctuation or in another case, the check is told so: a script that ends `wq`
+where the request asked for `:wq` is a near miss the transcript alone hides.
+`verified` is still the model's word, not a check KodAct ran:
 
 ```json
 "finish": {"summary": "Fixed both bugs; the tests pass.", "verified": true, "requirements": [
@@ -1084,7 +1088,7 @@ model would only repeat a name, or guess when it doesn't know it.
 | `verification.enabled` | `true` | `false` turns the loop off (as does `KODACT_VERIFY=0`) |
 | `verification.commands` | detected | The project's check commands |
 | `verification.maxReminders` | `1` | Reminders per user turn |
-| `verification.finishCheck` | `true` | Unattended runs: a Finish that claims `verified` is checked by a separate request against the run's request, once a turn, while more than the last fifth of `--max-time` is left. A "not met" sends the model back with the reason; a check that fails or can't be read lets the claim stand. Its reply limit is the checking model's own, so a reasoning model can think before its verdict. `goalCheckModel` picks its model. `false` (or `KODACT_FINISH_CHECK=0`) turns it off, as does `reminders: false` |
+| `verification.finishCheck` | `true` | Unattended runs: a Finish that claims `verified` is checked by a separate request against the run's request, once a turn, while more than the last fifth of `--max-time` is left. A "not met" sends the model back with the reason; a check that fails or can't be read lets the claim stand. Its reply limit is the checking model's own, so a reasoning model can think before its verdict, and its reasoning may take the whole attempt but for the answer's room. `goalCheckModel` picks its model. `false` (or `KODACT_FINISH_CHECK=0`) turns it off, as does `reminders: false` |
 | `verification.syntaxCheck` | `true` | `false` stops the parse check after edits (off too with the loop off) |
 | `verification.languageServer` | `false` | `true` asks a language server for the errors after an edit (below) |
 | `verification.languageServers` | built-in | Extension to command, tried before the built-in ones: `{"py": ["pylsp"]}` |

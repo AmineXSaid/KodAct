@@ -654,6 +654,13 @@ impl Engine {
         let state = self.verification_state().await;
         let harness =
             crate::judge::harness_note(state.as_ref(), &self.watched.describe_missing(&self.watched.still_missing()));
+        // Text the request spells out that the run never produced as written: the transcript shows
+        // the near miss side by side with the claim, and the checker weighs it.
+        let near = crate::judge::near_miss_note(&crate::judge::literals_near_missed(
+            self.turn_request.trim(),
+            &self.state.messages,
+        ));
+        let harness = format!("{harness}{near}");
         let user = format!(
             "Goal: the request below is done as stated, every requirement it names met.\n\nRequest:\n{}\n\n\
              Transcript:\n{transcript}{harness}",
@@ -725,14 +732,23 @@ impl Engine {
                     notes = seen.0;
                     if again || boxes[1].1.is_zero() {
                         let secs = started.elapsed().as_secs_f64();
-                        let reason = format!(
-                            "the check passed its time box ({} s, then {} s of reasoning; at most {} s and {} s \
-                             in all) without a verdict",
-                            boxes[0].1.as_secs(),
-                            boxes[1].1.as_secs(),
-                            boxes[0].2.as_secs(),
-                            boxes[1].2.as_secs()
-                        );
+                        let reason = if boxes[1].1.is_zero() {
+                            format!(
+                                "the check passed its time box ({} s of reasoning, at most {} s in all, the one \
+                                 attempt the time left allowed) without a verdict",
+                                boxes[0].1.as_secs(),
+                                boxes[0].2.as_secs()
+                            )
+                        } else {
+                            format!(
+                                "the check passed its time box ({} s, then {} s of reasoning; at most {} s and {} s \
+                                 in all) without a verdict",
+                                boxes[0].1.as_secs(),
+                                boxes[1].1.as_secs(),
+                                boxes[0].2.as_secs(),
+                                boxes[1].2.as_secs()
+                            )
+                        };
                         self.system_event("verification", record("timeout", reason, json!({}), secs, output_tokens));
                         return None;
                     }
@@ -791,9 +807,11 @@ impl Engine {
     /// only the outer limit applies ([`kodact_api::complete_timed`]): it cuts even text, so an
     /// endpoint that streams its reasoning as plain text is bounded too.
     ///
-    /// The box is [`Self::thinking_limit`], the run's own pace for a reply (so a fast model gets a
-    /// short one and a slow one a long one, never under the floor); the wait is twice that, and the
-    /// outer limit leaves the answer [`CHECK_ANSWER_BOXES`] boxes more: 2 + 1 + 2 = 5 boxes. The
+    /// A box of time is [`Self::thinking_limit`], the run's own pace for a reply (so a fast model
+    /// gets a short one and a slow one a long one, never under the floor). The wait is two boxes,
+    /// the outer limit five, and the reasoning may use what is left once the answer's
+    /// [`CHECK_ANSWER_BOXES`] are kept back: three. Cutting the reasoning at one box while four
+    /// more went unused threw away a check that was still working — and its tokens with it. The
     /// second attempt, which asks only for the JSON verdict, has the same proportions on half the
     /// box: 2.5 boxes; when the first timed out before anything streamed, it waits as long as the
     /// first did ([`Self::finish_check_reask`]). A strong model on a big window reads its prompt in
@@ -801,18 +819,29 @@ impl Engine {
     /// check that answers. At worst the check takes 5 + 2.5 = 7.5 boxes, or 5 + 4.5 = 9.5 when the
     /// re-ask keeps the first wait; with a time limit, never more than a quarter of what was left
     /// of it when the check started ([`Self::finish_check_budget`]): the first attempt's outer
-    /// limit is two thirds of that at most, and the second's what is left of it.
+    /// limit is two thirds of that at most, and the second's what is left of it. A budget so small
+    /// that the first attempt's reasoning would get less than one box is spent on one attempt
+    /// instead of two: two asks the model cannot answer in are worth less than one it can.
     pub(crate) fn finish_check_boxes(&self) -> [(Duration, Duration, Duration); 2] {
         let thinking = self.thinking_limit();
-        let at = |think: Duration| (think * 2, think, think * (3 + CHECK_ANSWER_BOXES));
+        // (the wait, the reasoning's box, the outer limit) for a box of `b`.
+        let at = |b: Duration| (b * 2, b * 3, b * (3 + CHECK_ANSWER_BOXES));
+        // The attempt a budget allows: the whole of it, the answer's boxes kept back.
+        let within = |budget: Duration| {
+            let mut a = at(budget / (3 + CHECK_ANSWER_BOXES));
+            a.2 = budget;
+            a
+        };
         let mut attempts = [at(thinking), at(thinking / 2)];
         if let Some(all) = self.finish_check_budget() {
+            // A budget too small to leave the first attempt a box of reasoning: one attempt.
+            if within(all * 2 / 3).1 < thinking {
+                return [within(all), (Duration::ZERO, Duration::ZERO, Duration::ZERO)];
+            }
             let budgets = [all * 2 / 3, all - all * 2 / 3];
             for (attempt, budget) in attempts.iter_mut().zip(budgets) {
                 if attempt.2 > budget {
-                    // The same proportions within the budget.
-                    *attempt = at(budget / (3 + CHECK_ANSWER_BOXES));
-                    attempt.2 = budget;
+                    *attempt = within(budget);
                 }
             }
         }

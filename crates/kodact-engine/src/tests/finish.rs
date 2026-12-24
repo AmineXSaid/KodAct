@@ -840,17 +840,26 @@ fn the_finish_checks_limits_are_the_runs_pace_and_a_share_of_the_time_left() {
         e.finish_check_boxes()
     };
     let s = Duration::from_secs;
-    // No time limit: (wait, box, outer) = (2, 1, 5) of the run's pace, then (1, 0.5, 2.5).
-    assert_eq!(boxes(s(120), None), [(s(240), s(120), s(600)), (s(120), s(60), s(300))]);
-    assert_eq!(boxes(s(10), None), [(s(20), s(10), s(50)), (s(10), s(5), s(25))]);
+    // No time limit: (wait, box, outer) = (2, 3, 5) of the run's pace, then (1, 1.5, 2.5): the
+    // reasoning may use the attempt but for the answer's two boxes.
+    assert_eq!(boxes(s(120), None), [(s(240), s(360), s(600)), (s(120), s(180), s(300))]);
+    assert_eq!(boxes(s(10), None), [(s(20), s(30), s(50)), (s(10), s(15), s(25))]);
     // A large budget doesn't shrink them; a small one holds both attempts to a quarter of it.
     let plenty = TimeLimit { started: Instant::now(), total: s(36_000) };
-    assert_eq!(boxes(s(120), Some(plenty)), [(s(240), s(120), s(600)), (s(120), s(60), s(300))]);
+    assert_eq!(boxes(s(120), Some(plenty)), [(s(240), s(360), s(600)), (s(120), s(180), s(300))]);
+    // 400 s left of 1,000: a 100 s budget, and the first attempt's share of it (66 s) leaves its
+    // reasoning less than the run's own pace, so the whole budget goes to one attempt.
     let tight = TimeLimit { started: Instant::now() - s(600), total: s(1_000) };
-    let [(w1, t1, h1), (w2, t2, h2)] = boxes(s(120), Some(tight));
-    assert!(h1 + h2 <= s(100) + Duration::from_millis(50), "{h1:?} {h2:?}");
+    let [(w1, t1, h1), second] = boxes(s(120), Some(tight));
+    assert!(h1 <= s(100) + Duration::from_millis(50) && h1 >= s(99), "{h1:?}");
+    assert!(w1 < t1 && t1 < h1, "the answer keeps its room: {w1:?} {t1:?} {h1:?}");
+    assert_eq!(second, (Duration::ZERO, Duration::ZERO, Duration::ZERO), "no second attempt");
+    // 2,400 s left: a 600 s budget, enough for two attempts, each within its share.
+    let roomier = TimeLimit { started: Instant::now() - s(600), total: s(3_000) };
+    let [(w1, t1, h1), (w2, t2, h2)] = boxes(s(120), Some(roomier));
+    assert!(h1 + h2 <= s(600) + Duration::from_millis(50), "{h1:?} {h2:?}");
     assert!(w1 + t1 <= h1 && w2 + t2 <= h2, "{w1:?} {t1:?} {h1:?} {w2:?} {t2:?} {h2:?}");
-    assert!(w1 > t1 && t1 > t2 && !t2.is_zero(), "{w1:?} {t1:?} {w2:?} {t2:?}");
+    assert!(t1 >= s(120) && t1 > t2 && !t2.is_zero(), "{t1:?} {t2:?}");
 }
 
 /// A first attempt that timed out before anything streamed was still reading its prompt: the
@@ -911,6 +920,65 @@ async fn a_finish_check_streaming_text_past_its_outer_limit_is_cut() {
     let mut e = h.engine_with(c, PermissionMode::BypassPermissions, Arc::new(DenyPrompter), json!({}));
     assert_eq!(e.submit(prompt("Write out.csv.")).await.result.as_deref(), Some("Wrote out.csv."));
     assert_eq!(check_requests(&h).len(), 1);
+}
+
+/// A requirement the request spells out letter for letter, written nearly but not exactly that
+/// way, is put in front of the checker: the run wrote `wq` where the request asked for `:wq`, and
+/// no tool result has the text as asked.
+#[tokio::test]
+async fn a_near_missed_literal_of_the_request_is_put_to_the_check() {
+    let cfg = EngineConfig { autonomous: true, finish_check: true, ..Default::default() };
+    let verdict = r#"{"verdict": "met", "evidence": ["the script was written"], "reason": "done"}"#;
+    let h = checked_by(
+        vec![
+            MockTurn::tool("Bash", json!({"command": "printf 'wq\n' > s.vim; cat s.vim"})),
+            finish_turn("Wrote s.vim."),
+        ],
+        move |_| MockTurn::text(verdict),
+    );
+    let mut e = h.engine_with(cfg, PermissionMode::BypassPermissions, Arc::new(DenyPrompter), json!({}));
+    let asked = e.submit(prompt("Write s.vim. Its last line must be `:wq`.")).await;
+    assert_eq!(asked.result.as_deref(), Some("Wrote s.vim."));
+    let checks = check_requests(&h);
+    assert_eq!(checks.len(), 1);
+    let sent = serde_json::to_string(&checks[0].messages).unwrap();
+    assert!(sent.contains("the request shows `:wq`"), "the near miss is evidence for the check: {sent}");
+    assert!(sent.contains("no tool result in this run has it as written"), "{sent}");
+}
+
+/// The reasoning of a check may use its attempt but for the answer's room, not a fifth of it: a
+/// check that reasons for longer than one box, with four of the attempt's five unused, used to be
+/// cut and asked again, and the tokens it had spent were thrown away. Here it answers on the first
+/// attempt.
+#[tokio::test]
+async fn a_finish_checks_reasoning_may_use_its_attempt_but_for_the_answers_room() {
+    let cfg = || EngineConfig {
+        autonomous: true,
+        finish_check: true,
+        time_box_floor: Duration::from_millis(200),
+        ..Default::default()
+    };
+    let verdict = r#"{"verdict": "met", "evidence": ["`echo ok` printed ok"], "reason": "done"}"#;
+    let reasoning = || ContentBlock::Thinking { thinking: "weighing the transcript".into(), signature: "s".into() };
+    // Two blocks of reasoning, then the verdict: with an event every 60 ms the first content comes
+    // at about 120 ms, inside the 400 ms wait, and the answer's text starts about 360 ms later —
+    // past one box of 200 ms, inside the three the attempt leaves the reasoning, and well inside
+    // the attempt's 1 s.
+    let h = checked_by(
+        vec![MockTurn::tool("Bash", json!({"command": "echo ok"})), finish_turn("Wrote out.csv.")],
+        move |_| {
+            MockTurn::blocks(
+                vec![reasoning(), reasoning(), ContentBlock::text(verdict)],
+                kodact_types::StopReason::EndTurn,
+            )
+            .with_delay(Duration::from_millis(60))
+        },
+    );
+    let mut e = h.engine_with(cfg(), PermissionMode::BypassPermissions, Arc::new(DenyPrompter), json!({}));
+    assert_eq!(e.submit(prompt("Write out.csv.")).await.result.as_deref(), Some("Wrote out.csv."));
+    assert_eq!(check_requests(&h).len(), 1, "no re-ask: the first attempt answered");
+    let events = finish_check_events(&h);
+    assert_eq!((events[0]["verdict"].as_str(), events[0]["attempts"].as_u64()), (Some("met"), Some(1)), "{events:?}");
 }
 
 /// A check whose prompt is read slowly, or whose answer streams past the box, is not timed out:

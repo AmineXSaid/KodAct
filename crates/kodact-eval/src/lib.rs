@@ -289,7 +289,8 @@ pub struct RunRecord {
     #[serde(default)]
     pub finish_checks: u64,
     /// Of those, the ones that judged nothing: no verdict could be read (`unclear`, a reply its
-    /// cap cut off among them) or the request failed (`error`). The claim then stood unchecked.
+    /// cap cut off among them), the request failed (`error`), or the check passed its time box
+    /// without a verdict (`timeout`). The claim then stood unchecked.
     #[serde(default)]
     pub finish_checks_unclear: u64,
     pub timed_out: bool,
@@ -581,7 +582,7 @@ pub fn parse_stream(lines: &[Value]) -> StreamFacts {
             // but it reminds the model of nothing: counted on its own.
             Some("system") if v["subtype"] == "verification" && v["kind"] == "finish_check" => {
                 f.finish_checks += 1;
-                if matches!(v["verdict"].as_str(), Some("unclear" | "error")) {
+                if matches!(v["verdict"].as_str(), Some("unclear" | "error" | "timeout")) {
                     f.finish_checks_unclear += 1;
                 }
             }
@@ -1315,9 +1316,11 @@ mod tests {
             check("not_met"),
             check("error"),
             check("met"),
+            // A check cut at its time box judged nothing either: the claim stood unchecked.
+            check("timeout"),
         ];
         let f = parse_stream(&lines);
-        assert_eq!((f.verify_reminders, f.finish_checks, f.finish_checks_unclear), (1, 4, 2));
+        assert_eq!((f.verify_reminders, f.finish_checks, f.finish_checks_unclear), (1, 5, 3));
         let mut judged = rec(true, false, false, 0.0);
         (judged.finish_checks, judged.finish_checks_unclear) = (3, 1);
         let unchecked = rec(true, false, false, 0.0);

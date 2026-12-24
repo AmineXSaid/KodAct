@@ -1,0 +1,9 @@
+# The source the files under gen/ are generated from.
+types:
+  - User
+  - Session
+routes:
+  - GET /users/{id}
+  - POST /users
+  - DELETE /sessions/{token}
+errors: [400, 404, 409]

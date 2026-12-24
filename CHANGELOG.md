@@ -2,6 +2,22 @@
 
 ## 0.1.0 (unreleased)
 
+### The finish check: time it can use, and a near miss it can see
+- **A finish check that reasons for longer than one box was cut with four of its five
+  unused**, asked again on half the time, and the tokens it had already spent were
+  thrown away: on a full Terminal-Bench run against a slow reasoning gateway, 5 of 82
+  checks ended with no verdict at all and about 53,000 output tokens, leaving each of
+  those claims unchecked. The reasoning may now use the whole attempt but for the
+  answer's room, and a time budget too small for two attempts is spent on one the model
+  can answer in.
+- **A requirement the request spells out letter for letter, written nearly that way, is
+  now put to the check.** A script whose last line was `wq` where the request asked for
+  `:wq` read as done in the transcript, and the check believed it. Where nothing the run
+  produced holds that text as written, while something holds the same letters with other
+  punctuation or in another case, the check is told so and judges it.
+- `kodact-eval` counts a check cut at its time box among the checks that judged nothing,
+  as it already counted an unreadable verdict and a failed request.
+
 ### Going back, compacting, and the shell as an editor
 - **`/rewind` left behind everything a shell command did.** A turn whose work went
   through `sed -i`, `rm`, a heredoc or a codemod rewound to "No files to restore" with
