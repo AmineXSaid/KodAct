@@ -25,3 +25,12 @@ sam-cell-seg
 # Failed in both runs of 3ee4c55, passed in a4cb8795's.
 make-mips-interpreter
 train-fasttext
+
+# The trials the docs/OWED.md rows point at, so one probe run measures them (evals/owed-check.sh).
+# Not flaky: each failed for a reason a change on this branch addresses, and dna-assembly and
+# make-mips-interpreter are already above. From the run of 2026-12-22 (f9971c34, 79/89):
+# extract-moves-from-video lost 12 min to an OCR whose cost no result stated; make-doom-for-mips
+# and make-mips-interpreter were graded on the frame their own last check had left behind;
+# dna-assembly proceeded past a PDF requirement WebFetch refused to read.
+extract-moves-from-video
+make-doom-for-mips

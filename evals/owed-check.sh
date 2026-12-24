@@ -20,9 +20,9 @@ cd "$repo"
 base="${OWED_BASE:-298dfec}"
 work="${OWED_WORKTREE:-$repo/../kodact-owed-base}"
 
-# The eval tasks the rows name, and the Harbor tasks whose trials the rows point at.
+# The eval tasks the rows name. The Harbor trials they point at are in
+# evals/harbor/probe-set.txt, so `run.sh probe` covers them.
 eval_tasks=(slow-per-call-tool web-pdf-manual cold-cache-measurement)
-harbor_tasks=(dna-assembly make-doom-for-mips make-mips-interpreter extract-moves-from-video train-fasttext)
 
 need_endpoint() {
   if [ -z "${KODACT_OPENAI_BASE_URL:-}${KODACT_BASE_URL:-}${KODACT_API_KEY:-}${KODACT_AUTH_TOKEN:-}${KODACT_GEMINI_API_KEY:-}" ]; then
@@ -69,13 +69,14 @@ harbor)
   : "${KODACT_HARBOR_MODEL:?set KODACT_HARBOR_MODEL to the model name your endpoint serves}"
   shift
   w="$(baseline_tree)"
-  i_args=()
-  for t in "${harbor_tasks[@]}"; do i_args+=(-i "$t"); done
-  # Each side runs from its own checkout, so each job is named after the commit it tested.
+  # Each side runs from its own checkout, so each job is named after the commit it tested. The
+  # baseline's own probe set is older than the rows: its tasks come from this checkout's list.
+  # (the copy leaves the throwaway worktree modified; the job name does not count it as dirty)
+  probe="$repo/evals/harbor/probe-set.txt"
   echo "== baseline $base (jobs land in $w/jobs)"
-  (cd "$w" && evals/harbor/run.sh probe ${i_args[@]+"${i_args[@]}"} "$@")
+  (cd "$w" && cp "$probe" evals/harbor/probe-set.txt && evals/harbor/run.sh probe "$@")
   echo "== HEAD $(git rev-parse --short HEAD) (jobs land in $repo/jobs)"
-  evals/harbor/run.sh probe ${i_args[@]+"${i_args[@]}"} "$@"
+  evals/harbor/run.sh probe "$@"
   echo
   echo "now: $0 numbers $w/jobs/<baseline-job> $repo/jobs/<head-job>"
   ;;
