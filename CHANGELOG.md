@@ -9,7 +9,9 @@
   what the step before worked out, so it worked it out again (23 of 38 replies on
   gpt2-codegolf). It is now on for every surface. `"carryReasoning": false` or
   `KODACT_CARRY_REASONING=0` turns it off, and an endpoint that refuses the field still
-  gets requests without it, as before.
+  gets requests without it, as before. Measured on six Terminal-Bench tasks, 3
+  attempts each, on a reasoning model behind chat completions: 16 of 18 passed with it,
+  11 of 18 without.
 
 ### The finish check: time it can use, and a near miss it can see
 - **A finish check that reasons for longer than one box was cut with four of its five
