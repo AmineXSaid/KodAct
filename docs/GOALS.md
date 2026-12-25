@@ -64,11 +64,22 @@ mirrors. Counted again with that left out, the first run of `3ee4c55` is
 70. `a4cb8795`'s job is not in the repository and wasn't checked. The run of
 `f9971c34` (2026-12-22, same endpoint, reply cap 65,536) is 74/89: 79 trials
 passed, but 5 passes had the answers (count-dataset-tokens, db-wal-recovery,
-mteb-retrieve, raman-fitting, video-processing), and 1 trial is a verifier
-error to run again. Its report:
+mteb-retrieve, raman-fitting, video-processing), and 2 trials are verifier
+errors to run again (reshard-c4-data, and qemu-alpine-ssh, which the report
+took for the agent's failure until `b42fe99`). Its report:
 `kodact-full-tb2.1-deep-thinking-f9971c34-…-20261222-175936`, kept outside
 the repository. Its 74 is within the noise of the earlier runs: no gain is
 shown yet.
+
+The run of `f564234b` (2026-12-24, same endpoint and reply cap, reasoning
+carried by default, 2 attempts per task) is 152 of 178, or 76.0/89 per
+attempt; 71 tasks passed both times, 81 at least once. One more pass had the
+answers (dna-insert), and 4 trials are verifier errors to run again
+(qemu-alpine-ssh and reshard-c4-data, both attempts). 14 failures were false
+successes. Its report:
+`kodact-full-tb2.1-deep-thinking-f564234b-…-20261224-172150`, kept outside the
+repository. Two tasks more than 74 is within the noise too, and 2 attempts are
+fewer than the 3 asked for above: still no gain shown on the full set.
 
 **What closes the gap, by failure class.**
 1. *Truthful finishes* (verification pillar): a claim of done is checked
@@ -281,7 +292,9 @@ Each pillar lists what KodAct does about it and what shows that it works.
     prompt or the command's text any more, so the rest of the command runs and
     `pgrep -f` finds only what is running. With a scripted model that restarts
     the server it fixed (task `restart-server`): 0/3 → 3/3, and the restart done
-    in one call instead of two (CLI.md, "Shells").
+    in one call instead of two (CLI.md, "Shells"). No limit is involved, so it is
+    the same on every model and window; an ordinary turn pays no model call, token
+    or process for it, and under 0.1 ms a command (bash).
 - **Measured by:** recovery rate, and turns wasted after the first error
   (tasks `build-recovery`, `makefile-tabs`, `resume-after-kill`,
   `stopped-install`, `restart-server`).
@@ -409,6 +422,18 @@ Each pillar lists what KodAct does about it and what shows that it works.
     checked: told with the command's result. Formatting is not applied to
     what a command wrote: its output is its own, and the project's checks
     cover it.
+- **Looked into and not built:** a note naming the files the agent's own test
+  runs left behind (2026-12-25). It was meant for five failed trials of two
+  sibling Terminal-Bench tasks, whose checker takes the output file of the
+  agent's last run for a new one. In all five the agent knew: it had deleted
+  and remade that file itself, and named it in its Finish, once as "left in
+  place". The note would have been advice, not a fact the model lacked
+  (goal.md, rule 8), the evidence is one checker (rule 4), and one of the two
+  requests names the file, so the note would have asked to remove what the
+  person asked for (rule 10). Files the agent didn't know of are rare and
+  mostly wanted: of 85 archived runs that list a folder twice, 20 show one that
+  neither the request nor a call had named, 11 of them only caches, lock files
+  or a service's own data, and none lost its result to one.
 - **Measured by:** false-finish rate and pass rate (tasks `fix-median`,
   `slugify-trap`, `invoice-rounding`).
 
