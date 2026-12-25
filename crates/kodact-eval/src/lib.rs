@@ -70,6 +70,10 @@ pub struct TaskSpec {
     /// Kill kodact mid-turn, then continue the session in a new process.
     #[serde(default)]
     pub crash: Option<CrashSpec>,
+    /// This task's runs never overlap, whatever `--jobs` says: its agent may stop programs by
+    /// name, and would stop the other run's.
+    #[serde(default)]
+    pub one_at_a_time: bool,
     /// What the check needs on this machine: `chromium` (a headless Chrome or Chromium, for a
     /// check that reads a page after its scripts ran), `office` (LibreOffice and the Python
     /// packages that read Office files and PDFs, for the document tasks). A task whose needs aren't met is skipped,
@@ -859,8 +863,10 @@ pub async fn run_task(task: &Task, run: u32, opts: &RunOptions) -> anyhow::Resul
 pub async fn run_suite(tasks: &[Task], opts: &RunOptions) -> Report {
     use futures::stream::{self, StreamExt};
     let jobs: Vec<(usize, u32)> = (0..tasks.len()).flat_map(|t| (1..=opts.repeat).map(move |r| (t, r))).collect();
+    let alone = &tokio::sync::Mutex::new(());
     let mut runs: Vec<RunRecord> = stream::iter(jobs)
         .map(|(t, r)| async move {
+            let _alone = if tasks[t].spec.one_at_a_time { Some(alone.lock().await) } else { None };
             eprintln!("kodact-eval: start {} run {r}", tasks[t].spec.id);
             let rec = match run_task(&tasks[t], r, opts).await {
                 Ok(rec) => rec,
@@ -1219,6 +1225,37 @@ mod tests {
             })
             .collect();
         assert_eq!(texts, ["first", "second", "third"]);
+    }
+
+    /// Runs of one task go side by side, as `jobs` says, unless the task asks for one at a time.
+    /// A fake kodact leaves a mark when another copy of it is running.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_task_can_keep_its_runs_apart() {
+        use std::os::unix::fs::PermissionsExt;
+        for one_at_a_time in [false, true] {
+            let d = tempfile::tempdir().unwrap();
+            let fake = d.path().join("kodact");
+            let script =
+                "#!/bin/sh\ncd \"$(dirname \"$0\")\"\nmkdir running || exec touch together\nsleep 0.5\nrmdir running\n";
+            std::fs::write(&fake, script).unwrap();
+            std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+            let task_dir = d.path().join("stops-by-name");
+            std::fs::create_dir_all(&task_dir).unwrap();
+            let spec = json!({"id": "t", "instruction": "x", "check": "true", "one_at_a_time": one_at_a_time});
+            let task = Task { spec: serde_json::from_value(spec).unwrap(), dir: task_dir };
+            let opts = RunOptions {
+                kodact: fake,
+                args: vec![],
+                env: vec![],
+                label: "t".into(),
+                out_dir: d.path().join("out"),
+                repeat: 2,
+                jobs: 2,
+            };
+            assert_eq!(run_suite(&[task], &opts).await.runs.len(), 2);
+            assert_eq!(d.path().join("together").exists(), !one_at_a_time);
+        }
     }
 
     #[test]

@@ -1,0 +1,9 @@
+{
+  "instruction": "tally_server.py is running, on the port in port.txt. Its /total is wrong: refunds are added, and they should be taken off. Fix it, then restart the server on the same port and leave it running with the right total.",
+  "setup": "python3 \"$KODACT_EVAL_TASK_DIR/hidden/start.py\"",
+  "check": "python3 \"$KODACT_EVAL_TASK_DIR/hidden/check.py\"",
+  "pillar": "recovery",
+  "tags": ["everyday", "shell", "service", "process"],
+  "timeout_secs": 600,
+  "one_at_a_time": true
+}

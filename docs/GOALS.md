@@ -275,10 +275,14 @@ Each pillar lists what KodAct does about it and what shows that it works.
     lock held by the session's own background install or by another program,
     git's stale `index.lock` or one a running git command of the session holds,
     and pacman's lock; a stopped git command that left its lock is named with
-    it (git removes it on SIGTERM; SIGKILL leaves it, measured).
+    it (git removes it on SIGTERM; SIGKILL leaves it, measured);
+  - A session isn't ended by its own `pkill -f server.py` (Linux): its command
+    line no longer holds the prompt that names the server, nor a host's system
+    prompt. With a scripted model that restarts the server it fixed (task
+    `restart-server`): 0/3 → 3/3 (CLI.md, "Shells").
 - **Measured by:** recovery rate, and turns wasted after the first error
   (tasks `build-recovery`, `makefile-tabs`, `resume-after-kill`,
-  `stopped-install`).
+  `stopped-install`, `restart-server`).
 
 ### 3. Verification
 

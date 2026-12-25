@@ -1254,6 +1254,11 @@ fn main() {
         let msg = format!("unexpected argument '{word}' found (text that starts with a dash needs a space in it)");
         Cli::command().error(clap::error::ErrorKind::UnknownArgument, msg).exit();
     }
+    // A session runs the model's commands, and one of those may stop a program by its command line
+    // (`pkill -f server.py`): this process's own must not hold the prompt that names it.
+    if cli.command.is_none() {
+        kodact_platform::process::hide_arguments("kodact");
+    }
     term::init(cli.opts.color);
     if cli.opts.trust {
         if let Ok(cwd) = std::env::current_dir() {

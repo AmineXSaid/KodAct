@@ -3231,6 +3231,59 @@ async fn a_signal_stops_the_command_and_writes_the_result() {
     }
 }
 
+/// A model asked to fix a server restarts it the usual way, `pkill -f server.py`. That ended the
+/// session with it: the session's own command line held the prompt, which names the server. A
+/// host's `--append-system-prompt` names programs too (the desktop app's says "python").
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn a_program_stopped_by_its_command_line_does_not_end_the_session() {
+    use std::os::unix::process::{CommandExt, ExitStatusExt};
+    for place in ["prompt", "system prompt"] {
+        let e = env();
+        // A name nothing else on this machine has, this test's own process included.
+        let name = format!("tally-server-{}-{}", std::process::id(), place.len());
+        let mut server = std::process::Command::new("sleep").arg0(&name).arg("60").spawn().unwrap();
+        let api = MockApi::start(vec![
+            MockTurn::tool("Bash", json!({"command": format!("pkill -f {name}")})),
+            MockTurn::text("restarted"),
+        ])
+        .await;
+        let text = format!("fix {name} and restart it");
+        let mut args = vec!["-p", "--permission-mode", "bypassPermissions"];
+        match place {
+            "prompt" => args.push(&text),
+            _ => args.extend(["--append-system-prompt", &text, "go"]),
+        }
+        let (code, out, err) = run(&e, &api, &args, None).await;
+        // Whatever it was sent since, a process ends by the first signal that stops it.
+        let _ = server.kill();
+        let ended_by = server.wait().unwrap().signal();
+        assert_eq!((code, out.trim()), (0, "restarted"), "named in the {place}: {err}");
+        assert_eq!(ended_by, Some(15), "pkill stopped the server");
+    }
+}
+
+/// `ps` shows a session as `kodact` alone: other users of the machine can read a command line, and
+/// this one may hold a system prompt, server settings with a token, or a private prompt.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn a_sessions_command_line_shows_none_of_its_arguments() {
+    let e = env();
+    let api = MockApi::start(vec![
+        MockTurn::tool("Bash", json!({"command": "tr '\\0' '|' < /proc/$PPID/cmdline"})),
+        MockTurn::text("done"),
+    ])
+    .await;
+    let settings = r#"{"env": {"SERVICE_TOKEN": "tok-81723"}}"#;
+    let args = ["-p", "--permission-mode", "bypassPermissions", "--settings", settings, "a private prompt"];
+    let (code, _, err) = run(&e, &api, &args, None).await;
+    assert_eq!(code, 0, "{err}");
+    let sent = api.requests();
+    let result = sent[1]["messages"].as_array().unwrap().last().unwrap()["content"][0].clone();
+    let shown = result["content"].as_str().or(result["content"][0]["text"].as_str()).unwrap_or_default();
+    assert_eq!(shown.trim().trim_end_matches('|'), "kodact", "{result}");
+}
+
 /// `nohup kodact -p …` outlives its terminal: a SIGHUP ignored at start stays ignored.
 #[cfg(target_os = "linux")]
 #[tokio::test]

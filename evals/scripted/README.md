@@ -253,3 +253,32 @@ what it uses: the cap is a ceiling. With the old counter both sides also
 showed one "verification reminder" per run, which was the check's own event;
 `kodact-eval` now counts checks apart. A real-model comparison still needs an
 API key.
+
+## `openai_restarts_server.py`: the `restart-server` task
+
+A model that fixes a server, then stops it by name and starts it again in one
+command, as models do (`pkill -f tally_server.py; sleep 1; nohup python3
+tally_server.py … &`), and asks it for the total. If the right total isn't in
+the result, it starts the server once more, then ends. `pkill -f` goes by the
+command line, so what is measured is who else has the name on theirs.
+
+```bash
+python3 evals/scripted/openai_restarts_server.py 8796 &
+export KODACT_OPENAI_BASE_URL=http://127.0.0.1:8796/v1 KODACT_OPENAI_API_KEY=sk-test0123456789
+kodact-eval run --only restart-server --kodact <kodact> --label <label> --repeat 3 -- --model m --permission-mode bypassPermissions
+```
+
+Measured on 2026-12-25, on Linux. A is f564234, before the change; B is the
+change that keeps a session's arguments off its command line.
+
+| Metric | A | B |
+| --- | --- | --- |
+| Pass rate | 0/3 | 3/3 |
+| Session ended by the model's own `pkill` (exit 143) | 3/3 | 0/3 |
+| Restart cut short by it | 3/3 | 3/3 |
+| Turns per run | 3 | 5 |
+
+A's prompt names the file, so the `pkill` ended the session before the server
+was started again. In B it still ended the shell it ran in, whose command line
+is the command itself: the server came back with the model's next call. A
+real-model comparison still needs an API key.

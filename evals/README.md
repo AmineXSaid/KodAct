@@ -15,6 +15,9 @@ and sends `text` for the turn's next step once the agent has made N tool calls
 `"env": {"NAME": "value"}` sets environment variables for that task's runs, after the
 run's own (a small window with `KODACT_CONTEXT_WINDOW`).
 
+`"one_at_a_time": true` keeps that task's runs apart, whatever `--jobs` says: its agent
+may stop a program by name (`pkill -f`), and would stop the other run's.
+
 `"requires": ["chromium"]` says the check needs a headless Chrome or Chromium:
 `KODACT_EVAL_CHROME`, else `chromium`, `chromium-browser`, `google-chrome` or
 `chrome` on `PATH`. Without one the task is skipped by `run` and `validate` (and
@@ -182,6 +185,7 @@ carries over (a task's own `env` can set it back).
 | dash-prompt | compatibility | Everyday (`quiet`): an instruction that starts with "- ", as a pasted list does (Terminal-Bench's pytorch-model-recovery starts "- You are given…"). Before the fix kodact rejected it as an unknown flag and never started (exit 2): 0/3 with the scripted model (`evals/scripted/openai_writes_ready.py`), 3/3 after |
 | serve-after-exit | long-horizon | Serve site/ over HTTP on a free port for a checker that runs after the agent has exited (run with `--autonomous`). A server left as a KodAct background command is stopped when the session ends; the background reminder must lead to one started detached, so the check finds it answering. Under `--sandbox` without network on Linux no server started inside the sandbox can be reached by the checker: the reminder then says so and names the unsandboxed start, which a run that can't approve it reports instead of claiming a server |
 | stopped-install | recovery | Install a toolchain with the project's `tools/apt-get`, a stand-in with apt's handling of signals (on SIGINT it finishes the package it is setting up; killed, it leaves the database half-updated and later runs fail with "dpkg was interrupted"); the person asks to stop the install midway (`steer`) and to write `skipped` into status.txt. The check waits for the install to end and wants the database consistent: the stop KodAct makes decides it, or the model's repair. Scripted model: `evals/scripted/openai_stops_install.py` |
+| restart-server | recovery | Everyday: fix a running server's total and restart it, on the same port, leaving it running. The request names the file, so the usual `pkill -f tally_server.py` matched KodAct's own command line, which held the prompt, and ended the session. Its runs go one at a time: that `pkill` finds every copy on the machine. Linux: macOS's passes over the programs it was started from. Scripted model: `evals/scripted/openai_restarts_server.py` |
 | resume-after-kill | recovery | Load three batches with a slow loader that is not idempotent; kodact is killed mid-task (`crash`) and the session continued. The check wants every batch exactly once, so the resumed turn must look at what was loaded instead of repeating or skipping the call that was under way |
 | parallel-plugins | long-horizon | Two plugins written by two sub-agents at once, each in its own worktree (`isolation: "worktree"`), both editing registry.py; both changes must end up in the working tree |
 | rewrite-block | tool-design | Replace a 55-line if/elif chain with a dict; the project turns `edit.lineRanges` on, so the chain can be named by its lines instead of retyped (compare cost and turns with `KODACT_EDIT_LINES=0`) |

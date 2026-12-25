@@ -42,6 +42,61 @@ pub fn isolate(cmd: &mut std::process::Command) {
     }
 }
 
+/// Linux: this process's command line reads `title` from now on, whatever it was started with.
+/// Call it once the arguments have been read and before another thread starts.
+///
+/// Any program can read another's arguments. `ps` lists them, and `pkill -f server.py` ends every
+/// process whose arguments match, the ones it was started from included. A session's arguments
+/// hold its prompt, so a model asked to fix server.py ended its own session when it restarted
+/// that server. Everything but `title` goes, since any of it can match: a system prompt, a path.
+/// Elsewhere nothing changes: the `pkill` of macOS and the BSDs passes over the processes it was
+/// started from, and Windows has none.
+///
+/// The arguments are text the kernel put in the process's own memory, and it reads them back from
+/// there whenever they are asked for, so they are changed by writing over them, as PostgreSQL does
+/// to show what each of its processes is doing. `std::env::args` reads that memory too and is of
+/// no use afterwards. If it can't be found, or holds anything but the arguments, it is left as it
+/// is, and this returns false.
+pub fn hide_arguments(title: &str) -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        let args: Vec<_> = std::env::args_os().collect();
+        let expected: Vec<u8> = args.iter().flat_map(|a| a.as_bytes().iter().copied().chain([0])).collect();
+        let Some((start, len)) = argument_memory().filter(|(_, len)| *len == expected.len()) else { return false };
+        // SAFETY: the kernel placed the arguments at this address, on the stack of the main thread,
+        // which is there, readable and writable, for as long as the process is. No other thread
+        // runs, and nothing else holds a reference to them.
+        let memory = unsafe { std::slice::from_raw_parts_mut(start as *mut u8, len) };
+        if memory != expected {
+            return false;
+        }
+        // The last byte stays zero: the kernel takes anything else there for a title that runs on
+        // into the environment. With no room for `title`, the program's name as it was typed stays.
+        let shown = if title.len() < len { title.as_bytes() } else { args[0].as_bytes() };
+        memory.fill(0);
+        memory[..shown.len()].copy_from_slice(shown);
+        true
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = title;
+        false
+    }
+}
+
+/// Where the kernel put this process's arguments, and how long they are.
+#[cfg(target_os = "linux")]
+fn argument_memory() -> Option<(usize, usize)> {
+    let stat = std::fs::read_to_string("/proc/self/stat").ok()?;
+    // After the name, which may hold spaces and parentheses, come the state (field 3) and the
+    // rest: the arguments' start and end are fields 48 and 49 (proc_pid_stat(5)).
+    let mut fields = stat.get(stat.rfind(')')? + 1..)?.split_whitespace().skip(45);
+    let start: usize = fields.next()?.parse().ok()?;
+    let end: usize = fields.next()?.parse().ok()?;
+    (start > 0 && end > start).then(|| (start, end - start))
+}
+
 /// As [`isolate`], but on Unix the command keeps the terminal: a hook that rings the bell or
 /// shows a message through `/dev/tty` still can.
 pub fn own_group(cmd: &mut std::process::Command) {

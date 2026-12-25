@@ -2,6 +2,14 @@
 
 ## 0.1.0 (unreleased)
 
+### `pkill -f` stops the program it names, not the session
+- **A session asked to fix server.py could end itself by restarting that server.**
+  `pkill -f server.py` ends every process with that text on its command line, and
+  KodAct's own held the prompt, and a host's system prompt (the desktop app's names
+  python). On Linux a session now shows as `kodact` alone, so other users of the machine
+  no longer read its prompt, system prompt or `--settings` in `ps` either. macOS was
+  never affected: its `pkill` passes over the programs it was started from.
+
 ### `report.py` names three more failures for what they are
 - **Four "false successes" of a full Terminal-Bench run were none.** A trial whose tests
   lacked a program that apt couldn't download for them (`sshpass`, on a Debian release
