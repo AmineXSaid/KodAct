@@ -212,8 +212,9 @@ leaves process lookups and programs that aren't installed out of the checks.
 | Turns per run | 6 / 6 | 5 / 5 |
 
 A told the model "the last check (`pgrep -x greet.py`) failed" after work it
-had checked by running it. `pgrep -f "python3 greet.py"` shows nothing either
-way: it matches its own shell's command line and passes.
+had checked by running it. `pgrep -f "python3 greet.py"` showed nothing either
+way: it matched its own shell's command line and passed (until the
+`restart-server` change below).
 
 ## `openai_judge_reasons_long.py`: the `judge-reasons-long` task
 
@@ -268,17 +269,18 @@ export KODACT_OPENAI_BASE_URL=http://127.0.0.1:8796/v1 KODACT_OPENAI_API_KEY=sk-
 kodact-eval run --only restart-server --kodact <kodact> --label <label> --repeat 3 -- --model m --permission-mode bypassPermissions
 ```
 
-Measured on 2026-12-25, on Linux. A is f564234, before the change; B is the
-change that keeps a session's arguments off its command line.
+Measured on 2026-12-25, on Linux. A is f564234, before the change; B is 195640d,
+which keeps a session's arguments off its command line; C also keeps a command's
+text off its shell's.
 
-| Metric | A | B |
-| --- | --- | --- |
-| Pass rate | 0/3 | 3/3 |
-| Session ended by the model's own `pkill` (exit 143) | 3/3 | 0/3 |
-| Restart cut short by it | 3/3 | 3/3 |
-| Turns per run | 3 | 5 |
+| Metric | A | B | C |
+| --- | --- | --- | --- |
+| Pass rate | 0/3 | 3/3 | 3/3 |
+| Session ended by the model's own `pkill` (exit 143) | 3/3 | 0/3 | 0/3 |
+| Restart cut short by it | 3/3 | 3/3 | 0/3 |
+| Turns per run | 3 | 5 | 4 |
 
 A's prompt names the file, so the `pkill` ended the session before the server
 was started again. In B it still ended the shell it ran in, whose command line
-is the command itself: the server came back with the model's next call. A
-real-model comparison still needs an API key.
+was the command itself: the server came back with the model's next call. In C
+only the server was stopped. A real-model comparison still needs an API key.

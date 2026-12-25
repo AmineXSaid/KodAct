@@ -1510,7 +1510,7 @@ async fn verify_ignores_a_commit_after_a_passing_check() {
 /// Shaped like kv-store-grpc, 2026-11-23: a passing check of server.py, then a look for its
 /// process with `pgrep` (no process has that name: exit 1, or exit 127 where pgrep isn't
 /// installed, as there) and a test runner that isn't installed. Neither is a check nor a change:
-/// no reminder, no extra turn. (`pgrep -f` would match its own shell's command line and pass.)
+/// no reminder, no extra turn.
 #[tokio::test]
 async fn verify_ignores_process_lookups_and_programs_that_are_not_installed() {
     let h = Harness::new(vec![]);

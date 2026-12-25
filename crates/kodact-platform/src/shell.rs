@@ -403,6 +403,12 @@ impl std::error::Error for ShellMissing {}
 /// Before the pipeline's statuses in the file [`Shell::script`] writes.
 const PIPE_MARK: &str = "\u{1e}pipe ";
 
+/// The variable a shell gets a script in ([`Shell::off_the_command_line`]), and what it is told to
+/// run: the script, once the variable is out of the environment, so nothing the script starts has
+/// it. Should the variable not arrive, the command fails instead of doing nothing.
+const SCRIPT_VAR: &str = "KODACT_SCRIPT";
+const RUN_SCRIPT_VAR: &str = r#"__KODACT_SCRIPT=${KODACT_SCRIPT?}; unset KODACT_SCRIPT; eval "$__KODACT_SCRIPT""#;
+
 impl Shell {
     pub fn is_posix(&self) -> bool {
         self.kind != ShellKind::PowerShell
@@ -466,6 +472,31 @@ impl Shell {
                 )
             }
         }
+    }
+
+    /// Linux: `script` with its text kept off the command line of the shell that runs it (and of a
+    /// sandbox around that shell). Returns what to run in its place, and the variable to start it
+    /// with, which holds the text.
+    ///
+    /// `pkill -f server.py` ends every process whose command line matches, and `pgrep -f` lists
+    /// them. With the text on it, that was also the shell running the command: what came after the
+    /// `pkill` never ran, and a `pgrep` found a server that had stopped. Elsewhere `script` comes
+    /// back as it is: the `pkill` and `pgrep` of macOS and the BSDs pass over the processes they
+    /// were started from, and on Windows the text is in a file. So it does for a script set as the
+    /// shell (`KODACT_SHELL`): that may run the command in a container or on another machine, and
+    /// the variable wouldn't follow.
+    pub fn off_the_command_line(&self, script: String) -> (String, Option<(&'static str, String)>) {
+        if cfg!(target_os = "linux") && self.os == Os::Unix && self.is_posix() && !self.is_a_script() {
+            return (RUN_SCRIPT_VAR.to_string(), Some((SCRIPT_VAR, script)));
+        }
+        (script, None)
+    }
+
+    /// The program is itself a script (`#!`), named as a shell, that starts one.
+    fn is_a_script(&self) -> bool {
+        use std::io::Read;
+        let mut start = [0; 2];
+        std::fs::File::open(&self.program).and_then(|mut f| f.read_exact(&mut start)).is_ok() && start == *b"#!"
     }
 
     /// How each command of the last pipeline ended, from what [`Shell::script`] wrote: empty when
@@ -656,6 +687,63 @@ mod tests {
              /opt/homebrew/bin/bash, bash on PATH, /bin/sh and sh on PATH. Install bash, or set KODACT_SHELL to \
              the full path of a POSIX shell, then restart KodAct."
         );
+    }
+
+    /// Handed over in a variable, a script does what it does as the shell's own `-c` argument,
+    /// down to the lines its errors name, and nothing it starts has that variable.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_script_off_the_command_line_runs_as_it_would_on_it() {
+        for (kind, program) in [(ShellKind::Bash, "/bin/bash"), (ShellKind::Posix, "/bin/sh")] {
+            let sh = Shell { kind, program: program.into(), found: Found::Standard, os: Os::Unix };
+            let run = |script: &str, var: Option<(&'static str, String)>| {
+                let (mut c, _) = sh.command(script).unwrap();
+                let out = c.envs(var).output().unwrap();
+                let text = |b: Vec<u8>| String::from_utf8(b).unwrap();
+                (out.status.code(), text(out.stdout), text(out.stderr))
+            };
+            for (script, status, printed) in [
+                ("echo one; false", 1, "one\n"),
+                ("echo one\nexit 7\necho two", 7, "one\n"),
+                ("set -e\nfalse\necho not reached", 1, ""),
+                ("cat <<'EOF'\n$HOME `x` \"q\" 'q' \\n\nEOF", 0, "$HOME `x` \"q\" 'q' \\n\n"),
+                ("echo \"$#:$*\"", 0, "0:\n"),
+                ("trap 'echo bye' EXIT; echo work", 0, "work\nbye\n"),
+                ("env | grep KODACT_SCRIPT || echo none", 0, "none\n"),
+                ("echo one\nno-such-program-kodact", 127, "one\n"),
+            ] {
+                let on = run(script, None);
+                assert_eq!((on.0, on.1.as_str()), (Some(status), printed), "{program}: {script}");
+                let (instead, var) = sh.off_the_command_line(script.to_string());
+                assert!(!instead.contains(script), "{instead}");
+                let off = run(&instead, var);
+                assert_eq!((off.0, &off.1), (on.0, &on.1), "{program}, handed over: {script}");
+                if kind == ShellKind::Bash {
+                    assert_eq!(off.2, on.2, "{script}");
+                }
+            }
+            // The variable got lost on the way: the command fails, it doesn't pass for done.
+            let (instead, _) = sh.off_the_command_line("echo hi".into());
+            assert_ne!(run(&instead, None).0, Some(0));
+        }
+    }
+
+    /// `KODACT_SHELL` can name a script that runs commands elsewhere, as `docker exec` or `ssh`
+    /// do: this shell's variables stay here, so the text goes with the command, as it always did.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_script_set_as_the_shell_gets_the_text_itself() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = tempfile::tempdir().unwrap();
+        let program = d.path().join("bash");
+        std::fs::write(&program, "#!/bin/sh\nexec env -i /bin/sh \"$@\"\n").unwrap();
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let cfg = ShellConfig { env_override: Some(program.display().to_string()), ..Default::default() };
+        let sh = resolve(&cfg).unwrap();
+        let (script, var) = sh.off_the_command_line("echo hi".into());
+        let (mut c, _) = sh.command(&script).unwrap();
+        let out = c.envs(var).output().unwrap();
+        assert_eq!(String::from_utf8_lossy(&out.stdout), "hi\n", "{}", String::from_utf8_lossy(&out.stderr));
     }
 
     #[test]

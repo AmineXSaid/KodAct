@@ -7,8 +7,8 @@ So what is measured is KodAct's verification loop (`verify_reminders`, turns), n
 
 The lookup is `pgrep -x greet.py`, which finds no process of that name (exit 1). With `missing`
 after the port it is `procwatch greet.py`, a lookup tool that isn't installed (exit 127), as
-pgrep wasn't in that container. (`pgrep -f "python3 greet.py"` would match its own shell's command
-line and pass, so it shows nothing either way.)
+pgrep wasn't in that container. (`pgrep -f "python3 greet.py"` matched its own shell's command line
+and passed, before the change that `restart-server` measures, so it showed nothing either way.)
 """
 import json
 import sys

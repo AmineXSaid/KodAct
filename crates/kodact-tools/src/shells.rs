@@ -74,7 +74,7 @@ fn build(
     sandbox: Sandbox,
 ) -> Result<Prepared, StartError> {
     let shell = shell.as_ref().map_err(|m| StartError::NoShell(m.clone()))?;
-    let script = shell.script(command, cwd_file);
+    let (script, handed) = shell.off_the_command_line(shell.script(command, cwd_file));
     let program = shell.program.display().to_string();
     let (mut c, program, file) = match sandbox {
         Some((backend, policy)) => {
@@ -96,7 +96,7 @@ fn build(
     for (k, v) in NON_INTERACTIVE {
         c.env(k, v);
     }
-    c.envs(env);
+    c.envs(env).envs(handed);
     kodact_platform::process::isolate(&mut c);
     let mut c = Command::from(c);
     c.kill_on_drop(true);

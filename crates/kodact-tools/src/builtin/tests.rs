@@ -184,6 +184,32 @@ async fn bash_reports_exit_code_and_stderr() {
     assert!(t.contains("out") && t.contains("err"));
 }
 
+/// `pkill -f server.py; python3 server.py &` stopped the server and the shell running the
+/// command, whose own command line held the same text, so nothing was started again. And
+/// `pgrep -f server.py` found that shell where no server was running.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn a_command_that_names_a_program_is_not_taken_for_it() {
+    use std::os::unix::process::{CommandExt, ExitStatusExt};
+    let d = tempfile::tempdir().unwrap();
+    // In the sandbox too, where this machine has one: its own command line held the text as well.
+    for (i, c) in [Some(ctx(d.path())), sandboxed_ctx(d.path())].into_iter().flatten().enumerate() {
+        let name = format!("tally-server-{}-{i}", std::process::id());
+        let bash = |command: String| {
+            let c = &c;
+            async move { Bash::default().call(json!({"command": command}), c).await.text_content() }
+        };
+        assert_eq!(bash(format!("pgrep -f {name} || echo not running")).await, "not running");
+        let mut server = std::process::Command::new("sleep").arg0(&name).arg("60").spawn().unwrap();
+        let said = bash(format!("pkill -f {name}; echo started again")).await;
+        // Whatever it was sent since, a process ends by the first signal that stops it.
+        let _ = server.kill();
+        let ended_by = server.wait().unwrap().signal();
+        assert_eq!(said, "started again", "sandboxed: {}", i == 1);
+        assert_eq!(ended_by, Some(15), "pkill stopped the server");
+    }
+}
+
 #[tokio::test]
 async fn bash_timeout_moves_the_command_to_the_background() {
     let d = tempfile::tempdir().unwrap();

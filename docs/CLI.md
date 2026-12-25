@@ -1333,13 +1333,18 @@ every call with that message and tells the model not to retry, instead of
 failing with an OS error.
 
 **What `ps` shows.** On Linux, a session shows as `kodact`, without its
-arguments. `pkill -f server.py` ends every process with that text on its
-command line, and a session asked to fix server.py ended itself when it
-restarted that server. A program around KodAct with the prompt among its own
-arguments (`timeout 600 kodact -p "…"`) still shows it, and that `pkill` stops
-it, and the session with it: use `--max-time`, or give the prompt on stdin.
-Nothing changes on macOS, whose `pkill` passes over the programs it was started
-from, or on Windows, which has none.
+arguments, and the shell of a Bash or `!` command without the command's text.
+`pkill -f server.py` ends every process with that text on its command line, and
+`pgrep -f` lists them: with the prompt or the command there, they would find the
+session asked to fix server.py, and the shell they run in, before it could start
+the server again. What stays as it was:
+- a program around KodAct with the prompt among its own arguments (`timeout 600
+  kodact -p "…"`) shows it, and that `pkill` stops it, and the session with it:
+  use `--max-time`, or give the prompt on stdin;
+- a `KODACT_SHELL` that is itself a script, which may run commands in a
+  container or on another machine, gets the command's text as its argument;
+- macOS, whose `pkill` and `pgrep` pass over the programs they were started
+  from, and Windows, which has neither.
 
 **Stopping a command.** KillShell, `/tasks stop`, an interrupt, `--max-time`
 and the end of a session stop a command with everything it started: SIGTERM,

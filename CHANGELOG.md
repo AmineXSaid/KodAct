@@ -9,6 +9,10 @@
   python). On Linux a session now shows as `kodact` alone, so other users of the machine
   no longer read its prompt, system prompt or `--settings` in `ps` either. macOS was
   never affected: its `pkill` passes over the programs it was started from.
+- **The same `pkill` ended the shell it ran in**, so the rest of the command, such as
+  starting the server again, never ran, and `pgrep -f server.py` found that shell where
+  no server was running. On Linux a command's text is no longer on its shell's command
+  line. In 340 archived Terminal-Bench trials, 8 of 17 `pkill`s had ended their own shell.
 
 ### `report.py` names three more failures for what they are
 - **Four "false successes" of a full Terminal-Bench run were none.** A trial whose tests
