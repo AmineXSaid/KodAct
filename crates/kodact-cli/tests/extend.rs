@@ -93,7 +93,7 @@ async fn commands_skills_styles_and_plugins() {
     assert_eq!(init["plugins"][0]["name"], "kit");
     // Saved lowercase, reported under the reference CLI's name.
     assert_eq!(init["output_style"], "Explanatory");
-    assert!(init["agents"].as_array().unwrap().iter().any(|a| a == "greeter"));
+    assert!(init["agents"].as_array().unwrap().iter().any(|a| a == "kit:greeter"));
     assert!(init["tools"].as_array().unwrap().iter().any(|t| t == "Skill"));
     let req = &api.requests()[0];
     let user = first_user_text(req);
