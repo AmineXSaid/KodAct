@@ -48,7 +48,7 @@ from pathlib import Path
 
 from ante_stream import AnteStream
 from pi_stream import PiStream
-from report import VERIFIER_ENV, VERIFIER_INFRA, VERIFIER_TOOLS, tests_unjudged
+from report import VERIFIER_APT, VERIFIER_ENV, VERIFIER_INFRA, VERIFIER_TOOLS, tests_unjudged
 
 COLOR =sys.stdout.isatty() and not os.environ.get("NO_COLOR")
 
@@ -682,7 +682,7 @@ def reward_line(path: Path, api_error: bool = False) -> tuple[str, str]:
         stdout = ""
     unjudged = tests_unjudged(value, tests, stdout)
     if unjudged == "verifier error":
-        signs = (VERIFIER_INFRA, VERIFIER_TOOLS, VERIFIER_ENV)
+        signs = (VERIFIER_APT, VERIFIER_INFRA, VERIFIER_TOOLS, VERIFIER_ENV)
         why = next((ln.strip() for ln in stdout.splitlines() if any(s.search(ln) for s in signs)), "")
         line = f"{YELLOW}{BOLD}reward {value:g} · verifier error{RESET}{YELLOW}: the tests couldn't judge the work"
         return "verifier error", line + (f" · {short(why, 140)}" if why else "") + RESET

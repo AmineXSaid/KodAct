@@ -216,10 +216,13 @@ When a job ends, `run.sh`, `run-forgecode.sh`, `run-ante.sh` and `run-pi.sh` wri
   flags and settings (keys left out).
 - **Score:** passed, valid trials (those that reached the model and whose
   verifier actually ran), and one verdict per task: passed, failed, false success
-  (said done, checker failed), gave up, refused, api error (before any work or
-  later), verifier error (the test phase could not fetch its own packages or
-  data — a cert/network failure before any test ran — so it judged nothing;
-  set apart like an api error, not counted as the agent failing), didn't run
+  (said done, checker failed), "failed, said so" (its last Finish call said the
+  work isn't verified), gave up, refused, interrupted (a signal ended KodAct
+  before the model was done, named when Harbor saw it: `interrupted (SIGTERM)`),
+  api error (before any work or later), verifier error (the test phase could not
+  fetch its own packages or data — a cert/network failure before any test ran,
+  or a program its tests start that apt couldn't download — so it judged
+  nothing; set apart like an api error, not counted as the agent failing), didn't run
   (Harbor never started the agent: its container didn't start, or its setup
   failed or ran out of time), not judged (the job was stopped after the agent
   but before the tests ran: no reward, set apart too, never a false success),
@@ -438,9 +441,10 @@ also pass the bundle to the tests (`harbor run --ve`, see `verifier-ca.sh`):
 test phase still fails this way is marked `verifier error` by `report.py` and
 left out of the valid-trial count, as is one whose tests run out of time
 (`VerifierTimeoutError`), and one whose tests ran but each that failed died
-fetching its own data, with no assertion about the agent's output
-(`pytorch-model-cli` downloads MNIST inside a test: "Name or service not
-known"). Downloading Torch through a slow proxy can take longer
+fetching its own data, or for want of a program apt couldn't download, with no
+assertion about the agent's output (`pytorch-model-cli` downloads MNIST inside a
+test: "Name or service not known"; `qemu-alpine-ssh` starts `sshpass`).
+Downloading Torch through a slow proxy can take longer
 than the task's 15-minute verifier limit. So the run scripts give Harbor's own
 limits for what a slow network stretches 3× their time: the container start
 (pulling its image), the agent's setup (copying the caches in) and the tests.

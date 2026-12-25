@@ -2,6 +2,14 @@
 
 ## 0.1.0 (unreleased)
 
+### `report.py` names three more failures for what they are
+- **Four "false successes" of a full Terminal-Bench run were none.** A trial whose tests
+  lacked a program that apt couldn't download for them (`sshpass`, on a Debian release
+  whose files had left the mirror) is a `verifier error`, out of the score; one that a
+  signal ended is `interrupted (SIGTERM)`, a failure with its cause; and one whose last
+  Finish said the work isn't verified, before a reminder reopened the turn and it ended in
+  words, is `failed, said so`.
+
 ### Carried reasoning is on in `-p` and the hosts that run it
 - **`carryReasoning` was on only in the terminal UI.** A script calling `kodact -p`,
   and the desktop app and editor extensions, which run `-p --input-format

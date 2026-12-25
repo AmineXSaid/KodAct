@@ -26,6 +26,7 @@ import os
 import re
 import shlex
 import shutil
+import signal
 import sys
 import time
 from collections import Counter
@@ -85,6 +86,12 @@ BROKEN_PACKAGES = re.compile(r"dpkg was interrupted, you must manually run")
 # The test script's own tools were not there to run (`/tests/test.sh: line 18: uvx: command not
 # found`): nothing was judged.
 VERIFIER_TOOLS = re.compile(r"(?m)^/tests/\S+: line \d+: \S+: (command not found|No such file or directory)")
+# The tests ran without a program they start: the script's own `apt-get install` could not download
+# its packages, and the script went on (qemu-alpine-ssh, 2026-12-24: 404 for a Debian release whose
+# files had left the mirror; the one test then failed on `sshpass`, which wasn't there).
+VERIFIER_APT = re.compile(r"(?m)^E: (Failed to fetch|Unable to fetch some archives)\b")
+APT_NEW_PACKAGES = re.compile(r"(?m)^The following NEW packages will be installed:\n((?:  .*\n)+)")
+NO_PROGRAM = re.compile(r"FileNotFoundError: \[Errno 2\] No such file or directory: '([^'/]+)'")
 
 REFUSAL = re.compile(r"(?i)\b(i can.?t help with|i cannot help with|i can.?t assist|i won.?t (help|assist)|against (my|the) polic)")
 GIVE_UP = re.compile(
@@ -133,12 +140,20 @@ def tests_unjudged(reward: float | None, tests: list[dict], stdout: str) -> str:
         return "left dpkg interrupted"
     # Some tests fetch their data in the test body itself (pytorch-model-cli downloads MNIST
     # there), so they ran and failed without judging anything: each failed test's own error is a
-    # network failure, and none is an assertion about the agent's output.
+    # network failure, or a program apt was to install for the tests and couldn't download, and
+    # none is an assertion about the agent's output. Any other file that isn't there is the
+    # agent's to have made.
+    not_fetched = set(" ".join(APT_NEW_PACKAGES.findall(stdout)).split()) if VERIFIER_APT.search(stdout) else set()
+
+    def judged_nothing(error: str) -> bool:
+        program = NO_PROGRAM.search(error)
+        lacked = VERIFIER_INFRA.search(error) or (program and program.group(1) in not_fetched)
+        return bool(lacked) and "AssertionError" not in error
+
     errors = [failure_text(t) for t in tests if t.get("status") not in ("passed", "skipped")]
-    failed_fetching = bool(errors) and all(VERIFIER_INFRA.search(e) and "AssertionError" not in e for e in errors)
     if (
         (not tests_ran and (VERIFIER_INFRA.search(stdout) or VERIFIER_TOOLS.search(stdout)))
-        or failed_fetching
+        or (errors and all(map(judged_nothing, errors)))
         or VERIFIER_ENV.search(stdout)
     ):
         return "verifier error"
@@ -199,6 +214,16 @@ def error_kind(text: str) -> str:
     first = re.sub(r"(/[\w.\-]+)+", "<path>", first)
     first = re.sub(r"\d+", "N", first)
     return first[:80]
+
+
+def exit_signal(message: str) -> str:
+    """The signal that ended the agent's command, from its exit code in Harbor's exception message
+    (128 plus the signal: 143 is SIGTERM), or ""."""
+    m = re.match(r"Command failed \(exit (\d+)\)", message)
+    try:
+        return signal.Signals(int(m.group(1)) - 128).name if m else ""
+    except ValueError:
+        return ""
 
 
 def short_exception(message: str) -> str:
@@ -358,6 +383,7 @@ class Trial:
         # Where the agent got the benchmark's own files from the network: (tool, what it ran).
         self.contamination = []
         fetched = []  # the text of every command that fetched a URL, to match later reads against
+        claim = None  # what the model's last call was: its Finish's claim, or None for any other tool
         for ev in self.events:
             kind = ev.get("type")
             if kind == "assistant":
@@ -371,6 +397,7 @@ class Trial:
                         names[b.get("id")] = b.get("name")
                         inputs[b.get("id")] = b.get("input")
                         self.tools[b.get("name")] += 1
+                        claim = b.get("input") if b.get("name") == "Finish" else None
                     elif b.get("type") == "text" and b.get("text", "").strip():
                         self.final_text = b["text"]
             elif kind == "user":
@@ -411,6 +438,10 @@ class Trial:
         self.errors = r.get("errors") or []
         # How an unattended run ended with the Finish tool: the model's own claim, `verified`.
         self.finish = r.get("finish") if isinstance(r.get("finish"), dict) else None
+        # A turn that a reminder reopened after its Finish, and that ended in words alone, has no
+        # claim in its result. That the work isn't verified still stands: nothing was run since.
+        if self.finish is None and isinstance(claim, dict) and claim.get("verified") is False:
+            self.finish = claim
         # What KodAct's result said the work doesn't meet: files missing, files over a size limit.
         check = r.get("verification") if isinstance(r.get("verification"), dict) else {}
         self.flagged = [f"{m} missing" for m in check.get("missing") or []] + [
@@ -497,6 +528,12 @@ class Trial:
             # The tests could not judge the agent's work: they failed to fetch what they need,
             # or ran out of time (often the same thing on a slow proxy). Not the agent failing.
             return "verifier error"
+        if self.stop_reason == "interrupted":
+            # A signal ended KodAct before the model was done, so nothing was claimed. It counts, as
+            # a failure with its cause (gpt2-codegolf, 2026-12-24: the agent's `pkill -f './a.out'`
+            # found KodAct too, whose command line held the prompt).
+            name = exit_signal(self.exception_message)
+            return f"interrupted ({name})" if name else "interrupted"
         if any("stopped without an answer" in e for e in self.errors):
             # KodAct ended the run as an error: the last replies were all reasoning.
             return "no answer"

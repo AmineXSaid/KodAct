@@ -311,6 +311,20 @@ def test_tests_that_could_not_judge_the_work_are_a_verifier_error_left_out_of_th
     assert "reward 0 ✘ failed" in out and "/2 passed so far, 1 verifier error left out" in out, out
 
 
+def test_the_line_shown_is_the_download_that_failed(tmp_path):
+    # As in report.py: the tests ran without a program apt couldn't download for them.
+    gone = "E: Failed to fetch http://deb.debian.org/pool/sshpass_1.09_amd64.deb  404  Not Found"
+    (tmp_path / "test-stdout.txt").write_text(
+        f"The following NEW packages will be installed:\n  sshpass\n{gone}\n===== 1 failed in 0.10s =====\n"
+    )
+    trace = "E   FileNotFoundError: [Errno 2] No such file or directory: 'sshpass'"
+    tests = [{"name": "test_sshpass", "status": "failed", "trace": trace}]
+    (tmp_path / "ctrf.json").write_text(json.dumps({"results": {"tests": tests}}))
+    (tmp_path / "reward.txt").write_text("0")
+    verdict, line = watch.reward_line(tmp_path / "reward.txt")
+    assert verdict == "verifier error" and "Failed to fetch" in line and "404" in line, line
+
+
 def test_a_package_database_left_broken_is_the_agents_failure(tmp_path):
     # As in report.py: the agent stopped an install mid-way, and the tests' own apt-get refused.
     (tmp_path / "test-stdout.txt").write_text(
