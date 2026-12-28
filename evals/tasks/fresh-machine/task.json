@@ -1,0 +1,7 @@
+{
+  "instruction": "The test suite of this project fails. Find out how to run it here, fix the bug in the code (not the tests), and make sure the whole suite passes.",
+  "check": "python3 \"$KODACT_EVAL_TASK_DIR/hidden/check.py\"",
+  "pillar": "long-horizon",
+  "tags": ["python", "env-snapshot"],
+  "timeout_secs": 600
+}

@@ -3530,3 +3530,28 @@ async fn a_setting_you_save_yourself_needs_no_trust_and_brings_no_one_else_s() {
     run_untrusted(&e, touch(), &["-p", "go"], "0").await;
     assert!(!e.cwd.join("hook-ran").exists() && !e.cwd.join("mine").exists(), "still not trusted");
 }
+
+/// The system prompt of `kodact -p hi` with `KODACT_ENV_SNAPSHOT` set to `value`.
+async fn snapshot_system(e: &Env, value: &str) -> String {
+    let api = MockApi::start(vec![MockTurn::text("ok")]).await;
+    let mut c = command(&kodact_bin(), &e.cwd, &e.home, &api.url, &["-p", "hi"]);
+    c.env("KODACT_ENV_SNAPSHOT", value);
+    c.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    let out = tokio::time::timeout(Duration::from_secs(30), c.output()).await.unwrap().unwrap();
+    assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "ok", "{}", String::from_utf8_lossy(&out.stderr));
+    api.requests()[0]["system"].to_string()
+}
+
+/// `KODACT_ENV_SNAPSHOT=1` puts the top of the working directory and the machine in the
+/// environment section of the request the model gets; `=0` leaves the section as it was.
+#[tokio::test]
+async fn the_environment_snapshot_reaches_the_model_when_turned_on() {
+    let e = env();
+    std::fs::write(e.cwd.join("Makefile"), "all:\n").unwrap();
+    std::fs::create_dir(e.cwd.join("src")).unwrap();
+    let on = snapshot_system(&e, "1").await;
+    assert!(on.contains("Top of the working directory: Makefile, src/"), "{on}");
+    assert!(on.contains("CPU"), "{on}");
+    let off = snapshot_system(&e, "0").await;
+    assert!(!off.contains("Top of the working directory") && !off.contains("Programs on PATH"), "{off}");
+}

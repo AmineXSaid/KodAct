@@ -367,6 +367,16 @@ pub(crate) fn short_prompt(settings: &LoadedSettings) -> bool {
     }
 }
 
+/// Whether the environment section carries the snapshot of the machine taken at the start of the
+/// session (`prompt.envSnapshot`, or `KODACT_ENV_SNAPSHOT` for A/B runs): the top of the working
+/// directory, the toolchains on `PATH`, CPUs and memory. Off until an eval run has measured it.
+pub(crate) fn env_snapshot(settings: &LoadedSettings) -> bool {
+    match env_nonempty("KODACT_ENV_SNAPSHOT") {
+        Some(v) => !matches!(v.as_str(), "0" | "false" | "off" | "no"),
+        None => settings.bool("/prompt/envSnapshot").unwrap_or(false),
+    }
+}
+
 /// Whether the compaction summary is written ahead, in the background, and held until
 /// compaction is due (`compaction.background`, or `KODACT_BACKGROUND_SUMMARY` for A/B runs). Off
 /// until an eval run has measured it.
@@ -1653,6 +1663,9 @@ pub fn build_session(
     let verify = verify_config(&settings, &cwd, autonomous);
     let mut env_info = EnvInfo::collect(&cwd, &add_dirs, &model);
     env_info.shell = kodact_platform::shell::env_line(&shell);
+    if env_snapshot(&settings) {
+        env_info.snapshot = Some(kodact_engine::env_snapshot::collect(&cwd)).filter(|s| !s.is_empty());
+    }
     if let Some(v) = &verify {
         env_info.checks = v.commands.clone();
     }
