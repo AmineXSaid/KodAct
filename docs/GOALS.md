@@ -453,7 +453,10 @@ Each pillar lists what KodAct does about it and what shows that it works.
   neither the request nor a call had named, 11 of them only caches, lock files
   or a service's own data, and none lost its result to one.
 - **Measured by:** false-finish rate and pass rate (tasks `fix-median`,
-  `slugify-trap`, `invoice-rounding`).
+  `slugify-trap`, `invoice-rounding`). On Harbor, the report's "Finish check"
+  table sets the check's verdicts against the tests: in three runs on
+  `deep-thinking` it sent back 3 of the 28 false successes it checked and 12 of
+  the 241 passes (`docs/OWED.md`, "Finish check bounded").
 
 ### 4. Tool design
 

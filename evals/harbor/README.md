@@ -280,6 +280,15 @@ leaves: fewer reminders only count as better when the pass rate holds. The
 comparison of several jobs shows, per job, the agent time per solved task (all
 agent time, failed trials included, divided by the tasks passed) and the
 reminders per trial.
+- **Finish check:** when KodAct's check of a `verified` Finish ran, its verdicts
+  against the tests', over the valid trials: for each outcome (passed, false
+  success, failed otherwise), how many claims it found met, not met, judged
+  otherwise (impossible, unclear, timeout, error) or never saw; what a "not
+  met" led to (an edit, then a pass; a pass with no edit; a failure anyway);
+  why claims went unchecked (no Finish, a claim not verified, a verified claim
+  in the last fifth of the time, where the check is skipped); and what the
+  checks cost. A check that catches false successes sends many of them back
+  and few passes. The JSON data has it as `finish_check`.
 - **Per task:** the instruction, the agent's last words, the verifier's failing
   tests and output, tool use, and the whole conversation (reasoning, messages,
   tool calls and results, shortened where long), for KodAct and Pi; other

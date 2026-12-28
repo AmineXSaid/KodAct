@@ -2,6 +2,14 @@
 
 ## 0.1.0 (unreleased)
 
+### The Harbor report sets the finish check against the tests
+- **The finish check's verdicts were counted, never set against the tests.** The report
+  now has a "Finish check" table: for the passes, the false successes and the other
+  failures, how often the check said met, not met, something else, or never saw the
+  claim, then what a "not met" led to and what the checks cost. Over three archived
+  runs (308 valid trials), the check sent back 3 of the 28 false successes it saw and
+  12 of the 241 passes, and none of those passes had an edit after.
+
 ### The Harbor kit's network guard knows the benchmark by name
 - **Seven passes of a full Terminal-Bench run had read the answer where no canary line
   was**: a task's README in the benchmark's repository, a folder's listing, a raw test
