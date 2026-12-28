@@ -946,6 +946,34 @@ async fn a_near_missed_literal_of_the_request_is_put_to_the_check() {
     assert!(sent.contains("no tool result in this run has it as written"), "{sent}");
 }
 
+/// The check's event keeps the harness lines it showed the checker, as they were sent: a replay of
+/// the run (`kodact-eval replay-check`) can't rebuild them from the transcript, since they come from
+/// the tracker of changes and checks.
+#[tokio::test]
+async fn the_finish_check_records_the_harness_lines_it_showed_the_checker() {
+    let cfg = EngineConfig { autonomous: true, finish_check: true, ..verifying(&["true"]) };
+    let verdict = r#"{"verdict": "met", "evidence": ["`true` passed"], "reason": "done"}"#;
+    let h = checked_by(
+        vec![
+            MockTurn::tool("Bash", json!({"command": "printf 'x = 1\\n' > a.py"})),
+            MockTurn::tool("Bash", json!({"command": "true"})),
+            finish_turn("Wrote a.py."),
+        ],
+        move |_| MockTurn::text(verdict),
+    );
+    let mut e = h.engine_with(cfg, PermissionMode::BypassPermissions, Arc::new(DenyPrompter), json!({}));
+    let r = e.submit(prompt("Write a.py with x = 1.")).await;
+    assert_eq!(r.result.as_deref(), Some("Wrote a.py."));
+    let checks = check_requests(&h);
+    assert_eq!(checks.len(), 1);
+    let sent = serde_json::to_string(&checks[0].messages).unwrap();
+    let events = finish_check_events(&h);
+    let harness = events[0]["harness"].as_str().expect("the harness lines are recorded");
+    assert!(harness.contains("HARNESS: the last check (`true`) passed"), "{harness}");
+    let asked: String = checks[0].messages[0].content.iter().filter_map(|b| b.as_text()).collect();
+    assert!(asked.contains(harness), "the recorded lines are the ones the checker got: {sent}");
+}
+
 /// The reasoning of a check may use its attempt but for the answer's room, not a fifth of it: a
 /// check that reasons for longer than one box, with four of the attempt's five unused, used to be
 /// cut and asked again, and the tokens it had spent were thrown away. Here it answers on the first

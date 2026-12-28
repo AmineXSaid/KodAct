@@ -2,6 +2,16 @@
 
 ## 0.1.0 (unreleased)
 
+### The finish check can be asked again on archived runs
+- **A change to the finish check could only be measured by running the agent again.**
+  `kodact-eval replay-check` rebuilds what the check read on a Harbor job already run
+  (the task, the stream up to the check, its harness lines) and asks the check's own
+  question, with its own rules or a variant and the model of your choice. It sets the
+  verdicts against the tests and against the live check. The check's event now keeps
+  the harness lines it showed, so a replay asks what the check was asked. On the three
+  archived runs it finds the claims the report counts: 145 in 5db8ed5f, 140 of them
+  judged live.
+
 ### The Harbor report sets the finish check against the tests
 - **The finish check's verdicts were counted, never set against the tests.** The report
   now has a "Finish check" table: for the passes, the false successes and the other

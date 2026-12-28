@@ -352,6 +352,39 @@ pub fn harness_note(state: Option<&crate::Verified>, missing: &[String]) -> Stri
     format!("\n\nHARNESS: {said}")
 }
 
+/// What the finish check asks its model about a Finish: the request, the conversation as
+/// evidence, the harness's own lines (`harness`, from [`harness_note`]) and the request's
+/// near-missed literals. The live check and `kodact-eval replay-check` both build it here, so a
+/// replay of an archived run asks what the check would ask.
+pub fn finish_check_question(request: &str, messages: &[Message], harness: &str) -> String {
+    let request = request.trim();
+    let transcript = evaluator_transcript(messages);
+    let near = near_miss_note(&literals_near_missed(request, messages));
+    format!(
+        "Goal: the request below is done as stated, every requirement it names met.\n\nRequest:\n{request}\n\n\
+         Transcript:\n{transcript}{harness}{near}"
+    )
+}
+
+/// The finish check's verdict from its model's reply, as its `finish_check` event records it:
+/// `not_met` (the only one that sends the work back), `met`, `impossible` or `unclear`, and the
+/// reason. A reply that its `max_tokens` cap cut off before any verdict says so.
+pub fn finish_check_verdict(text: &str, cut_off: bool, max_tokens: u32) -> (&'static str, String) {
+    if let Some(reason) = explicit_not_met(text) {
+        return ("not_met", reason);
+    }
+    let (verdict, mut reason) = parse_verdict(text);
+    let label = match verdict {
+        Verdict::Met => "met",
+        Verdict::Impossible => "impossible",
+        Verdict::NotMet | Verdict::Unclear => "unclear",
+    };
+    if cut_off && label == "unclear" {
+        reason = format!("{reason}: the reply reached its {max_tokens}-token cap before a verdict");
+    }
+    (label, reason)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

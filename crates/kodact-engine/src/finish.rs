@@ -145,7 +145,7 @@ impl Tool for Finish {
 
 /// The claim a lone Finish call makes: `{"summary", "requirements", "verified"}`. A requirement
 /// without `met` isn't shown met, and `verified` is false while any isn't.
-pub(crate) fn claim(input: &Value) -> Value {
+pub fn claim(input: &Value) -> Value {
     let requirements: Vec<Value> = input
         .get("requirements")
         .and_then(Value::as_array)

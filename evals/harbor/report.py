@@ -601,6 +601,11 @@ class Trial:
             return f"crashed ({self.exception}: {why})" if why else f"crashed ({self.exception})"
         return "failed"
 
+    def is_valid(self) -> bool:
+        """It judges the harness: the model was reached, the tests ran, and the agent did not have
+        the benchmark's own files."""
+        return not self.verdict.startswith(INVALID + (CONTAMINATED,))
+
     def outcome(self) -> str:
         """What the tests made of the work, in a valid trial: one of OUTCOMES."""
         if (self.reward or 0) >= 1:
@@ -762,6 +767,10 @@ class Trial:
     def summary(self) -> dict:
         return {
             "task": self.task,
+            # The trial's folder in the job, and what the tests made of its work (null outside the
+            # valid trials): kodact-eval replay-check reads both.
+            "trial": self.path.name,
+            "outcome": self.outcome() if self.is_valid() else None,
             "reward": self.reward,
             "verdict": self.verdict,
             "exception": self.exception,
@@ -836,7 +845,7 @@ class Job:
     def valid(self) -> list["Trial"]:
         """The trials that judge the harness: the model was reached, the tests ran, and the agent
         did not have the benchmark's own files."""
-        return [t for t in self.trials if not t.verdict.startswith(INVALID + (CONTAMINATED,))]
+        return [t for t in self.trials if t.is_valid()]
 
     def contaminated(self) -> list["Trial"]:
         return [t for t in self.trials if t.verdict.startswith(CONTAMINATED)]

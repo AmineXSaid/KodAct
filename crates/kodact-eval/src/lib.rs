@@ -19,6 +19,8 @@
 //! can also read the run's stream, `../transcript.jsonl` from the workspace;
 //! when a task is validated there is none.
 
+pub mod replay;
+
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;

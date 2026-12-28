@@ -650,22 +650,13 @@ impl Engine {
             }
         }
         self.finish_checked = true;
-        let transcript = crate::judge::evaluator_transcript(&self.state.messages);
         let state = self.verification_state().await;
+        // The tracker's own lines, kept in the check's event: a replay of the run can't rebuild them
+        // from the transcript. The question adds the text the request spells out that the run never
+        // produced as written, so the checker sees the near miss side by side with the claim.
         let harness =
             crate::judge::harness_note(state.as_ref(), &self.watched.describe_missing(&self.watched.still_missing()));
-        // Text the request spells out that the run never produced as written: the transcript shows
-        // the near miss side by side with the claim, and the checker weighs it.
-        let near = crate::judge::near_miss_note(&crate::judge::literals_near_missed(
-            self.turn_request.trim(),
-            &self.state.messages,
-        ));
-        let harness = format!("{harness}{near}");
-        let user = format!(
-            "Goal: the request below is done as stated, every requirement it names met.\n\nRequest:\n{}\n\n\
-             Transcript:\n{transcript}{harness}",
-            self.turn_request.trim()
-        );
+        let user = crate::judge::finish_check_question(&self.turn_request, &self.state.messages, &harness);
         let check_model = self.cfg.check_model.clone().unwrap_or_else(|| model.to_string());
         let max_tokens = self.side_reply_cap(&check_model, crate::judge::EVALUATOR_PROMPT.len() + user.len());
         let boxes = self.finish_check_boxes();
@@ -712,6 +703,7 @@ impl Engine {
                 let mut v = json!({
                     "kind": "finish_check", "verdict": verdict, "reason": reason, "max_tokens": max_tokens,
                     "secs": (secs * 10.0).round() / 10.0, "output_tokens": tokens, "attempts": attempts,
+                    "harness": &harness,
                 });
                 if let (Some(o), Some(e)) = (v.as_object_mut(), extra.as_object()) {
                     o.extend(e.clone());
@@ -775,25 +767,17 @@ impl Engine {
             json!({
                 "kind": "finish_check", "verdict": verdict, "reason": reason, "max_tokens": max_tokens,
                 "cut_off": cut_off, "secs": (secs * 10.0).round() / 10.0, "output_tokens": output_tokens,
-                "attempts": attempts,
+                "attempts": attempts, "harness": &harness,
             })
         };
         // Only the checker's explicit "not met" sends the model back. A parse fallback (an answer
         // cut off by the cap, a met without evidence) is recorded and lets the claim stand; a
         // verdict the cap cut off says so, since it means the check judged nothing.
-        let Some(reason) = crate::judge::explicit_not_met(&text) else {
-            let (verdict, mut reason) = crate::judge::parse_verdict(&text);
-            let label = match verdict {
-                crate::judge::Verdict::Met => "met",
-                crate::judge::Verdict::Impossible => "impossible",
-                crate::judge::Verdict::NotMet | crate::judge::Verdict::Unclear => "unclear",
-            };
-            if cut_off && label == "unclear" {
-                reason = format!("{reason}: the reply reached its {max_tokens}-token cap before a verdict");
-            }
+        let (label, reason) = crate::judge::finish_check_verdict(&text, cut_off, max_tokens);
+        if label != "not_met" {
             self.system_event("verification", record(label, reason, cut_off));
             return None;
-        };
+        }
         self.system_event("verification", record("not_met", reason.clone(), false));
         self.notice(NoticeLevel::Info, format!("The finish check found the request not met yet: {reason}"));
         Some(crate::finish::check_note(&reason))

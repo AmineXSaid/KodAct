@@ -444,6 +444,10 @@ def test_the_report_sets_the_finish_check_against_the_tests(tmp_path, monkeypatc
     data = json.loads(text.rsplit("```json\n", 1)[1].split("\n```", 1)[0])
     assert data["finish_check"]["by_outcome"]["false success"] == {"met": 1, "not met": 1, "other": 1, "not checked": 1}
     assert data["finish_check"]["after_not_met"] == {"edited, passed": 1, "passed, no edit": 1, "failed": 1}
+    # Each trial's folder and outcome, for kodact-eval replay-check: none outside the valid trials.
+    outcomes = {t["trial"]: t["outcome"] for t in data["per_trial"]}
+    assert outcomes["passed-met__T"] == "passed" and outcomes["false-success-late__T"] == "false success"
+    assert outcomes["out-of-time__T"] == "failed otherwise" and outcomes["contaminated-pass__T"] is None
     # No check ran (another harness, or the check off): no section, and nothing in the data.
     off = make_job(tmp_path / "off", [("passed-met", 1.0, 600, [])]).report()
     assert "## Finish check" not in off and '"finish_check": null' in off

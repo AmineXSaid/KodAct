@@ -456,7 +456,9 @@ Each pillar lists what KodAct does about it and what shows that it works.
   `slugify-trap`, `invoice-rounding`). On Harbor, the report's "Finish check"
   table sets the check's verdicts against the tests: in three runs on
   `deep-thinking` it sent back 3 of the 28 false successes it checked and 12 of
-  the 241 passes (`docs/OWED.md`, "Finish check bounded").
+  the 241 passes (`docs/OWED.md`, "Finish check bounded"). `kodact-eval
+  replay-check` asks the check again on those runs, to measure a change to it
+  without running the agent (its first run is owed).
 
 ### 4. Tool design
 

@@ -884,6 +884,20 @@ fn keep_learned_limits(settings: &LoadedSettings) {
     }
 }
 
+/// What a session sets up for its endpoint besides the provider: the model limits (`modelLimits`)
+/// and request fields (`requestParams`) the settings state and, with `learned`, the limits this
+/// endpoint stated by refusing a request in an earlier session (the endpoint's own word, below
+/// `modelLimits`). Also for tools that ask the endpoint as a session would (`kodact-eval
+/// replay-check`). Returns warnings for entries that can't be used.
+pub fn configure_endpoint(settings: &LoadedSettings, learned: bool) -> Vec<String> {
+    let mut warnings = apply_model_limits(settings);
+    warnings.extend(apply_request_params(settings));
+    if learned {
+        keep_learned_limits(settings);
+    }
+    warnings
+}
+
 /// `modelLimits`: `{"<model id>": {"contextWindow": 131072, "maxOutputTokens": 8192, "effortLevels": ["low", "high"]}}`.
 /// Returns warnings for entries that can't be used.
 fn apply_model_limits(s: &LoadedSettings) -> Vec<String> {
@@ -1621,13 +1635,8 @@ pub fn build_session(
         Some(v) => parse_autocompact(v)?,
         None => settings.get("/autoCompactWindow").and_then(Value::as_u64),
     };
-    warnings.extend(apply_model_limits(&settings));
-    warnings.extend(apply_request_params(&settings));
-    // Limits this endpoint stated by refusing a request in an earlier session: the endpoint's own
-    // word, below modelLimits. Only for the endpoint KodAct itself connects to.
-    if opts.provider.is_none() {
-        keep_learned_limits(&settings);
-    }
+    // Learned limits only for the endpoint KodAct itself connects to.
+    warnings.extend(configure_endpoint(&settings, opts.provider.is_none()));
     // No window of the model's own: KODACT_CONTEXT_WINDOW or the guess stands in, and the
     // endpoint may still report the real one, which wins over both.
     if kodact_api::models::window_unknown(&model) && opts.provider.is_none() {

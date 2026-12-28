@@ -216,4 +216,6 @@ Add tasks for every harness change, and name the pillar they exercise.
 ## Terminal-Bench
 
 For the external benchmark (Terminal-Bench through Harbor), see
-[`harbor/README.md`](harbor/README.md).
+[`harbor/README.md`](harbor/README.md). `kodact-eval replay-check` asks
+KodAct's finish check again on its archived runs, to measure a change to the
+check without running the agent ("Replaying the finish check" there).
