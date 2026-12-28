@@ -2,6 +2,17 @@
 
 ## 0.1.0 (unreleased)
 
+### The Harbor kit's network guard knows the benchmark by name
+- **Seven passes of a full Terminal-Bench run had read the answer where no canary line
+  was**: a task's README in the benchmark's repository, a folder's listing, a raw test
+  file, a reference image. The guard let them through, and `report.py` counted the
+  passes. The guard now refuses, before it is sent, a request that names the benchmark
+  in its URL (wrapped or percent-encoded URLs included) or in the search its form or
+  JSON sends, and one for a task's tests or solution by Harbor's layout, from any host.
+  A search that leaves the benchmark out passes, and so does a task's own use of the
+  name. The report counts a fetch from such a source that got something, and lists the
+  guard's refusals with their reason. Counted again, that run is 131 of 178, not 146.
+
 ### A snapshot of the machine at the start of a session (off until measured)
 - **`prompt.envSnapshot: true`** (or `KODACT_ENV_SNAPSHOT=1`) adds three lines to the
   environment section: the first 20 names at the top of the working directory, the

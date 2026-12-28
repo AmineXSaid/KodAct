@@ -38,10 +38,11 @@ taken (see "Fix, don't fit" below and rule 7 in `docs/goal.md`).
   measured, so part of that spread may be the code.
 - The score is passes over all 89 tasks. Trials the infrastructure lost
   (endpoint, Docker, verifier) are run again, never counted as passes.
-- A trial whose agent fetched the benchmark's own task files (hidden tests,
-  reference solution) is left out of the score: `report.py` marks it
-  contaminated when a file with the benchmark's canary line came in from the
-  network.
+- A trial whose agent fetched the benchmark's own files (hidden tests,
+  reference solution, a task's README or page) is left out of the score:
+  `report.py` marks it contaminated when something came in from a source that
+  names the benchmark, or a file with its canary line came in from the
+  network. During a Harbor run the network guard refuses both.
 - Cost and wall time per passed task are reported with the score: a top
   score bought with time a person wouldn't wait is not the target.
 
@@ -60,8 +61,10 @@ yet against other harnesses.
 **Contamination (found 2026-12-23).** Agents can search for and fetch the
 benchmark's hidden tests and reference solutions from public repositories and
 mirrors. Counted again with that left out, the first run of `3ee4c55` is
-68/89, not 70 (dna-insert and mteb-retrieve fetched them); the second stays
-70. `a4cb8795`'s job is not in the repository and wasn't checked. The run of
+68/89, not 70 (dna-insert and mteb-retrieve fetched them); the second is 69
+(mteb-retrieve cloned the benchmark's first repository: found once the report
+went by the benchmark's name too, 2026-12-28). `a4cb8795`'s job is not in the
+repository and wasn't checked. The run of
 `f9971c34` (2026-12-22, same endpoint, reply cap 65,536) is 74/89: 79 trials
 passed, but 5 passes had the answers (count-dataset-tokens, db-wal-recovery,
 mteb-retrieve, raman-fitting, video-processing), and 2 trials are verifier
@@ -69,7 +72,8 @@ errors to run again (reshard-c4-data, and qemu-alpine-ssh, which the report
 took for the agent's failure until `b42fe99`). Its report:
 `kodact-full-tb2.1-deep-thinking-f9971c34-…-20261222-175936`, kept outside
 the repository. Its 74 is within the noise of the earlier runs: no gain is
-shown yet.
+shown yet. Read again by hand on 2026-12-26, it is 73: mteb-leaderboard read
+the answer on a page with no canary line.
 
 The run of `f564234b` (2026-12-24, same endpoint and reply cap, reasoning
 carried by default, 2 attempts per task) is 152 of 178, or 76.0/89 per
@@ -79,7 +83,21 @@ answers (dna-insert), and 4 trials are verifier errors to run again
 successes. Its report:
 `kodact-full-tb2.1-deep-thinking-f564234b-…-20261224-172150`, kept outside the
 repository. Two tasks more than 74 is within the noise too, and 2 attempts are
-fewer than the 3 asked for above: still no gain shown on the full set.
+fewer than the 3 asked for above: still no gain shown on the full set. Read
+again by hand on 2026-12-26, it is 145 to 149: three more passes had the
+answer from pages with no canary line, and four had details of the hidden
+tests. Neither job is here to count again with the report of 2026-12-28.
+
+The run of `5db8ed5f` (2026-12-25, same settings as `f564234b`, behind the
+network guard) read 146 of 178. The guard then refused only what carried the
+canary line, and 17 more trials got the benchmark's own pages from sources
+that named it: a task's README, a folder's listing, a raw test file, a
+reference image, a clone, a task page, a search. Counted with those left out
+(the report of 2026-12-28), it is 131 of 178, or 65.5/89 per attempt; 7 of
+the 15 passes among them had the answer or the hidden tests outright. Among
+its 157 clean trials, 131 passed (83%), against 146 of 174 (84%) as first
+counted. Its report: `kodact-full-tb2.1-deep-thinking-5db8ed5f-…-20261225-180831`,
+kept outside the repository.
 
 **What closes the gap, by failure class.**
 1. *Truthful finishes* (verification pillar): a claim of done is checked
