@@ -13,14 +13,6 @@
   name. The report counts a fetch from such a source that got something, and lists the
   guard's refusals with their reason. Counted again, that run is 131 of 178, not 146.
 
-### A snapshot of the machine at the start of a session (off until measured)
-- **`prompt.envSnapshot: true`** (or `KODACT_ENV_SNAPSHOT=1`) adds three lines to the
-  environment section: the first 20 names at the top of the working directory, the
-  languages, build tools and package managers on `PATH`, and the CPUs and memory. A model
-  new to a machine no longer spends its first turns on `ls`, `which` and `nproc`. It runs
-  no program and no model call, and is taken once, so the prompt cache keeps it. The home
-  directory is not listed.
-
 ### `pkill -f` stops the program it names, not the session
 - **A session asked to fix server.py could end itself by restarting that server.**
   `pkill -f server.py` ends every process with that text on its command line, and

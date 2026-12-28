@@ -10,7 +10,6 @@ mod claims;
 mod diagnose;
 mod effort_loop;
 mod engine;
-pub mod env_snapshot;
 mod events;
 mod exec;
 pub mod finish;

@@ -61,7 +61,7 @@ const GROUPS: &[(&str, &[&str])] = &[
     ("gemini", &["apiKeyHelper", "authHeader", "baseUrl"]),
     ("openai", &["apiKeyHelper", "authHeader", "baseUrl"]),
     ("permissions", &["additionalDirectories", "allow", "ask", "defaultMode", "deny", "disableBypassPermissionsMode"]),
-    ("prompt", &["envSnapshot", "short"]),
+    ("prompt", &["short"]),
     ("sandbox", &["mode", "network", "writableRoots"]),
     ("tools", &["checkpoint", "notes", "tasks"]),
     (

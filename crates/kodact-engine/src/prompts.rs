@@ -77,9 +77,6 @@ pub struct EnvInfo {
     /// The shell commands run in, when it isn't plain bash on Unix (Git Bash,
     /// PowerShell, sh) or when there is none; `None` keeps the usual prompt.
     pub shell: Option<String>,
-    /// The environment snapshot (`prompt.envSnapshot`): the top of the working directory, the
-    /// toolchains on `PATH`, CPUs and memory, taken at the start of the session.
-    pub snapshot: Option<String>,
 }
 
 impl EnvInfo {
@@ -96,7 +93,6 @@ impl EnvInfo {
             git_status: kodact_git::status_snapshot(cwd),
             checks: vec![],
             shell: None,
-            snapshot: None,
         }
     }
 
@@ -118,9 +114,6 @@ impl EnvInfo {
         if !self.checks.is_empty() {
             let checks: Vec<String> = self.checks.iter().map(|c| format!("`{c}`")).collect();
             s.push_str(&format!("Project checks (run them after changing code): {}\n", checks.join(", ")));
-        }
-        if let Some(snap) = &self.snapshot {
-            s.push_str(snap);
         }
         s.push_str(&self.limits_line());
         // No line on which model this is: the id says nothing the model can use, and a model
@@ -266,7 +259,6 @@ mod tests {
             git_status: None,
             checks: vec![],
             shell: None,
-            snapshot: None,
         }
     }
 
